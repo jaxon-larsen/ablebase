@@ -13,7 +13,7 @@ Single SQLite file as source of truth: library + jobs + selections + renders. Pr
 | Migrations | Numbered SQL in-repo; bump `meta.schema_version` |
 | WAL | Enable when desktop + CLI share the file; `busy_timeout` set |
 
-Domain V1 entities: **Profile**, **Experience**, **Education**, **Projects**, **Skills** (legacy tools merged into skills), optional **Awards**. Classes/publications deferred.
+Domain V1 entities: **Profile**, **Experience**, **Education**, **Projects**, **Skills** (legacy tools merged into skills), **Awards**, **Certifications**. Classes/publications deferred.
 
 ## Meta
 
@@ -22,7 +22,7 @@ CREATE TABLE meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
--- seed: schema_version = '1'
+-- seed: schema_version = '1'; migration 002 → '2' (certification); 003 → '3' (presentation_json)
 ```
 
 ## Profile (singleton)
@@ -43,7 +43,7 @@ CREATE TABLE profile (
 
 ## Shared entity columns
 
-Experience, education, projects, skills, awards share:
+Experience, education, projects, skills, awards, certifications share:
 
 - `id TEXT PRIMARY KEY` — slug
 - `name` / role title fields (kind-specific)
@@ -135,13 +135,38 @@ CREATE TABLE skill (
 );
 ```
 
-### Awards (optional module)
+### Awards
+
+Honors, competitions, scholarships (legacy `awards/*`). Include `issuer` (legacy had it).
 
 ```sql
 CREATE TABLE award (
   id             TEXT PRIMARY KEY,  -- awards/...
   name           TEXT NOT NULL,
+  issuer         TEXT,
   date           TEXT,
+  keywords_json  TEXT NOT NULL DEFAULT '[]',
+  tags_json      TEXT NOT NULL DEFAULT '[]',
+  exclude        INTEGER NOT NULL DEFAULT 0,
+  sort_hint      INTEGER NOT NULL DEFAULT 0,
+  created_at     TEXT NOT NULL,
+  updated_at     TEXT NOT NULL
+);
+```
+
+### Certifications
+
+Own category — not awards. Slugs `certifications/...`.
+
+```sql
+CREATE TABLE certification (
+  id             TEXT PRIMARY KEY,  -- certifications/...
+  name           TEXT NOT NULL,
+  issuer         TEXT,
+  date           TEXT,              -- earned / issued
+  expires        TEXT,              -- optional
+  credential_id  TEXT,              -- optional exam/credential number
+  url            TEXT,              -- verification / badge URL
   keywords_json  TEXT NOT NULL DEFAULT '[]',
   tags_json      TEXT NOT NULL DEFAULT '[]',
   exclude        INTEGER NOT NULL DEFAULT 0,
@@ -156,8 +181,8 @@ CREATE TABLE award (
 ```sql
 CREATE TABLE bullet (
   id           TEXT PRIMARY KEY,     -- stable slug or entity_id + index key
-  entity_id    TEXT NOT NULL,        -- FK logical to experience|project|education|award
-  entity_kind  TEXT NOT NULL,        -- experience | project | education | award
+  entity_id    TEXT NOT NULL,        -- experience|project|education|award|certification
+  entity_kind  TEXT NOT NULL,        -- experience | project | education | award | certification
   position     INTEGER NOT NULL,     -- 0-based order within entity
   text         TEXT NOT NULL,
   exclude      INTEGER NOT NULL DEFAULT 0,
@@ -204,10 +229,14 @@ CREATE TABLE selection (
   included_json   TEXT NOT NULL DEFAULT '{}',
   -- { entities: [...], bullets: [...], skills: [...], section_order: [...] }
   score_snapshot  TEXT,              -- optional JSON ScoreResult for audit
+  -- one-resume presentation overrides (resume.edit scope=once); see PresentationOverrides
+  presentation_json TEXT NOT NULL DEFAULT '{}',
   created_at      TEXT NOT NULL,
   updated_at      TEXT NOT NULL
 );
 CREATE INDEX idx_selection_job ON selection(job_id);
+
+-- migration 003 → schema_version = '3'
 
 CREATE TABLE render (
   id            TEXT PRIMARY KEY,
@@ -223,11 +252,29 @@ CREATE INDEX idx_render_selection ON render(selection_id);
 
 ## Interchange note
 
-JSON zip export mirrors these tables (library ± optional jobs/selections). Import upserts by slug. JSON Resume ingress maps into profile + experience + education + skills as lossy best-effort.
+JSON zip export (`format_version: 1`, manifest `skillsbase-library.json`) mirrors library tables; optional `include_jobs` adds jobs/selections. Import upserts by slug (`merge` | `replace`). `entity_link` is cleared on `replace` but not currently serialized in the zip bundle. JSON Resume ingress is deferred.
+
+## API JSON vs SQL columns
+
+CLI/API entity objects use friendly field names (`keywords`, `tags`, `links`) while SQLite stores `keywords_json` / `tags_json` / `links_json`. Prefer the friendly names in docs and fixtures.
+
+### PresentationOverrides (`presentation_json`)
+
+```json
+{
+  "section_order": ["education", "skills", "experience", "projects", "certifications", "awards"],
+  "skill_categories": { "skills/ai-ml/machine-learning": "Other" },
+  "text": { "experience/uvu-ra:2": "One-time bullet wording" },
+  "hidden": ["projects/skillsbase:0"],
+  "labels": { "show_project_type": false }
+}
+```
+
+Resolve order for display: selection override → `skillsbase.toml` `[render.presentation]` → built-in defaults → library text.
 
 ## Out of schema (V1)
 
 - Class / publication modules
-- Config overrides in DB (config is `skillsbase.toml` only)
 - Free-text `bounds.strict`
 - Multi-user / sync
+- User prefs live in `skillsbase.toml` only (not a settings table)

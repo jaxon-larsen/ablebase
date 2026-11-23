@@ -11,33 +11,36 @@ Deterministic, no-LLM relevance scoring of library evidence against a job descri
 
 ## Non-goals (V1)
 
-- Semantic embeddings / LLM scoring
+- Generative LLM rewriting / inventing claims
 - Hard eligibility knockouts that block render (legacy graduation/credential checks stay out of product core)
-- Track recipes (prefer/omit by role track) — omit until quality bar fails; lexical + keywords only
+- Cloud-required scoring
+
+Semantic ranking via a **small local embedding model** is implemented as a hybrid layer — see [selection-model.md](selection-model.md). Lexical + priors remain the always-available baseline and fallback.
 
 ## Inputs
 
 | Input | Notes |
 |---|---|
 | JD text | UTF-8 string; may be empty for portfolio/general mode |
-| Library snapshot | Profile + experience/education/projects/skills (+ optional awards) with keywords, bullets, links |
+| Library snapshot | Profile + experience/education/projects/skills/awards/certifications with keywords, bullets, links |
 | Mode | `job` (default) or `general` |
 
 ### General / portfolio mode
 
-When mode is `general` or JD is empty: assign uniform neutral scores (e.g. all bullets `0.5`, entities by recency/order hint) so packer still runs. No “missing terms” list.
+When mode is `general` or JD is empty: assign uniform neutral scores (`0.5` for bullets, entities, and skills) so packer still runs. No “missing terms” list.
 
 ## Vocabulary
 
 Build the term set from the library only (plus a small built-in tech alias table):
 
 1. All entity `keywords` (lowercased)
-2. Skill names (and aliases)
-3. Linked skill names on experience/projects
-4. Drop noise terms (`office`, `location`, `hybrid`, `onsite`, `equal`, and a shared stop list)
-5. Keep short tokens only when allowlisted (e.g. `c`, `go`, `r`)
+2. Skill names and skill keywords (and aliases)
+3. Drop noise terms (`office`, `location`, `hybrid`, `onsite`, `equal`, and a shared stop list)
+4. Keep short tokens only when allowlisted (e.g. `c`, `go`, `r`)
 
 Aliases map synonyms to a canonical term (e.g. `js` → `javascript`, `k8s` → `kubernetes`). Alias table is code-owned in V1 (not TOML).
+
+**V1 note:** `entity_link` rows exist in the schema (and are written by the legacy migrator) but are **not** read by scoring yet. Vocabulary and entity text use keywords / names only until links are wired.
 
 ## JD passage weighting
 
@@ -55,11 +58,12 @@ Extra heuristic (legacy-compatible): if JD matches `\bautomat(?:e|es|ed|ing|ion)
 
 ## Entity and bullet scores (raw)
 
-For each scorable entity (experience, project, education-as-entity if bullet-bearing, award, skill groups as applicable):
+For each scorable entity (experience, project, education, award, certification):
 
-- **Entity text** = name + keywords + linked skill names
+- **Entity text** = title/name (+ institution/degree for education) + keywords
 - **Entity raw** = sum of JD weights for matched terms in entity text
-- **Bullet raw** = `1.5 × Σ(weights of terms in bullet)` + `0.25 × entity_raw` if entity_raw > 0
+- **Bullet raw** = `1.5 × Σ(weights of terms in bullet)` + `0.25 × entity_raw` if entity_raw > 0  
+  (bullets are scored for experience and project only)
 
 Skills (leaf): score by name/keywords against JD wanted terms (same weight sum); no bullet formula.
 
@@ -73,7 +77,7 @@ Skills (leaf): score by name/keywords against JD wanted terms (same weight sum);
 
 ```text
 ScoreResult {
-  engine: "local-heuristic"
+  engine: "hybrid-all-MiniLM-L6-v2" | "local-heuristic"
   schema_version: <cli schema>
   bullet_scores: map bullet_ref → f32   // "entity_id:bullet_index"
   entity_scores: map entity_id → f32
@@ -85,6 +89,24 @@ ScoreResult {
 ```
 
 `missing_critical_terms` may also include hits from a small built-in common-tech list present in the JD but absent from library matches (diagnostic only).
+
+## Hybrid blend
+
+When the MiniLM embedder loads (`engine: hybrid-all-MiniLM-L6-v2`):
+
+- `score = 0.4 * lexical + 0.6 * cosine(JD, text)` after each side is normalized to `[0, 1]`
+- Strong semantic-only hits (`emb ≥ 0.35`) can enter the map even with zero lexical score
+- Env `SKILLSBASE_LEXICAL_ONLY=1` forces lexical-only (CI / offline tests)
+- On load failure, engine falls back to `local-heuristic` and the app still packs
+
+Windows: ONNX Runtime is loaded dynamically (`ort-load-dynamic`); `build.rs` caches a matching `onnxruntime.dll` under `%LOCALAPPDATA%\skillsbase\onnxruntime\<ver>\`. Override with `ORT_DYLIB_PATH`. Model weights cache under `%LOCALAPPDATA%\skillsbase\models\fastembed` (or `SKILLSBASE_MODEL_CACHE`).
+
+## Priors (lexical + hybrid)
+
+On JDs that look technical (software/ML/data intern language):
+
+- Heavily down-rank soft/non-tech **roles** (missionary, personal hobbies, etc.)
+- Down-rank soft **skills** (`soft-skills` / `leadership` categories, and name cues like interviewing / tutoring / mentoring) so MiniLM paraphrase matches don’t crowd out hard tech chips
 
 ## Packer handoff
 

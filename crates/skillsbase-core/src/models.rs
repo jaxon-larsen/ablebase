@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -10,6 +12,7 @@ pub enum EntityKind {
     Project,
     Skill,
     Award,
+    Certification,
     Bullet,
 }
 
@@ -22,6 +25,7 @@ impl EntityKind {
             Self::Project => "project",
             Self::Skill => "skill",
             Self::Award => "award",
+            Self::Certification => "certification",
             Self::Bullet => "bullet",
         }
     }
@@ -34,6 +38,7 @@ impl EntityKind {
             "project" => Some(Self::Project),
             "skill" => Some(Self::Skill),
             "award" => Some(Self::Award),
+            "certification" => Some(Self::Certification),
             "bullet" => Some(Self::Bullet),
             _ => None,
         }
@@ -187,6 +192,32 @@ pub struct Award {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Certification {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub issuer: Option<String>,
+    #[serde(default)]
+    pub date: Option<String>,
+    #[serde(default)]
+    pub expires: Option<String>,
+    #[serde(default)]
+    pub credential_id: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub exclude: bool,
+    #[serde(default)]
+    pub sort_hint: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Bullet {
     pub id: String,
     pub entity_id: String,
@@ -230,6 +261,37 @@ pub struct Included {
     pub skills: Vec<String>,
 }
 
+/// One-resume presentation overrides (`selection.presentation_json`).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PresentationOverrides {
+    #[serde(default)]
+    pub section_order: Option<Vec<String>>,
+    /// skill id → resume heading (Languages | Libraries | Tools | Platforms | Other)
+    #[serde(default)]
+    pub skill_categories: BTreeMap<String, String>,
+    /// bullet/entity/skill id → display text for this resume only
+    #[serde(default)]
+    pub text: BTreeMap<String, String>,
+    #[serde(default)]
+    pub hidden: Vec<String>,
+    #[serde(default)]
+    pub labels: PresentationLabels,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PresentationLabels {
+    #[serde(default)]
+    pub show_project_type: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocumentBlock {
+    pub id: String,
+    pub kind: String,
+    pub section: String,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Selection {
     pub id: String,
@@ -240,6 +302,8 @@ pub struct Selection {
     pub included: Included,
     #[serde(default)]
     pub score_snapshot: Option<Value>,
+    #[serde(default)]
+    pub presentation: PresentationOverrides,
     pub created_at: String,
     pub updated_at: String,
 }

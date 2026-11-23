@@ -18,3 +18,7 @@ Thumbs.db
 # Local agent instructions / memory / skills (not part of the public product tree)
 .agents/
 
+# Embedding model caches (MiniLM / fastembed)
+.skillsbase/
+.fastembed_cache/
+

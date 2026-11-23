@@ -10,6 +10,16 @@ Only keys for implemented (or immediately implementing) features. No placeholder
 
 Missing file is not an error; missing keys use defaults.
 
+## Presentation layering
+
+Resume presentation resolves **later wins**:
+
+1. Built-in defaults (code)
+2. `[render.presentation]` in this file (user prefs for every resume)
+3. Per-selection `presentation_json` (one-resume overrides from `resume.edit` / UI)
+
+Scoring weights stay code-owned — not in TOML.
+
 ## V1 keys
 
 ```toml
@@ -19,21 +29,28 @@ path = "library.db"
 
 [pack]
 page_target = 1.0
-# block cost table / calibration version set after Typst spike — see packer.md
 
 [render]
 template = "default"
+
+[render.presentation]
+section_order = ["education", "skills", "experience", "projects", "certifications", "awards"]
+skill_headings = ["Languages", "Libraries", "Tools", "Platforms", "Other"]
+show_project_type = false
 ```
 
 | Section | Key | Type | Default | Notes |
 |---|---|---|---|---|
-| `database` | `path` | string | `library.db` (cwd-relative for dogfood) | SQLite SoT; `~` expanded. **Ship installs:** default to platform app-data path when no config file is found. |
+| `database` | `path` | string | `library.db` (cwd-relative) | SQLite SoT; `~` expanded. **Planned for ship installs:** when no config file is found, default to a platform app-data path — **not implemented yet** (code still uses `library.db`). |
 | `pack` | `page_target` | float | `1.0` | Soft target pages for greedy pack |
 | `render` | `template` | string | `"default"` | Bundled Typst template id |
+| `render.presentation` | `section_order` | string[] | education → skills → experience → projects → certifications → awards | Section render order |
+| `render.presentation` | `skill_headings` | string[] | Languages, Libraries, Tools, Platforms, Other | Allowed resume skill row labels (legacy v2) |
+| `render.presentation` | `show_project_type` | bool | `false` | When false, hide project_type (e.g. `personal`) under project titles |
 
 ## Explicitly not in V1 TOML
 
-- Scoring weights / alias tables (code-owned)
+- Scoring weights / alias tables / MiniLM blend (code-owned)
 - Track recipes
 - DB settings overrides mirroring these keys
 - Logging, output dirs, network, LLM providers

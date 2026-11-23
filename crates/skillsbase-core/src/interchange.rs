@@ -31,6 +31,8 @@ pub struct LibraryBundle {
     #[serde(default)]
     pub awards: Vec<Award>,
     #[serde(default)]
+    pub certifications: Vec<Certification>,
+    #[serde(default)]
     pub bullets: Vec<Bullet>,
     #[serde(default)]
     pub jobs: Vec<Job>,
@@ -48,6 +50,7 @@ impl Db {
             projects: self.list_projects()?,
             skills: self.list_skills()?,
             awards: self.list_awards()?,
+            certifications: self.list_certifications()?,
             bullets: self.list_bullets(None)?,
             jobs: if include_jobs {
                 self.list_jobs()?
@@ -97,6 +100,10 @@ impl Db {
             self.upsert_award(e.clone())?;
             n += 1;
         }
+        for e in &bundle.certifications {
+            self.upsert_certification(e.clone())?;
+            n += 1;
+        }
         for e in &bundle.bullets {
             self.upsert_bullet(e.clone())?;
             n += 1;
@@ -119,6 +126,7 @@ impl Db {
             "job",
             "entity_link",
             "bullet",
+            "certification",
             "award",
             "skill",
             "project",
@@ -155,12 +163,13 @@ impl Db {
 
     pub fn list_selections(&self) -> Result<Vec<Selection>> {
         let mut stmt = self.conn().prepare(
-            "SELECT id, job_id, label, page_target, included_json, score_snapshot, created_at, updated_at
+            "SELECT id, job_id, label, page_target, included_json, score_snapshot, presentation_json, created_at, updated_at
              FROM selection ORDER BY id",
         )?;
         let rows = stmt.query_map([], |r| {
             let included_s: String = r.get(4)?;
             let score_s: Option<String> = r.get(5)?;
+            let presentation_s: String = r.get(6)?;
             Ok(Selection {
                 id: r.get(0)?,
                 job_id: r.get(1)?,
@@ -168,8 +177,9 @@ impl Db {
                 page_target: r.get(3)?,
                 included: serde_json::from_str(&included_s).unwrap_or_default(),
                 score_snapshot: score_s.and_then(|s| serde_json::from_str(&s).ok()),
-                created_at: r.get(6)?,
-                updated_at: r.get(7)?,
+                presentation: serde_json::from_str(&presentation_s).unwrap_or_default(),
+                created_at: r.get(7)?,
+                updated_at: r.get(8)?,
             })
         })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
@@ -267,6 +277,22 @@ mod tests {
             updated_at: String::new(),
         })
         .unwrap();
+        db.upsert_certification(Certification {
+            id: "certifications/aws-cloud-practitioner".into(),
+            name: "AWS Certified Cloud Practitioner".into(),
+            issuer: Some("Amazon Web Services".into()),
+            date: Some("2025-03".into()),
+            expires: Some("2028-03".into()),
+            credential_id: Some("AWS-CCP-DEMO-0001".into()),
+            url: None,
+            keywords: vec!["aws".into()],
+            tags: vec![],
+            exclude: false,
+            sort_hint: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
 
         let dir = tempdir().unwrap();
         let path = dir.path().join("lib.zip");
@@ -274,11 +300,18 @@ mod tests {
 
         let db2 = Db::open_in_memory().unwrap();
         let n = import_zip(&db2, &path, ImportMode::Replace).unwrap();
-        assert!(n >= 2);
+        assert!(n >= 3);
         assert_eq!(db2.get_profile().unwrap().full_name, "Alex");
         assert_eq!(
             db2.get_skill("skills/languages/python").unwrap().name,
             "Python"
+        );
+        assert_eq!(
+            db2.get_certification("certifications/aws-cloud-practitioner")
+                .unwrap()
+                .issuer
+                .as_deref(),
+            Some("Amazon Web Services")
         );
     }
 }

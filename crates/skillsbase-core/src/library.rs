@@ -507,6 +507,97 @@ impl Db {
             .map_err(Error::from)
     }
 
+    pub fn upsert_certification(&self, mut c: Certification) -> Result<String> {
+        let now = now_iso();
+        if c.created_at.is_empty() {
+            c.created_at = now.clone();
+        }
+        c.updated_at = now;
+        self.conn().execute(
+            "INSERT INTO certification (
+               id, name, issuer, date, expires, credential_id, url,
+               keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+             ON CONFLICT(id) DO UPDATE SET
+               name=excluded.name, issuer=excluded.issuer, date=excluded.date,
+               expires=excluded.expires, credential_id=excluded.credential_id, url=excluded.url,
+               keywords_json=excluded.keywords_json, tags_json=excluded.tags_json,
+               exclude=excluded.exclude, sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
+            params![
+                c.id,
+                c.name,
+                c.issuer,
+                c.date,
+                c.expires,
+                c.credential_id,
+                c.url,
+                json_list(&c.keywords),
+                json_list(&c.tags),
+                c.exclude as i64,
+                c.sort_hint,
+                c.created_at,
+                c.updated_at
+            ],
+        )?;
+        Ok(c.id)
+    }
+
+    pub fn get_certification(&self, id: &str) -> Result<Certification> {
+        self.conn()
+            .query_row(
+                "SELECT id, name, issuer, date, expires, credential_id, url,
+                        keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+                 FROM certification WHERE id=?1",
+                params![id],
+                |r| {
+                    Ok(Certification {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        issuer: r.get(2)?,
+                        date: r.get(3)?,
+                        expires: r.get(4)?,
+                        credential_id: r.get(5)?,
+                        url: r.get(6)?,
+                        keywords: parse_list(&r.get::<_, String>(7)?),
+                        tags: parse_list(&r.get::<_, String>(8)?),
+                        exclude: r.get::<_, i64>(9)? != 0,
+                        sort_hint: r.get(10)?,
+                        created_at: r.get(11)?,
+                        updated_at: r.get(12)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| Error::NotFound(format!("certification:{id}")))
+    }
+
+    pub fn list_certifications(&self) -> Result<Vec<Certification>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT id, name, issuer, date, expires, credential_id, url,
+                    keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+             FROM certification ORDER BY sort_hint, id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Certification {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                issuer: r.get(2)?,
+                date: r.get(3)?,
+                expires: r.get(4)?,
+                credential_id: r.get(5)?,
+                url: r.get(6)?,
+                keywords: parse_list(&r.get::<_, String>(7)?),
+                tags: parse_list(&r.get::<_, String>(8)?),
+                exclude: r.get::<_, i64>(9)? != 0,
+                sort_hint: r.get(10)?,
+                created_at: r.get(11)?,
+                updated_at: r.get(12)?,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Error::from)
+    }
+
     pub fn upsert_bullet(&self, b: Bullet) -> Result<String> {
         self.conn().execute(
             "INSERT INTO bullet (id, entity_id, entity_kind, position, text, exclude)
@@ -596,6 +687,7 @@ impl Db {
             EntityKind::Project => "project",
             EntityKind::Skill => "skill",
             EntityKind::Award => "award",
+            EntityKind::Certification => "certification",
             EntityKind::Bullet => "bullet",
         };
         let n = self
@@ -606,7 +698,11 @@ impl Db {
         }
         if matches!(
             kind,
-            EntityKind::Experience | EntityKind::Education | EntityKind::Project | EntityKind::Award
+            EntityKind::Experience
+                | EntityKind::Education
+                | EntityKind::Project
+                | EntityKind::Award
+                | EntityKind::Certification
         ) {
             self.conn()
                 .execute("DELETE FROM bullet WHERE entity_id=?1", params![id])?;
@@ -676,12 +772,15 @@ impl Db {
             .score_snapshot
             .as_ref()
             .map(|v| serde_json::to_string(v).unwrap_or_else(|_| "null".into()));
+        let presentation =
+            serde_json::to_string(&s.presentation).unwrap_or_else(|_| "{}".into());
         self.conn().execute(
-            "INSERT INTO selection (id, job_id, label, page_target, included_json, score_snapshot, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+            "INSERT INTO selection (id, job_id, label, page_target, included_json, score_snapshot, presentation_json, created_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
              ON CONFLICT(id) DO UPDATE SET
                job_id=excluded.job_id, label=excluded.label, page_target=excluded.page_target,
                included_json=excluded.included_json, score_snapshot=excluded.score_snapshot,
+               presentation_json=excluded.presentation_json,
                updated_at=excluded.updated_at",
             params![
                 s.id,
@@ -690,6 +789,7 @@ impl Db {
                 s.page_target,
                 included,
                 score,
+                presentation,
                 s.created_at,
                 s.updated_at
             ],
@@ -700,12 +800,13 @@ impl Db {
     pub fn get_selection(&self, id: &str) -> Result<Selection> {
         self.conn()
             .query_row(
-                "SELECT id, job_id, label, page_target, included_json, score_snapshot, created_at, updated_at
+                "SELECT id, job_id, label, page_target, included_json, score_snapshot, presentation_json, created_at, updated_at
                  FROM selection WHERE id=?1",
                 params![id],
                 |r| {
                     let included_s: String = r.get(4)?;
                     let score_s: Option<String> = r.get(5)?;
+                    let presentation_s: String = r.get(6)?;
                     Ok(Selection {
                         id: r.get(0)?,
                         job_id: r.get(1)?,
@@ -713,12 +814,48 @@ impl Db {
                         page_target: r.get(3)?,
                         included: serde_json::from_str(&included_s).unwrap_or_default(),
                         score_snapshot: score_s.and_then(|s| serde_json::from_str(&s).ok()),
-                        created_at: r.get(6)?,
-                        updated_at: r.get(7)?,
+                        presentation: serde_json::from_str(&presentation_s).unwrap_or_default(),
+                        created_at: r.get(7)?,
+                        updated_at: r.get(8)?,
                     })
                 },
             )
             .optional()?
             .ok_or_else(|| Error::NotFound(format!("selection:{id}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Db;
+
+    #[test]
+    fn certification_roundtrip() {
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_certification(Certification {
+            id: "certifications/demo".into(),
+            name: "Demo Cert".into(),
+            issuer: Some("Example Org".into()),
+            date: Some("2024".into()),
+            expires: None,
+            credential_id: Some("ABC-123".into()),
+            url: Some("https://example.com/verify".into()),
+            keywords: vec!["demo".into()],
+            tags: vec![],
+            exclude: false,
+            sort_hint: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+        let c = db.get_certification("certifications/demo").unwrap();
+        assert_eq!(c.name, "Demo Cert");
+        assert_eq!(c.issuer.as_deref(), Some("Example Org"));
+        assert_eq!(c.credential_id.as_deref(), Some("ABC-123"));
+        assert_eq!(db.list_certifications().unwrap().len(), 1);
+        db.delete_entity(EntityKind::Certification, "certifications/demo")
+            .unwrap();
+        assert!(db.list_certifications().unwrap().is_empty());
     }
 }

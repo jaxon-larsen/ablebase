@@ -2,32 +2,33 @@
 
 Canonical plan for agents and humans working in `C:\Users\Jaxon\coding\skillsbase`.
 
+## What we’re building
+
+A **simple local tool** to record skills, projects, credentials, and descriptions of what you’ve done — and turn that library into a **job-tailored resume**. Library first; Build resume second (layout + paste JD). No invented claims. Grow a CLI/JSON surface for scripts/agents. Selection ranking is a **hybrid lexical + MiniLM** scorer (not a generative LLM); lexical-only remains the offline fallback.
+
 ## Paths
 
 | Path | Role |
 |---|---|
-| `C:\Users\Jaxon\coding\skillsbase` | **This repo** — public product |
+| `C:\Users\Jaxon\coding\skillsbase` | **This repo** — public product (for anyone building resumes) |
 | `C:\Users\Jaxon\Documents\skillsbase` | Legacy Python system — **leave running; do not gut** |
 | `skillsbase-workflow` (later) | Private multi-agent ops; CLI consumer only |
 
 No rename of Documents required. No dual-run sync bridge.
 
-## Implementation order
+## Approved phases
 
-1. License + git hygiene  
-2. Pre-code specs: scoring, schema, JSON CLI v0, packer/budget, TOML keys  
-3. Typst in-process spike → budget model  
-4. Rust core + greedy pack + Typst + JSON CLI  
-5. Demo fixtures + tests (no personal Documents data in git)  
-6. One-shot migrator from Documents legacy (local)  
-7. Tauri + Svelte thin desktop  
-8. Later: private workflow sibling  
+1. **Library solid** — add/edit/list evidence; **certifications** as their own category  
 
-Items 1–6 are largely done in-tree; remaining product work is stronger tests, calibration tightening, then desktop.
+2. **Build resume** — layout-first (file kind second, PDF now) → JD → one-page PDF you’d send  
+3. **Automation surface** — JSON/CLI for update library + generate/review/obtain resume (MCP only if needed)  
+4. **Desktop** — Tauri + Svelte: library first, Build resume button  
+
+Foundation already in-tree: Rust engine, SQLite, score/pack/Typst, minimal CLI, demo fixtures, migrator.
 
 ## Architecture
 
-See [architecture.md](architecture.md). Layering rule: if a first-time human must understand it, it is product; agent job ops are a CLI consumer, not core UX.
+See [architecture.md](architecture.md). Layering: library + resume engine are the product; CLI is the automation shell; desktop is a thin UI over the same API.
 
 ## Specs (committed)
 
@@ -35,4 +36,4 @@ See [architecture.md](architecture.md). Layering rule: if a first-time human mus
 
 ## Defer
 
-HiGHS, MCP, gated entity modules, WASM, Protocol 2 in-product, free-text `bounds.strict`.
+In-app LLM, HiGHS, MCP (until CLI friction), gated entity modules, WASM, Protocol 2 in-product, free-text `bounds.strict`.

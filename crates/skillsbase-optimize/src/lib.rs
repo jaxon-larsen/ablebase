@@ -5,7 +5,7 @@ use skillsbase_core::models::{Included, ScoreResult};
 use skillsbase_core::{Db, Error, Result};
 use thiserror::Error;
 
-pub const CALIBRATION_VERSION: &str = "2026-11-23-provisional";
+pub const CALIBRATION_VERSION: &str = "2026-11-23-skill-reserve";
 pub const UNITS_PER_PAGE: f32 = 100.0;
 
 pub const COST_HEADER: f32 = 8.0;
@@ -13,7 +13,12 @@ pub const COST_SECTION: f32 = 4.0;
 pub const COST_ENTITY_HEADER: f32 = 5.0;
 pub const COST_BULLET: f32 = 4.0;
 pub const COST_SKILLS: f32 = 6.0;
+pub const COST_SKILL_CHIP: f32 = 2.0;
+pub const COST_CERTIFICATION: f32 = 3.0;
 pub const COST_AWARD: f32 = 3.0;
+
+/// How many skill chips to reserve room for (section + block + chips).
+pub const SKILL_RESERVE_COUNT: usize = 6;
 
 #[derive(Debug, Error)]
 pub enum PackError {
@@ -62,15 +67,68 @@ impl Packer for GreedyPacker {
     }
 }
 
+fn pack_scored_entities(
+    scores: &ScoreResult,
+    pinned: &[String],
+    matches: impl Fn(&str) -> bool,
+    line_cost: f32,
+    used: &mut f32,
+    budget: f32,
+    included: &mut Included,
+    dropped: &mut Vec<DroppedItem>,
+) {
+    let mut items: Vec<(String, f32)> = scores
+        .entity_scores
+        .iter()
+        .filter(|(id, _)| matches(id))
+        .map(|(id, s)| (id.clone(), *s))
+        .collect();
+    items.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(&b.0))
+    });
+
+    let mut section_opened = false;
+    for (id, score) in items {
+        let is_pinned = pinned.iter().any(|p| p == &id);
+        if score <= 0.0 && !is_pinned {
+            dropped.push(DroppedItem {
+                id,
+                reason: "zero_score".into(),
+            });
+            continue;
+        }
+        let mut cost = line_cost;
+        if !section_opened {
+            cost += COST_SECTION;
+        }
+        if *used + cost <= budget || is_pinned {
+            if !section_opened {
+                section_opened = true;
+                *used += COST_SECTION;
+            }
+            *used += line_cost;
+            included.entities.push(id);
+        } else {
+            dropped.push(DroppedItem {
+                id,
+                reason: "over_budget".into(),
+            });
+        }
+    }
+}
+
 pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
     let budget = input.page_target * UNITS_PER_PAGE;
     let mut used = COST_HEADER;
     let mut included = Included {
         section_order: vec![
             "education".into(),
+            "skills".into(),
             "experience".into(),
             "projects".into(),
-            "skills".into(),
+            "certifications".into(),
             "awards".into(),
         ],
         entities: vec![],
@@ -106,6 +164,22 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
             });
         }
     }
+
+    // Reserve room for a skills block so bullets cannot consume the whole page.
+    let scored_skills = input
+        .scores
+        .skill_scores
+        .iter()
+        .filter(|(id, s)| **s > 0.0 || input.pinned.iter().any(|p| p == *id))
+        .count();
+    let skill_reserve = if scored_skills == 0 {
+        0.0
+    } else {
+        let chips = scored_skills.min(SKILL_RESERVE_COUNT);
+        // First skill pays section + skills block; extras are chips.
+        COST_SECTION + COST_SKILLS + COST_SKILL_CHIP * chips.saturating_sub(1) as f32
+    };
+    let bullet_budget = (budget - skill_reserve).max(used);
 
     // Bullets by score
     let mut bullets: Vec<(String, f32)> = input
@@ -153,7 +227,7 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
             cost += COST_ENTITY_HEADER;
         }
 
-        if used + cost <= budget || pinned {
+        if used + cost <= bullet_budget || pinned {
             if !sections_opened.contains(section) {
                 sections_opened.insert(section.into());
                 used += COST_SECTION;
@@ -173,7 +247,7 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
         }
     }
 
-    // Skills
+    // Skills (use remaining full page budget after reserved bullets)
     let mut skills: Vec<(String, f32)> = input
         .scores
         .skill_scores
@@ -196,16 +270,16 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
             });
             continue;
         }
-        let mut cost = 2.0; // per skill chip approx
+        let mut cost = COST_SKILL_CHIP;
         if !skills_section {
-            cost += COST_SECTION + COST_SKILLS;
+            cost = COST_SECTION + COST_SKILLS;
         }
         if used + cost <= budget || pinned {
             if !skills_section {
                 skills_section = true;
                 used += COST_SECTION + COST_SKILLS;
             } else {
-                used += 2.0;
+                used += COST_SKILL_CHIP;
             }
             included.skills.push(sid);
         } else {
@@ -216,39 +290,27 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
         }
     }
 
-    // Awards with leftover budget
-    let mut awards: Vec<(String, f32)> = input
-        .scores
-        .entity_scores
-        .iter()
-        .filter(|(id, _)| id.starts_with("awards/") || id.starts_with("award/"))
-        .map(|(id, s)| (id.clone(), *s))
-        .collect();
-    awards.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(&b.0)));
-
-    let mut awards_section = false;
-    for (id, score) in awards {
-        if score <= 0.0 {
-            continue;
-        }
-        let mut cost = COST_AWARD;
-        if !awards_section {
-            cost += COST_SECTION;
-        }
-        if used + cost <= budget {
-            if !awards_section {
-                awards_section = true;
-                used += COST_SECTION;
-            }
-            used += COST_AWARD;
-            included.entities.push(id);
-        } else {
-            dropped.push(DroppedItem {
-                id,
-                reason: "over_budget".into(),
-            });
-        }
-    }
+    // Certifications, then awards, with leftover budget
+    pack_scored_entities(
+        &input.scores,
+        &input.pinned,
+        |id| id.starts_with("certifications/") || id.starts_with("certification/"),
+        COST_CERTIFICATION,
+        &mut used,
+        budget,
+        &mut included,
+        &mut dropped,
+    );
+    pack_scored_entities(
+        &input.scores,
+        &input.pinned,
+        |id| id.starts_with("awards/") || id.starts_with("award/"),
+        COST_AWARD,
+        &mut used,
+        budget,
+        &mut included,
+        &mut dropped,
+    );
 
     Ok(PackOutput {
         included,
@@ -260,6 +322,7 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
 }
 
 /// Convenience: score + pack + persist selection for a job.
+/// Preserves existing `presentation` overrides when overwriting the same selection id.
 pub fn pack_job(db: &Db, job_id: &str, page_target: f32, selection_id: Option<&str>) -> Result<PackOutput> {
     let scores = skillsbase_core::scoring::score_job(db, job_id)?;
     let output = pack_greedy(PackInput {
@@ -271,15 +334,25 @@ pub fn pack_job(db: &Db, job_id: &str, page_target: f32, selection_id: Option<&s
     let id = selection_id
         .map(|s| s.to_string())
         .unwrap_or_else(|| format!("selection/{job_id}"));
+    let existing = db.get_selection(&id).ok();
+    let presentation = existing
+        .as_ref()
+        .map(|s| s.presentation.clone())
+        .unwrap_or_default();
+    let created_at = existing
+        .as_ref()
+        .map(|s| s.created_at.clone())
+        .unwrap_or_default();
     let now = skillsbase_core::timeutil::now_iso();
     let sel = skillsbase_core::Selection {
         id: id.clone(),
         job_id: job_id.into(),
-        label: None,
+        label: existing.and_then(|s| s.label),
         page_target,
         included: output.included.clone(),
         score_snapshot: Some(serde_json::to_value(&scores).unwrap_or_default()),
-        created_at: now.clone(),
+        presentation,
+        created_at,
         updated_at: now,
     };
     db.upsert_selection(sel)?;
@@ -316,5 +389,37 @@ mod tests {
         assert!(out.used_units <= out.budget_units + 0.01);
         assert!(!out.included.bullets.is_empty());
         assert!(out.dropped.iter().any(|d| d.reason == "over_budget"));
+    }
+
+    #[test]
+    fn reserves_room_for_skills() {
+        let mut bullet_scores = BTreeMap::new();
+        for i in 0..40 {
+            bullet_scores.insert(format!("experience/x:{i}"), 1.0);
+        }
+        let mut skill_scores = BTreeMap::new();
+        for i in 0..8 {
+            skill_scores.insert(format!("skills/lang/{i}"), 1.0 - (i as f32) * 0.05);
+        }
+        let out = pack_greedy(PackInput {
+            page_target: 1.0,
+            scores: ScoreResult {
+                engine: "test".into(),
+                schema_version: 0,
+                bullet_scores,
+                entity_scores: BTreeMap::new(),
+                skill_scores,
+                matched_terms: vec![],
+                missing_critical_terms: vec![],
+                fit_summary: String::new(),
+            },
+            pinned: vec![],
+        })
+        .unwrap();
+        assert!(
+            !out.included.skills.is_empty(),
+            "skills must not be crowded out by bullets"
+        );
+        assert!(out.used_units <= out.budget_units + 0.01);
     }
 }

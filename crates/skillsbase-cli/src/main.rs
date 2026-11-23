@@ -39,6 +39,24 @@ enum Commands {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Edit resume text/presentation then optionally re-render
+    Edit {
+        #[arg(long)]
+        selection: String,
+        #[arg(long)]
+        target: String,
+        #[arg(long)]
+        scope: String,
+        #[arg(long)]
+        text: Option<String>,
+        #[arg(long)]
+        field: Option<String>,
+        /// Re-render PDF after edit
+        #[arg(long)]
+        render: bool,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// One-shot import from legacy Documents/skillsbase content/ YAML (lossy)
     MigrateLegacy {
         #[arg(long)]
@@ -104,6 +122,58 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Commands::Render { selection, out } => {
             match render_cmd(&mut app, &selection, out.as_deref()) {
                 Ok(v) => {
+                    println!("{}", serde_json::to_string_pretty(&Response::ok(None, v))?);
+                    Ok(ExitCode::SUCCESS)
+                }
+                Err(e) => {
+                    let resp = Response::err(None, &e);
+                    println!("{}", serde_json::to_string_pretty(&resp)?);
+                    Ok(ExitCode::from(e.exit_code() as u8))
+                }
+            }
+        }
+        Commands::Edit {
+            selection,
+            target,
+            scope,
+            text,
+            field,
+            render,
+            out,
+        } => {
+            let mut params = json!({
+                "selection_id": selection,
+                "target": target,
+                "scope": scope,
+            });
+            if let Some(t) = text {
+                params["text"] = json!(t);
+            }
+            if let Some(f) = field {
+                params["field"] = json!(f);
+            }
+            let req = Request {
+                schema_version: 0,
+                id: None,
+                command: "resume.edit".into(),
+                params,
+            };
+            match app.handle(req) {
+                Ok(mut v) => {
+                    if render {
+                        match render_cmd(&mut app, &selection, out.as_deref()) {
+                            Ok(r) => {
+                                if let Some(obj) = v.as_object_mut() {
+                                    obj.insert("render".into(), r);
+                                }
+                            }
+                            Err(e) => {
+                                let resp = Response::err(None, &e);
+                                println!("{}", serde_json::to_string_pretty(&resp)?);
+                                return Ok(ExitCode::from(e.exit_code() as u8));
+                            }
+                        }
+                    }
                     println!("{}", serde_json::to_string_pretty(&Response::ok(None, v))?);
                     Ok(ExitCode::SUCCESS)
                 }
@@ -251,11 +321,20 @@ fn render_cmd(app: &mut App, selection_id: &str, out: Option<&Path>) -> Result<V
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| PathBuf::from("output"));
     let template = app.config.render.template.clone();
-    let r = skillsbase_render::render_selection(&app.db, selection_id, &out_dir, &template)?;
+    let prefs = app.config.render.presentation.clone();
+    let r = skillsbase_render::render_selection(
+        &app.db,
+        selection_id,
+        &out_dir,
+        &template,
+        &prefs,
+    )?;
     Ok(json!({
         "render_id": r.render_id,
         "pdf_path": r.pdf_path,
         "page_count": r.page_count,
-        "pdf_bytes": r.pdf_bytes
+        "pdf_bytes": r.pdf_bytes,
+        "document_map": r.document_map,
+        "document_map_path": r.document_map_path,
     }))
 }

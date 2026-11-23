@@ -4,48 +4,56 @@
 
 ## High-level overview
 
-Skillsbase is a **local-first** resume engine:
+Skillsbase is a **local evidence library** that can **build a job-tailored resume**:
 
-- **Library** — user evidence (profile, experience, education, projects, skills, awards)
-- **Core API** — validate, score (JD vs evidence), pack (page budget), render (Typst PDF)
-- **CLI** — versioned JSON envelope (primary automation surface; see [cli.md](cli.md))
-- **Desktop** (later) — Tauri + Svelte thin UI over the same API
-- **Not in this repo** — multi-agent job queue (private `skillsbase-workflow` consumer)
+- **Library first** — profile, experience, education, projects, skills, awards, certifications
+- **Build resume** — layout (+ file kind later) + job description → score → pack (page budget) → Typst PDF
+- **Edit resume** — view PDF + document map; edit a block with scope `once` (selection presentation) or `library`; recompile
+- **CLI / JSON API** — same capabilities for humans, scripts, and future LLM agents (see [cli.md](cli.md))
+- **Desktop** (Phase 4) — Tauri + Svelte: library UI + Build resume + click-to-edit on PDF/outline
+- **Not in this repo** — multi-agent job queue (private `skillsbase-workflow` consumer); no in-app LLM
 
 ```mermaid
 flowchart TB
-  Desktop[Tauri Svelte UI]
-  CLI[JSON CLI]
+  Desktop[Tauri Svelte UI later]
+  CLI[skillsbase-cli]
   Core[skillsbase-core]
+  Opt[skillsbase-optimize]
+  Rend[skillsbase-render]
   DB[(SQLite library)]
-  Pack[Greedy packer]
-  PDF[Typst renderer]
   Legacy[Documents skillsbase legacy]
   Workflow[Private workflow later]
 
   Desktop --> Core
   CLI --> Core
+  CLI --> Opt
+  CLI --> Rend
   Workflow -->|CLI only| CLI
   Core --> DB
-  Core --> Pack
-  Core --> PDF
-  Legacy -.->|one-shot migrator at cutover| DB
+  Opt --> Core
+  Rend --> Core
+  Legacy -.->|migrate-legacy| DB
 ```
 
 ## Domain boundaries
 
-- **Library:** durable evidence + claim flags (`exclude`, structured limits later); slug PKs — see [schema.md](schema.md)
-- **Selection:** which entities/bullets/skills appear for a job (same SQLite file)
-- **Render:** Typst template → PDF bytes / files under app data; `render` rows point at paths
-- **Config:** `skillsbase.toml` (V1); no product workflow engine; no DB settings overrides
+- **Library (`skillsbase-core`):** durable evidence + `exclude`; slug PKs — see [schema.md](schema.md)
+- **Score / pack (`skillsbase-optimize` + core scoring):** JD relevance → greedy selection under page budget
+- **Selection:** which entities/bullets/skills appear for a job + optional `presentation` overrides (same SQLite file)
+- **Render (`skillsbase-render`):** Typst in-process → PDF + document map under `--out` / `out_dir`; `render` rows store paths
+- **Config:** `skillsbase.toml` (V1) with layered presentation prefs — see [config.md](config.md); no product workflow engine
 
-## Data flow (create resume)
+## Data flow (create / edit resume)
 
 1. User/agent provides JD text (or general/portfolio mode).
-2. `score` ranks bullets/entities/skills via local-heuristic (see [scoring.md](scoring.md)).
+2. `score` ranks bullets/entities/skills via hybrid MiniLM when available, else local-heuristic (see [scoring.md](scoring.md)).
 3. `pack` greedily fills calibrated block budget → `Selection` ([packer.md](packer.md)).
-4. User may toggle selection via CLI/UI.
-5. `render` compiles Typst → PDF.
+4. User may toggle inclusion (`selection.patch`) or edit text/presentation (`resume.edit` with `once` \| `library`).
+5. `render` compiles Typst → PDF and emits a **document map** for outline / future PDF hit-testing.
+
+Presentation resolve: selection override → toml prefs → built-in defaults → library text.
+
+Desktop Phase 4: PDF preview + outline (from document map) → edit pane → `resume.edit` → re-render.
 
 ## Explicit non-boundaries (legacy only)
 

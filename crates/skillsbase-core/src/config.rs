@@ -41,10 +41,33 @@ fn default_page_target() -> f32 {
 pub struct RenderConfig {
     #[serde(default = "default_template")]
     pub template: String,
+    #[serde(default)]
+    pub presentation: PresentationConfig,
 }
 
 fn default_template() -> String {
     "default".into()
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PresentationConfig {
+    #[serde(default = "default_section_order")]
+    pub section_order: Vec<String>,
+    #[serde(default = "default_skill_headings")]
+    pub skill_headings: Vec<String>,
+    #[serde(default)]
+    pub show_project_type: bool,
+}
+
+fn default_section_order() -> Vec<String> {
+    crate::presentation::default_section_order()
+}
+
+fn default_skill_headings() -> Vec<String> {
+    crate::presentation::SKILL_HEADINGS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
 }
 
 impl Default for Config {
@@ -56,9 +79,7 @@ impl Default for Config {
             pack: PackConfig {
                 page_target: default_page_target(),
             },
-            render: RenderConfig {
-                template: default_template(),
-            },
+            render: RenderConfig::default(),
         }
     }
 }
@@ -83,6 +104,17 @@ impl Default for RenderConfig {
     fn default() -> Self {
         Self {
             template: default_template(),
+            presentation: PresentationConfig::default(),
+        }
+    }
+}
+
+impl Default for PresentationConfig {
+    fn default() -> Self {
+        Self {
+            section_order: default_section_order(),
+            skill_headings: default_skill_headings(),
+            show_project_type: false,
         }
     }
 }
@@ -149,5 +181,7 @@ mod tests {
         let c: Config = toml::from_str("").unwrap();
         assert_eq!(c.pack.page_target, 1.0);
         assert_eq!(c.render.template, "default");
+        assert!(!c.render.presentation.show_project_type);
+        assert_eq!(c.render.presentation.skill_headings.len(), 5);
     }
 }

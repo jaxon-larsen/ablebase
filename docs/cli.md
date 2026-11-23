@@ -1,6 +1,6 @@
 # JSON CLI Contract v0
 
-Primary automation surface for Skillsbase. Human subcommands are thin sugar over the same core API. `schema_version` is required on every request and response.
+Thin dogfood / automation shell over the core engine — **not** a product focus. Keep it minimal but usable. Human subcommands are thin sugar over the same API. `schema_version` is required on every request and response.
 
 ## Invocation
 
@@ -13,12 +13,16 @@ Optional sugar (same handlers):
 
 ```text
 skillsbase score --job <id>
-skillsbase pack --job <id> [--pages 1]
-skillsbase render --selection <id>
-skillsbase library export --out library.zip
+skillsbase pack --job <id> [--pages 1] [--selection <id>]
+skillsbase render --selection <id> [--out <dir>]
+skillsbase migrate-legacy --from <path>
 ```
 
-When JSON mode is active (subcommand `json`, or stdin is a JSON envelope): **stdout is only the response envelope**. Diagnostics go to stderr.
+Global: `--db <path>` overrides the configured SQLite file.
+
+`library.export` / `library.import` are **JSON commands only** in v0 (no `library` human subcommand yet).
+
+When JSON mode is active (subcommand `json`): **stdout is only the response envelope**. Diagnostics go to stderr.
 
 ## Envelope
 
@@ -92,12 +96,12 @@ Resolved from `skillsbase.toml` / defaults (app data dir). Optional param overri
 
 | Command | Params | Result |
 |---|---|---|
-| `library.export` | `path` (zip out) | `{ "path": "..." }` |
-| `library.import` | `path`, `mode`: `merge` \| `replace` | `{ "upserted": n }` |
+| `library.export` | `path` (zip out); optional `include_jobs` (bool, default `false`) | `{ "path": "..." }` |
+| `library.import` | `path`, `mode`: `merge` \| `replace` (default `merge`) | `{ "upserted": n }` |
 
 ### Entity CRUD (subset)
 
-Kinds: `experience`, `education`, `project`, `skill`, `award`, `bullet`, `profile`.
+Kinds: `experience`, `education`, `project`, `skill`, `award`, `certification`, `bullet`, `profile`.
 
 | Command | Params | Result |
 |---|---|---|
@@ -115,12 +119,28 @@ Profile uses `kind: "profile"` and fixed `id: "profile"`. Bullets include `entit
 | `job.upsert` | `job` object (`id`, `jd_text`, …) | `{ "id": "..." }` |
 | `job.get` | `id` | job object |
 | `score` | `job_id` | `ScoreResult` ([scoring.md](scoring.md)) |
-| `pack` | `job_id`, optional `page_target`, optional `selection_id` to overwrite | `{ "selection_id", "included", ... }` |
-| `selection.get` | `id` | selection object |
-| `selection.patch` | `id`, `include` / `exclude` lists | updated selection |
-| `render` | `selection_id`, optional `template_id` | `{ "render_id", "pdf_path", "page_count" }` |
+| `pack` | `job_id`, optional `page_target`, optional `selection_id` to overwrite | pack result (below) |
+| `selection.get` | `id` | selection object (includes `presentation`) |
+| `selection.patch` | `id`, `include` / `exclude` lists | updated selection (inclusion only) |
+| `resume.edit` | `selection_id`, `target`, `scope` (`once` \| `library`), optional `text` / `value`, optional `field` | `{ "selection", "scope", "target" }` — then call `render` to recompile |
+| `render` | `selection_id`, optional `out_dir` (default `output`); `template_id` from config | `{ "render_id", "pdf_path", "page_count", "pdf_bytes", "document_map", "document_map_path" }` |
 
-`pack` runs score if no fresh snapshot is requested otherwise; v0 may always re-score inside pack for simplicity (document in result: `scored: true`).
+`pack` always re-scores in v0 (`scored: true`). Default `selection_id` when omitted: `selection/{job_id}`. Pack preserves existing `presentation` on the selection when overwriting.
+
+`pdf_bytes` is the PDF size in bytes (not base64 content). Sugar `--out` maps to `out_dir`.
+
+### `resume.edit` details
+
+| `scope` | Effect |
+|---|---|
+| `once` | Write into selection `presentation` (text override, skill heading, labels, hide). Library unchanged. |
+| `library` | Upsert the underlying bullet/skill/entity from `text`; clear any conflicting one-time text override for that `target`. |
+
+`target` is a stable ref: bullet id (`experience/x:0`), skill id, entity id, or presentation key (`labels.show_project_type`, `section_order`).
+
+`field` (optional): `text` (default for bullets), `name` (skills/entities), `skill_category` (resume heading for a skill), `show_project_type`, `section_order`, `hidden`.
+
+`document_map` is an ordered list of `{ id, kind, section, text }` for UI click/outline without parsing the PDF. Also written next to the PDF as `*.map.json`.
 
 ## Result shapes (normative sketches)
 
@@ -128,16 +148,26 @@ Entity and job objects mirror [schema.md](schema.md) field names in snake_case J
 
 `ScoreResult` — see scoring spec.
 
-`included` (from pack):
+Pack result:
 
 ```json
 {
-  "section_order": ["education", "experience", "projects", "skills"],
-  "entities": ["education/demo-bs", "experience/demo-intern"],
-  "bullets": ["experience/demo-intern:0", "experience/demo-intern:1"],
-  "skills": ["skills/languages/python"]
+  "selection_id": "selection/job/demo-data-engineer",
+  "included": {
+    "section_order": ["education", "experience", "projects", "skills", "certifications", "awards"],
+    "entities": ["education/cascade-bs", "experience/northwind"],
+    "bullets": ["experience/northwind:0", "experience/northwind:1"],
+    "skills": ["skills/languages/python"]
+  },
+  "used_units": 72.0,
+  "budget_units": 100.0,
+  "dropped": [{ "id": "experience/x:9", "reason": "over_budget" }],
+  "calibration_version": "2026-11-23-provisional",
+  "scored": true
 }
 ```
+
+Entity/job JSON uses friendly names (`keywords`, `tags`, `links`) — not the SQL `*_json` column names.
 
 ## Versioning
 
@@ -149,8 +179,9 @@ Entity and job objects mirror [schema.md](schema.md) field names in snake_case J
 
 | Subcommand | Notes |
 |---|---|
-| `score` / `pack` / `render` | Thin wrappers over the same handlers |
-| `migrate-legacy --from <path>` | One-shot YAML → SQLite; not a JSON `command` (local cutover only) |
+| `score` / `pack` / `render` | Thin wrappers; print response envelope to stdout |
+| `edit --selection … --target … --scope once\|library [--text …] [--field …] [--render]` | Wrapper for `resume.edit`; `--render` recompiles PDF |
+| `migrate-legacy --from <path>` | One-shot YAML → SQLite; not a JSON `command` (local cutover only). Accepts legacy root or `content/` dir. |
 
 ## Non-goals (v0 JSON surface)
 

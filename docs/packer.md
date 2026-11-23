@@ -46,46 +46,51 @@ Use dimensionless units where **`units_per_page = 100`** and a full demo page �
 | Section header | 4 |
 | Experience/project/education header line | 5 |
 | Bullet (typical 1–2 wrap) | 4 |
-| Skills block | 6 |
+| Skills block (first skills section open) | 6 |
+| Extra skill chip (after block opened) | 2 |
+| Certification line | 3 |
 | Award line | 3 |
 | Section gap (included in section header) | 0 |
 
-Tune against `prototypes/typst-spike` fixtures when implementing; bump `calibration_version` on change.
+Implemented as `CALIBRATION_VERSION = "2026-11-23-provisional"` in `skillsbase-optimize`. Bump on change; tighten against demo render `page_count`.
 
 ## Trait
 
 ```rust
-// Conceptual — names may match crates later
+// skillsbase-optimize
 trait Packer {
-    fn pack(&self, input: PackInput) -> Result<PackOutput, PackError>;
+    fn pack(&self, input: PackInput) -> Result<PackOutput>;
 }
 
 struct PackInput {
     page_target: f32,
-    scores: ScoreResult,
-    library: LibraryView,      // exclude flags applied
-    fixed: Option<SelectionPatch>, // user pins / force-include
+    scores: ScoreResult,       // exclude already applied at score time
+    pinned: Vec<String>,       // bullet refs / entity ids / skill ids
 }
 
 struct PackOutput {
     included: Included,        // section_order, entities, bullets, skills
     used_units: f32,
     budget_units: f32,
-    dropped: Vec<DroppedItem>, // id + reason (over_budget | zero_score | excluded)
+    dropped: Vec<DroppedItem>, // id + reason (over_budget | zero_score)
+    calibration_version: String,
 }
 ```
 
+Default `section_order`: education → skills → experience → projects → certifications → awards (render matches legacy: Education, Technical Skills, Work Experience, Selected Projects).
+
 ## Greedy algorithm (V1)
 
-1. Apply `exclude` flags; drop zero-score items unless pinned.
-2. Establish required skeleton (profile header always; education section if any education exists — order defaults TBD in template).
+1. Drop zero-score items unless pinned (excluded entities/bullets are omitted from `ScoreResult`).
+2. Skeleton: profile header cost always; include scored education entities under budget.
 3. Sort candidate bullets by score desc, stable tie-break by id.
-4. Add next bullet’s entity header if needed + bullet if `used + cost ≤ budget`.
-5. Fill skills from scored skills linked to included entities (and high JD matches), under remaining budget.
-6. Optional awards if budget remains.
+4. Add next bullet’s section header + entity header if needed + bullet if `used + cost ≤ budget` (pinned may exceed).
+5. Before packing bullets, **reserve** budget for up to `SKILL_RESERVE_COUNT` scored skills (section + skills block + chips) so bullets cannot empty the skills section.
+6. Fill skills by skill score under the remaining full-page budget (not filtered by `entity_link` yet).
+7. Optional certifications, then awards, if budget remains.
 7. Emit `Included` + `dropped`.
 
-Pinned items (`selection.patch` force-include) are added first and may exceed soft budget only if user-forced; pack result still reports `used_units`.
+`selection.patch` mutates a stored selection after pack; force-include via pack `pinned` is supported in the trait but not yet exposed on the CLI pack path (v0 pack passes an empty pin list).
 
 ## Calibration workflow
 

@@ -1,11 +1,13 @@
 pub mod api;
 pub mod config;
 pub mod db;
+pub mod embed;
 pub mod error;
 pub mod interchange;
 pub mod library;
 pub mod migrate;
 pub mod models;
+pub mod presentation;
 pub mod scoring;
 pub mod timeutil;
 

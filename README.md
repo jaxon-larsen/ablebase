@@ -1,8 +1,8 @@
 # Skillsbase
 
-Local-first engine for **evidence-grounded**, job-tailored one-page resumes.
+Local tool to **record** your skills, projects, credentials, and what you’ve done — then **build a resume** tailored to a job from that library only.
 
-Paste a job description → select verified bullets/skills under a page budget → Typst PDF. No LLM required for V1. Your data stays in a local SQLite library.
+Library first. Build resume: choose a layout, paste a job description, get a one-page PDF (no invented claims). No in-app LLM; CLI/JSON grows so scripts can drive the same flows. Data stays in local SQLite.
 
 ## Quick start (demo → PDF)
 
@@ -34,7 +34,7 @@ Crates: `skillsbase-core`, `skillsbase-optimize`, `skillsbase-render`, `skillsba
 
 ## Docs
 
-[V1 plan](docs/v1-plan.md) · [Architecture](docs/architecture.md) · [Scoring](docs/scoring.md) · [Schema](docs/schema.md) · [CLI](docs/cli.md) · [Packer](docs/packer.md) · [Config](docs/config.md) · [Testing](docs/testing.md)
+[V1 plan](docs/v1-plan.md) · [Architecture](docs/architecture.md) · [Scoring](docs/scoring.md) · [Selection model](docs/selection-model.md) · [Schema](docs/schema.md) · [CLI](docs/cli.md) · [Packer](docs/packer.md) · [Config](docs/config.md) · [Testing](docs/testing.md)
 
 Local agent config (gitignored): `.agents/`
 

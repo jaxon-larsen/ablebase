@@ -5,6 +5,8 @@ use rusqlite::{Connection, OptionalExtension};
 use crate::error::{Error, Result};
 
 const MIGRATION_001: &str = include_str!("../migrations/001_init.sql");
+const MIGRATION_002: &str = include_str!("../migrations/002_certification.sql");
+const MIGRATION_003: &str = include_str!("../migrations/003_presentation.sql");
 
 pub struct Db {
     conn: Connection,
@@ -71,8 +73,17 @@ impl Db {
         match version.as_deref() {
             None => {
                 self.conn.execute_batch(MIGRATION_001)?;
+                self.conn.execute_batch(MIGRATION_002)?;
+                self.conn.execute_batch(MIGRATION_003)?;
             }
-            Some("1") => {}
+            Some("1") => {
+                self.conn.execute_batch(MIGRATION_002)?;
+                self.conn.execute_batch(MIGRATION_003)?;
+            }
+            Some("2") => {
+                self.conn.execute_batch(MIGRATION_003)?;
+            }
+            Some("3") => {}
             Some(other) => {
                 return Err(Error::Internal(format!(
                     "unsupported db schema_version: {other}"
@@ -99,6 +110,6 @@ mod tests {
     #[test]
     fn migrate_fresh_in_memory() {
         let db = Db::open_in_memory().unwrap();
-        assert_eq!(db.schema_version().unwrap(), "1");
+        assert_eq!(db.schema_version().unwrap(), "3");
     }
 }

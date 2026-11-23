@@ -84,6 +84,10 @@ struct WebLinks {
     #[serde(default)]
     github: Option<String>,
     #[serde(default)]
+    linkedin: Option<String>,
+    #[serde(default)]
+    website: Option<String>,
+    #[serde(default)]
     url: Option<String>,
 }
 
@@ -184,6 +188,18 @@ fn migrate_profile(db: &Db, path: &Path) -> Result<()> {
     let name = y
         .name
         .ok_or_else(|| Error::InvalidParams("profile missing name".into()))?;
+    let mut links = serde_json::Map::new();
+    if let Some(web) = y.web {
+        if let Some(v) = web.github {
+            links.insert("github".into(), json!(v));
+        }
+        if let Some(v) = web.linkedin {
+            links.insert("linkedin".into(), json!(v));
+        }
+        if let Some(v) = web.website.or(web.url) {
+            links.insert("website".into(), json!(v));
+        }
+    }
     db.upsert_profile(Profile {
         id: "profile".into(),
         full_name: name,
@@ -191,7 +207,7 @@ fn migrate_profile(db: &Db, path: &Path) -> Result<()> {
         email: y.email,
         phone: y.phone,
         location: y.location,
-        links: json!({}),
+        links: json!(links),
         summary,
         updated_at: now_iso(),
     })?;
