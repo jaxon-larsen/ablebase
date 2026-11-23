@@ -1,0 +1,63 @@
+use serde_json::{json, Value};
+use thiserror::Error;
+
+/// CLI / API error with stable machine codes (docs/cli.md).
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error("unsupported schema_version: {0}")]
+    UnsupportedSchema(i64),
+
+    #[error("unknown command: {0}")]
+    UnknownCommand(String),
+
+    #[error("invalid params: {0}")]
+    InvalidParams(String),
+
+    #[error("not found: {0}")]
+    NotFound(String),
+
+    #[error("conflict: {0}")]
+    Conflict(String),
+
+    #[error("database error: {0}")]
+    Db(#[from] rusqlite::Error),
+
+    #[error("render error: {0}")]
+    Render(String),
+
+    #[error("pack error: {0}")]
+    Pack(String),
+
+    #[error("{0}")]
+    Internal(String),
+}
+
+impl Error {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::UnsupportedSchema(_) => "unsupported_schema",
+            Self::UnknownCommand(_) => "unknown_command",
+            Self::InvalidParams(_) => "invalid_params",
+            Self::NotFound(_) => "not_found",
+            Self::Conflict(_) => "conflict",
+            Self::Db(_) => "db_error",
+            Self::Render(_) => "render_error",
+            Self::Pack(_) => "pack_error",
+            Self::Internal(_) => "internal",
+        }
+    }
+
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            Self::InvalidParams(_) | Self::UnsupportedSchema(_) | Self::UnknownCommand(_) => 2,
+            Self::NotFound(_) => 3,
+            _ => 1,
+        }
+    }
+
+    pub fn details(&self) -> Value {
+        json!({})
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Error>;

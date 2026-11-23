@@ -1,0 +1,15 @@
+[package]
+name = "skillsbase-optimize"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Greedy packer (Packer trait for future HiGHS)"
+
+[dependencies]
+skillsbase-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

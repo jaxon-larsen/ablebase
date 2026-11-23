@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/skillsbase-core",
+    "crates/skillsbase-optimize",
+    "crates/skillsbase-render",
+    "crates/skillsbase-cli",
+]
+exclude = ["prototypes/typst-spike"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/jaxon-larsen/skillsbase"
+
+[workspace.dependencies]
+skillsbase-core = { path = "crates/skillsbase-core" }
+skillsbase-optimize = { path = "crates/skillsbase-optimize" }
+skillsbase-render = { path = "crates/skillsbase-render" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+rusqlite = { version = "0.32", features = ["bundled"] }
+toml = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+clap = { version = "4", features = ["derive"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+serde_yaml = "0.9"

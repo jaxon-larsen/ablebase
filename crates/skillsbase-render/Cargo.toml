@@ -1,0 +1,16 @@
+[package]
+name = "skillsbase-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "In-process Typst PDF rendering"
+
+[dependencies]
+skillsbase-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+rusqlite = { workspace = true }
+thiserror = { workspace = true }
+typst-as-lib = { version = "0.18.0", features = ["typst-kit-fonts", "typst-kit-embed-fonts"] }
+typst-pdf = "0.15"
+typst-layout = "0.15"

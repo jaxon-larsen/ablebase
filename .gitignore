@@ -1,0 +1,20 @@
+/target/
+**/target/
+/prototypes/**/out/
+/node_modules/
+/dist/
+/output/
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+Thumbs.db
+.env
+.env.*
+!.env.example
+*.pdf
+!fixtures/**/*.pdf
+
+# Local agent instructions / memory / skills (not part of the public product tree)
+.agents/
+

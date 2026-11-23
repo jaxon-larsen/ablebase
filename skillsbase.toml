@@ -1,0 +1,11 @@
+# Dogfood / local workspace config. Install builds should default to an app-data
+# library path when no skillsbase.toml is discovered — see docs/config.md.
+
+[database]
+path = "library.db"
+
+[pack]
+page_target = 1.0
+
+[render]
+template = "default"

@@ -1,0 +1,724 @@
+use rusqlite::{params, OptionalExtension};
+use serde_json::{json, Value};
+
+use crate::db::Db;
+use crate::error::{Error, Result};
+use crate::models::*;
+use crate::timeutil::now_iso;
+
+fn json_list(v: &[String]) -> String {
+    serde_json::to_string(v).unwrap_or_else(|_| "[]".into())
+}
+
+fn parse_list(s: &str) -> Vec<String> {
+    serde_json::from_str(s).unwrap_or_default()
+}
+
+fn parse_value(s: &str) -> Value {
+    serde_json::from_str(s).unwrap_or(json!({}))
+}
+
+impl Db {
+    pub fn upsert_profile(&self, mut p: Profile) -> Result<String> {
+        p.id = "profile".into();
+        p.updated_at = now_iso();
+        let links = serde_json::to_string(&p.links).unwrap_or_else(|_| "{}".into());
+        self.conn().execute(
+            "INSERT INTO profile (id, full_name, headline, email, phone, location, links_json, summary, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(id) DO UPDATE SET
+               full_name=excluded.full_name, headline=excluded.headline, email=excluded.email,
+               phone=excluded.phone, location=excluded.location, links_json=excluded.links_json,
+               summary=excluded.summary, updated_at=excluded.updated_at",
+            params![
+                p.id,
+                p.full_name,
+                p.headline,
+                p.email,
+                p.phone,
+                p.location,
+                links,
+                p.summary,
+                p.updated_at
+            ],
+        )?;
+        Ok(p.id)
+    }
+
+    pub fn get_profile(&self) -> Result<Profile> {
+        self.conn()
+            .query_row(
+                "SELECT id, full_name, headline, email, phone, location, links_json, summary, updated_at FROM profile WHERE id='profile'",
+                [],
+                |r| {
+                    Ok(Profile {
+                        id: r.get(0)?,
+                        full_name: r.get(1)?,
+                        headline: r.get(2)?,
+                        email: r.get(3)?,
+                        phone: r.get(4)?,
+                        location: r.get(5)?,
+                        links: parse_value(&r.get::<_, String>(6)?),
+                        summary: r.get(7)?,
+                        updated_at: r.get(8)?,
+                    })
+                },
+            )
+            .map_err(|_| Error::NotFound("profile".into()))
+    }
+
+    pub fn upsert_experience(&self, mut e: Experience) -> Result<String> {
+        let now = now_iso();
+        if e.created_at.is_empty() {
+            e.created_at = now.clone();
+        }
+        e.updated_at = now;
+        self.conn().execute(
+            "INSERT INTO experience (id, title, organization, location, start_date, end_date, employment_type,
+             keywords_json, tags_json, exclude, sort_hint, created_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+             ON CONFLICT(id) DO UPDATE SET
+               title=excluded.title, organization=excluded.organization, location=excluded.location,
+               start_date=excluded.start_date, end_date=excluded.end_date, employment_type=excluded.employment_type,
+               keywords_json=excluded.keywords_json, tags_json=excluded.tags_json, exclude=excluded.exclude,
+               sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
+            params![
+                e.id,
+                e.title,
+                e.organization,
+                e.location,
+                e.start_date,
+                e.end_date,
+                e.employment_type,
+                json_list(&e.keywords),
+                json_list(&e.tags),
+                e.exclude as i64,
+                e.sort_hint,
+                e.created_at,
+                e.updated_at
+            ],
+        )?;
+        Ok(e.id)
+    }
+
+    pub fn get_experience(&self, id: &str) -> Result<Experience> {
+        self.conn()
+            .query_row(
+                "SELECT id, title, organization, location, start_date, end_date, employment_type,
+                 keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+                 FROM experience WHERE id=?1",
+                params![id],
+                |r| {
+                    Ok(Experience {
+                        id: r.get(0)?,
+                        title: r.get(1)?,
+                        organization: r.get(2)?,
+                        location: r.get(3)?,
+                        start_date: r.get(4)?,
+                        end_date: r.get(5)?,
+                        employment_type: r.get(6)?,
+                        keywords: parse_list(&r.get::<_, String>(7)?),
+                        tags: parse_list(&r.get::<_, String>(8)?),
+                        exclude: r.get::<_, i64>(9)? != 0,
+                        sort_hint: r.get(10)?,
+                        created_at: r.get(11)?,
+                        updated_at: r.get(12)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| Error::NotFound(format!("experience:{id}")))
+    }
+
+    pub fn list_experience(&self) -> Result<Vec<Experience>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT id, title, organization, location, start_date, end_date, employment_type,
+             keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+             FROM experience ORDER BY sort_hint, id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Experience {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                organization: r.get(2)?,
+                location: r.get(3)?,
+                start_date: r.get(4)?,
+                end_date: r.get(5)?,
+                employment_type: r.get(6)?,
+                keywords: parse_list(&r.get::<_, String>(7)?),
+                tags: parse_list(&r.get::<_, String>(8)?),
+                exclude: r.get::<_, i64>(9)? != 0,
+                sort_hint: r.get(10)?,
+                created_at: r.get(11)?,
+                updated_at: r.get(12)?,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Error::from)
+    }
+
+    pub fn upsert_education(&self, mut e: Education) -> Result<String> {
+        let now = now_iso();
+        if e.created_at.is_empty() {
+            e.created_at = now.clone();
+        }
+        e.updated_at = now;
+        self.conn().execute(
+            "INSERT INTO education (id, institution, location, degree, minor, gpa, graduation, status,
+             keywords_json, tags_json, exclude, sort_hint, created_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+             ON CONFLICT(id) DO UPDATE SET
+               institution=excluded.institution, location=excluded.location, degree=excluded.degree,
+               minor=excluded.minor, gpa=excluded.gpa, graduation=excluded.graduation, status=excluded.status,
+               keywords_json=excluded.keywords_json, tags_json=excluded.tags_json, exclude=excluded.exclude,
+               sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
+            params![
+                e.id,
+                e.institution,
+                e.location,
+                e.degree,
+                e.minor,
+                e.gpa,
+                e.graduation,
+                e.status,
+                json_list(&e.keywords),
+                json_list(&e.tags),
+                e.exclude as i64,
+                e.sort_hint,
+                e.created_at,
+                e.updated_at
+            ],
+        )?;
+        Ok(e.id)
+    }
+
+    pub fn get_education(&self, id: &str) -> Result<Education> {
+        self.conn()
+            .query_row(
+                "SELECT id, institution, location, degree, minor, gpa, graduation, status,
+                 keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+                 FROM education WHERE id=?1",
+                params![id],
+                |r| {
+                    Ok(Education {
+                        id: r.get(0)?,
+                        institution: r.get(1)?,
+                        location: r.get(2)?,
+                        degree: r.get(3)?,
+                        minor: r.get(4)?,
+                        gpa: r.get(5)?,
+                        graduation: r.get(6)?,
+                        status: r.get(7)?,
+                        keywords: parse_list(&r.get::<_, String>(8)?),
+                        tags: parse_list(&r.get::<_, String>(9)?),
+                        exclude: r.get::<_, i64>(10)? != 0,
+                        sort_hint: r.get(11)?,
+                        created_at: r.get(12)?,
+                        updated_at: r.get(13)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| Error::NotFound(format!("education:{id}")))
+    }
+
+    pub fn list_education(&self) -> Result<Vec<Education>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT id, institution, location, degree, minor, gpa, graduation, status,
+             keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+             FROM education ORDER BY sort_hint, id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Education {
+                id: r.get(0)?,
+                institution: r.get(1)?,
+                location: r.get(2)?,
+                degree: r.get(3)?,
+                minor: r.get(4)?,
+                gpa: r.get(5)?,
+                graduation: r.get(6)?,
+                status: r.get(7)?,
+                keywords: parse_list(&r.get::<_, String>(8)?),
+                tags: parse_list(&r.get::<_, String>(9)?),
+                exclude: r.get::<_, i64>(10)? != 0,
+                sort_hint: r.get(11)?,
+                created_at: r.get(12)?,
+                updated_at: r.get(13)?,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Error::from)
+    }
+
+    pub fn upsert_project(&self, mut p: Project) -> Result<String> {
+        let now = now_iso();
+        if p.created_at.is_empty() {
+            p.created_at = now.clone();
+        }
+        p.updated_at = now;
+        self.conn().execute(
+            "INSERT INTO project (id, name, project_type, status, date, url, github,
+             keywords_json, tags_json, exclude, sort_hint, created_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+             ON CONFLICT(id) DO UPDATE SET
+               name=excluded.name, project_type=excluded.project_type, status=excluded.status,
+               date=excluded.date, url=excluded.url, github=excluded.github,
+               keywords_json=excluded.keywords_json, tags_json=excluded.tags_json, exclude=excluded.exclude,
+               sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
+            params![
+                p.id,
+                p.name,
+                p.project_type,
+                p.status,
+                p.date,
+                p.url,
+                p.github,
+                json_list(&p.keywords),
+                json_list(&p.tags),
+                p.exclude as i64,
+                p.sort_hint,
+                p.created_at,
+                p.updated_at
+            ],
+        )?;
+        Ok(p.id)
+    }
+
+    pub fn get_project(&self, id: &str) -> Result<Project> {
+        self.conn()
+            .query_row(
+                "SELECT id, name, project_type, status, date, url, github,
+                 keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+                 FROM project WHERE id=?1",
+                params![id],
+                |r| {
+                    Ok(Project {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        project_type: r.get(2)?,
+                        status: r.get(3)?,
+                        date: r.get(4)?,
+                        url: r.get(5)?,
+                        github: r.get(6)?,
+                        keywords: parse_list(&r.get::<_, String>(7)?),
+                        tags: parse_list(&r.get::<_, String>(8)?),
+                        exclude: r.get::<_, i64>(9)? != 0,
+                        sort_hint: r.get(10)?,
+                        created_at: r.get(11)?,
+                        updated_at: r.get(12)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| Error::NotFound(format!("project:{id}")))
+    }
+
+    pub fn list_projects(&self) -> Result<Vec<Project>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT id, name, project_type, status, date, url, github,
+             keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+             FROM project ORDER BY sort_hint, id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Project {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                project_type: r.get(2)?,
+                status: r.get(3)?,
+                date: r.get(4)?,
+                url: r.get(5)?,
+                github: r.get(6)?,
+                keywords: parse_list(&r.get::<_, String>(7)?),
+                tags: parse_list(&r.get::<_, String>(8)?),
+                exclude: r.get::<_, i64>(9)? != 0,
+                sort_hint: r.get(10)?,
+                created_at: r.get(11)?,
+                updated_at: r.get(12)?,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Error::from)
+    }
+
+    pub fn upsert_skill(&self, mut s: Skill) -> Result<String> {
+        let now = now_iso();
+        if s.created_at.is_empty() {
+            s.created_at = now.clone();
+        }
+        s.updated_at = now;
+        if s.skill_kind.is_empty() {
+            s.skill_kind = "skill".into();
+        }
+        self.conn().execute(
+            "INSERT INTO skill (id, name, category, skill_kind, years, started, notes,
+             keywords_json, tags_json, exclude, sort_hint, created_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+             ON CONFLICT(id) DO UPDATE SET
+               name=excluded.name, category=excluded.category, skill_kind=excluded.skill_kind,
+               years=excluded.years, started=excluded.started, notes=excluded.notes,
+               keywords_json=excluded.keywords_json, tags_json=excluded.tags_json, exclude=excluded.exclude,
+               sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
+            params![
+                s.id,
+                s.name,
+                s.category,
+                s.skill_kind,
+                s.years,
+                s.started,
+                s.notes,
+                json_list(&s.keywords),
+                json_list(&s.tags),
+                s.exclude as i64,
+                s.sort_hint,
+                s.created_at,
+                s.updated_at
+            ],
+        )?;
+        Ok(s.id)
+    }
+
+    pub fn get_skill(&self, id: &str) -> Result<Skill> {
+        self.conn()
+            .query_row(
+                "SELECT id, name, category, skill_kind, years, started, notes,
+                 keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+                 FROM skill WHERE id=?1",
+                params![id],
+                |r| {
+                    Ok(Skill {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        category: r.get(2)?,
+                        skill_kind: r.get(3)?,
+                        years: r.get(4)?,
+                        started: r.get(5)?,
+                        notes: r.get(6)?,
+                        keywords: parse_list(&r.get::<_, String>(7)?),
+                        tags: parse_list(&r.get::<_, String>(8)?),
+                        exclude: r.get::<_, i64>(9)? != 0,
+                        sort_hint: r.get(10)?,
+                        created_at: r.get(11)?,
+                        updated_at: r.get(12)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| Error::NotFound(format!("skill:{id}")))
+    }
+
+    pub fn list_skills(&self) -> Result<Vec<Skill>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT id, name, category, skill_kind, years, started, notes,
+             keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+             FROM skill ORDER BY sort_hint, id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Skill {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                category: r.get(2)?,
+                skill_kind: r.get(3)?,
+                years: r.get(4)?,
+                started: r.get(5)?,
+                notes: r.get(6)?,
+                keywords: parse_list(&r.get::<_, String>(7)?),
+                tags: parse_list(&r.get::<_, String>(8)?),
+                exclude: r.get::<_, i64>(9)? != 0,
+                sort_hint: r.get(10)?,
+                created_at: r.get(11)?,
+                updated_at: r.get(12)?,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Error::from)
+    }
+
+    pub fn upsert_award(&self, mut a: Award) -> Result<String> {
+        let now = now_iso();
+        if a.created_at.is_empty() {
+            a.created_at = now.clone();
+        }
+        a.updated_at = now;
+        self.conn().execute(
+            "INSERT INTO award (id, name, date, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+             ON CONFLICT(id) DO UPDATE SET
+               name=excluded.name, date=excluded.date, keywords_json=excluded.keywords_json,
+               tags_json=excluded.tags_json, exclude=excluded.exclude, sort_hint=excluded.sort_hint,
+               updated_at=excluded.updated_at",
+            params![
+                a.id,
+                a.name,
+                a.date,
+                json_list(&a.keywords),
+                json_list(&a.tags),
+                a.exclude as i64,
+                a.sort_hint,
+                a.created_at,
+                a.updated_at
+            ],
+        )?;
+        Ok(a.id)
+    }
+
+    pub fn get_award(&self, id: &str) -> Result<Award> {
+        self.conn()
+            .query_row(
+                "SELECT id, name, date, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+                 FROM award WHERE id=?1",
+                params![id],
+                |r| {
+                    Ok(Award {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        date: r.get(2)?,
+                        keywords: parse_list(&r.get::<_, String>(3)?),
+                        tags: parse_list(&r.get::<_, String>(4)?),
+                        exclude: r.get::<_, i64>(5)? != 0,
+                        sort_hint: r.get(6)?,
+                        created_at: r.get(7)?,
+                        updated_at: r.get(8)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| Error::NotFound(format!("award:{id}")))
+    }
+
+    pub fn list_awards(&self) -> Result<Vec<Award>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT id, name, date, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+             FROM award ORDER BY sort_hint, id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Award {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                date: r.get(2)?,
+                keywords: parse_list(&r.get::<_, String>(3)?),
+                tags: parse_list(&r.get::<_, String>(4)?),
+                exclude: r.get::<_, i64>(5)? != 0,
+                sort_hint: r.get(6)?,
+                created_at: r.get(7)?,
+                updated_at: r.get(8)?,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Error::from)
+    }
+
+    pub fn upsert_bullet(&self, b: Bullet) -> Result<String> {
+        self.conn().execute(
+            "INSERT INTO bullet (id, entity_id, entity_kind, position, text, exclude)
+             VALUES (?1,?2,?3,?4,?5,?6)
+             ON CONFLICT(id) DO UPDATE SET
+               entity_id=excluded.entity_id, entity_kind=excluded.entity_kind,
+               position=excluded.position, text=excluded.text, exclude=excluded.exclude",
+            params![
+                b.id,
+                b.entity_id,
+                b.entity_kind,
+                b.position,
+                b.text,
+                b.exclude as i64
+            ],
+        )?;
+        Ok(b.id)
+    }
+
+    pub fn get_bullet(&self, id: &str) -> Result<Bullet> {
+        self.conn()
+            .query_row(
+                "SELECT id, entity_id, entity_kind, position, text, exclude FROM bullet WHERE id=?1",
+                params![id],
+                |r| {
+                    Ok(Bullet {
+                        id: r.get(0)?,
+                        entity_id: r.get(1)?,
+                        entity_kind: r.get(2)?,
+                        position: r.get(3)?,
+                        text: r.get(4)?,
+                        exclude: r.get::<_, i64>(5)? != 0,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| Error::NotFound(format!("bullet:{id}")))
+    }
+
+    pub fn list_bullets(&self, entity_id: Option<&str>) -> Result<Vec<Bullet>> {
+        if let Some(eid) = entity_id {
+            let mut stmt = self.conn().prepare(
+                "SELECT id, entity_id, entity_kind, position, text, exclude FROM bullet
+                 WHERE entity_id=?1 ORDER BY position",
+            )?;
+            let rows = stmt.query_map(params![eid], |r| {
+                Ok(Bullet {
+                    id: r.get(0)?,
+                    entity_id: r.get(1)?,
+                    entity_kind: r.get(2)?,
+                    position: r.get(3)?,
+                    text: r.get(4)?,
+                    exclude: r.get::<_, i64>(5)? != 0,
+                })
+            })?;
+            return rows
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(Error::from);
+        }
+        let mut stmt = self.conn().prepare(
+            "SELECT id, entity_id, entity_kind, position, text, exclude FROM bullet
+             ORDER BY entity_id, position",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Bullet {
+                id: r.get(0)?,
+                entity_id: r.get(1)?,
+                entity_kind: r.get(2)?,
+                position: r.get(3)?,
+                text: r.get(4)?,
+                exclude: r.get::<_, i64>(5)? != 0,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Error::from)
+    }
+
+    pub fn delete_entity(&self, kind: EntityKind, id: &str) -> Result<()> {
+        let table = match kind {
+            EntityKind::Profile => {
+                return Err(Error::InvalidParams(
+                    "cannot delete profile; upsert instead".into(),
+                ))
+            }
+            EntityKind::Experience => "experience",
+            EntityKind::Education => "education",
+            EntityKind::Project => "project",
+            EntityKind::Skill => "skill",
+            EntityKind::Award => "award",
+            EntityKind::Bullet => "bullet",
+        };
+        let n = self
+            .conn()
+            .execute(&format!("DELETE FROM {table} WHERE id=?1"), params![id])?;
+        if n == 0 {
+            return Err(Error::NotFound(format!("{}:{id}", kind.as_str())));
+        }
+        if matches!(
+            kind,
+            EntityKind::Experience | EntityKind::Education | EntityKind::Project | EntityKind::Award
+        ) {
+            self.conn()
+                .execute("DELETE FROM bullet WHERE entity_id=?1", params![id])?;
+        }
+        Ok(())
+    }
+
+    pub fn upsert_job(&self, mut j: Job) -> Result<String> {
+        let now = now_iso();
+        if j.created_at.is_empty() {
+            j.created_at = now.clone();
+        }
+        j.updated_at = now;
+        if j.mode.is_empty() {
+            j.mode = "job".into();
+        }
+        self.conn().execute(
+            "INSERT INTO job (id, title, company, source_url, jd_text, mode, created_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+             ON CONFLICT(id) DO UPDATE SET
+               title=excluded.title, company=excluded.company, source_url=excluded.source_url,
+               jd_text=excluded.jd_text, mode=excluded.mode, updated_at=excluded.updated_at",
+            params![
+                j.id,
+                j.title,
+                j.company,
+                j.source_url,
+                j.jd_text,
+                j.mode,
+                j.created_at,
+                j.updated_at
+            ],
+        )?;
+        Ok(j.id)
+    }
+
+    pub fn get_job(&self, id: &str) -> Result<Job> {
+        self.conn()
+            .query_row(
+                "SELECT id, title, company, source_url, jd_text, mode, created_at, updated_at FROM job WHERE id=?1",
+                params![id],
+                |r| {
+                    Ok(Job {
+                        id: r.get(0)?,
+                        title: r.get(1)?,
+                        company: r.get(2)?,
+                        source_url: r.get(3)?,
+                        jd_text: r.get(4)?,
+                        mode: r.get(5)?,
+                        created_at: r.get(6)?,
+                        updated_at: r.get(7)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| Error::NotFound(format!("job:{id}")))
+    }
+
+    pub fn upsert_selection(&self, mut s: Selection) -> Result<String> {
+        let now = now_iso();
+        if s.created_at.is_empty() {
+            s.created_at = now.clone();
+        }
+        s.updated_at = now;
+        let included = serde_json::to_string(&s.included).unwrap_or_else(|_| "{}".into());
+        let score = s
+            .score_snapshot
+            .as_ref()
+            .map(|v| serde_json::to_string(v).unwrap_or_else(|_| "null".into()));
+        self.conn().execute(
+            "INSERT INTO selection (id, job_id, label, page_target, included_json, score_snapshot, created_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+             ON CONFLICT(id) DO UPDATE SET
+               job_id=excluded.job_id, label=excluded.label, page_target=excluded.page_target,
+               included_json=excluded.included_json, score_snapshot=excluded.score_snapshot,
+               updated_at=excluded.updated_at",
+            params![
+                s.id,
+                s.job_id,
+                s.label,
+                s.page_target,
+                included,
+                score,
+                s.created_at,
+                s.updated_at
+            ],
+        )?;
+        Ok(s.id)
+    }
+
+    pub fn get_selection(&self, id: &str) -> Result<Selection> {
+        self.conn()
+            .query_row(
+                "SELECT id, job_id, label, page_target, included_json, score_snapshot, created_at, updated_at
+                 FROM selection WHERE id=?1",
+                params![id],
+                |r| {
+                    let included_s: String = r.get(4)?;
+                    let score_s: Option<String> = r.get(5)?;
+                    Ok(Selection {
+                        id: r.get(0)?,
+                        job_id: r.get(1)?,
+                        label: r.get(2)?,
+                        page_target: r.get(3)?,
+                        included: serde_json::from_str(&included_s).unwrap_or_default(),
+                        score_snapshot: score_s.and_then(|s| serde_json::from_str(&s).ok()),
+                        created_at: r.get(6)?,
+                        updated_at: r.get(7)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| Error::NotFound(format!("selection:{id}")))
+    }
+}
