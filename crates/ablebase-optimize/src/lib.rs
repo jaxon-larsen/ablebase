@@ -1,8 +1,8 @@
 //! Greedy packer — docs/packer.md
 
 use serde::{Deserialize, Serialize};
-use skillsbase_core::models::{Included, ScoreResult};
-use skillsbase_core::{Db, Error, Result};
+use ablebase_core::models::{Included, ScoreResult};
+use ablebase_core::{Db, Error, Result};
 use thiserror::Error;
 
 pub const CALIBRATION_VERSION: &str = "2026-11-23-skill-reserve";
@@ -42,6 +42,7 @@ pub struct PackInput {
     pub scores: ScoreResult,
     /// Force-include bullet refs / entity ids / skill ids
     pub pinned: Vec<String>,
+    pub bullet_lengths: std::collections::HashMap<String, usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -219,7 +220,13 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
             "experience"
         };
 
-        let mut cost = COST_BULLET;
+        let b_len = input.bullet_lengths.get(&bref).copied();
+        let b_cost = match b_len {
+            Some(l) if l > 170 => 10.0,
+            Some(l) if l > 85 => 7.0,
+            _ => COST_BULLET,
+        };
+        let mut cost = b_cost;
         if !sections_opened.contains(section) {
             cost += COST_SECTION;
         }
@@ -237,7 +244,7 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
                 included.entities.push(entity_id.clone());
                 used += COST_ENTITY_HEADER;
             }
-            used += COST_BULLET;
+            used += b_cost;
             included.bullets.push(bref);
         } else {
             dropped.push(DroppedItem {
@@ -324,11 +331,18 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
 /// Convenience: score + pack + persist selection for a job.
 /// Preserves existing `presentation` overrides when overwriting the same selection id.
 pub fn pack_job(db: &Db, job_id: &str, page_target: f32, selection_id: Option<&str>) -> Result<PackOutput> {
-    let scores = skillsbase_core::scoring::score_job(db, job_id)?;
+    let scores = ablebase_core::scoring::score_job(db, job_id)?;
+    let mut bullet_lengths = std::collections::HashMap::new();
+    if let Ok(all_bullets) = db.list_bullets(None) {
+        for b in all_bullets {
+            bullet_lengths.insert(format!("{}:{}", b.entity_id, b.position), b.text.len());
+        }
+    }
     let output = pack_greedy(PackInput {
         page_target,
         scores: scores.clone(),
         pinned: vec![],
+        bullet_lengths,
     })?;
 
     let id = selection_id
@@ -343,8 +357,8 @@ pub fn pack_job(db: &Db, job_id: &str, page_target: f32, selection_id: Option<&s
         .as_ref()
         .map(|s| s.created_at.clone())
         .unwrap_or_default();
-    let now = skillsbase_core::timeutil::now_iso();
-    let sel = skillsbase_core::Selection {
+    let now = ablebase_core::timeutil::now_iso();
+    let sel = ablebase_core::Selection {
         id: id.clone(),
         job_id: job_id.into(),
         label: existing.and_then(|s| s.label),
@@ -362,7 +376,7 @@ pub fn pack_job(db: &Db, job_id: &str, page_target: f32, selection_id: Option<&s
 #[cfg(test)]
 mod tests {
     use super::*;
-    use skillsbase_core::models::ScoreResult;
+    use ablebase_core::models::ScoreResult;
     use std::collections::BTreeMap;
 
     #[test]
@@ -384,6 +398,7 @@ mod tests {
                 fit_summary: String::new(),
             },
             pinned: vec![],
+            bullet_lengths: std::collections::HashMap::new(),
         };
         let out = pack_greedy(input).unwrap();
         assert!(out.used_units <= out.budget_units + 0.01);
@@ -414,6 +429,7 @@ mod tests {
                 fit_summary: String::new(),
             },
             pinned: vec![],
+            bullet_lengths: std::collections::HashMap::new(),
         })
         .unwrap();
         assert!(
@@ -421,5 +437,36 @@ mod tests {
             "skills must not be crowded out by bullets"
         );
         assert!(out.used_units <= out.budget_units + 0.01);
+    }
+
+    #[test]
+    fn long_bullets_incur_wrap_cost() {
+        let mut bullet_scores = BTreeMap::new();
+        bullet_scores.insert("experience/x:0".into(), 1.0);
+        bullet_scores.insert("experience/x:1".into(), 0.9);
+
+        let mut bullet_lengths = std::collections::HashMap::new();
+        bullet_lengths.insert("experience/x:0".into(), 200); // > 170 chars -> 10.0 units
+        bullet_lengths.insert("experience/x:1".into(), 50);  // <= 85 chars -> 4.0 units
+
+        let out = pack_greedy(PackInput {
+            page_target: 1.0,
+            scores: ScoreResult {
+                engine: "test".into(),
+                schema_version: 0,
+                bullet_scores,
+                entity_scores: BTreeMap::new(),
+                skill_scores: BTreeMap::new(),
+                matched_terms: vec![],
+                missing_critical_terms: vec![],
+                fit_summary: String::new(),
+            },
+            pinned: vec![],
+            bullet_lengths,
+        })
+        .unwrap();
+
+        // Header: 8, Section: 4, Entity header: 5, Bullets: 10 + 4 = 14 => 31 units
+        assert_eq!(out.used_units, COST_HEADER + COST_SECTION + COST_ENTITY_HEADER + 10.0 + 4.0);
     }
 }

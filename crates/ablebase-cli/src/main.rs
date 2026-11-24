@@ -4,11 +4,11 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
-use skillsbase_core::api::{App, Request, Response};
-use skillsbase_core::{Config, Error};
+use ablebase_core::api::{App, Request, Response};
+use ablebase_core::{Config, Error};
 
 #[derive(Parser, Debug)]
-#[command(name = "skillsbase", about = "Evidence-grounded resume engine")]
+#[command(name = "ablebase", about = "Evidence-grounded resume engine")]
 struct Cli {
     #[arg(long, global = true)]
     db: Option<PathBuf>,
@@ -190,7 +190,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             } else {
                 from
             };
-            match skillsbase_core::migrate::migrate_legacy_content(&app.db, &content) {
+            match ablebase_core::migrate::migrate_legacy_content(&app.db, &content) {
                 Ok(report) => {
                     let v = json!({
                         "upserted": report.upserted,
@@ -254,7 +254,7 @@ fn library_export(app: &mut App, params: &Value) -> Result<Value, Error> {
         .get("include_jobs")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    skillsbase_core::interchange::export_zip(&app.db, Path::new(path), include_jobs)?;
+    ablebase_core::interchange::export_zip(&app.db, Path::new(path), include_jobs)?;
     Ok(json!({ "path": path }))
 }
 
@@ -267,8 +267,8 @@ fn library_import(app: &mut App, params: &Value) -> Result<Value, Error> {
         .get("mode")
         .and_then(|v| v.as_str())
         .unwrap_or("merge");
-    let mode = skillsbase_core::interchange::ImportMode::parse(mode_s)?;
-    let upserted = skillsbase_core::interchange::import_zip(&app.db, Path::new(path), mode)?;
+    let mode = ablebase_core::interchange::ImportMode::parse(mode_s)?;
+    let upserted = ablebase_core::interchange::import_zip(&app.db, Path::new(path), mode)?;
     Ok(json!({ "upserted": upserted }))
 }
 
@@ -292,7 +292,7 @@ fn pack_cmd(
     page_target: f32,
     selection_id: Option<&str>,
 ) -> Result<Value, Error> {
-    let out = skillsbase_optimize::pack_job(&app.db, job_id, page_target, selection_id)?;
+    let out = ablebase_optimize::pack_job(&app.db, job_id, page_target, selection_id)?;
     let sid = selection_id
         .map(|s| s.to_string())
         .unwrap_or_else(|| format!("selection/{job_id}"));
@@ -322,7 +322,7 @@ fn render_cmd(app: &mut App, selection_id: &str, out: Option<&Path>) -> Result<V
         .unwrap_or_else(|| PathBuf::from("output"));
     let template = app.config.render.template.clone();
     let prefs = app.config.render.presentation.clone();
-    let r = skillsbase_render::render_selection(
+    let r = ablebase_render::render_selection(
         &app.db,
         selection_id,
         &out_dir,

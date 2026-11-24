@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Skillsbase",
+  "productName": "Ablebase",
   "version": "0.1.0",
-  "identifier": "com.skillsbase.desktop",
+  "identifier": "com.ablebase.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Skillsbase",
+        "title": "Ablebase",
         "width": 1280,
         "height": 840,
         "minWidth": 900,
@@ -24,6 +24,9 @@
       "assetProtocol": {
         "enable": true,
         "scope": [
+          "$APPDATA/ablebase/**",
+          "$APPLOCALDATA/ablebase/**",
+          "$HOME/ablebase/**",
           "$APPDATA/skillsbase/**",
           "$APPLOCALDATA/skillsbase/**",
           "$HOME/skillsbase/**",
@@ -38,7 +41,7 @@
     "targets": ["nsis", "msi", "dmg", "app", "appimage", "deb"],
     "category": "Productivity",
     "shortDescription": "Evidence library to job-tailored resumes",
-    "longDescription": "Skillsbase is a local tool to record skills, projects, and credentials, then build a one-page resume tailored to a job description — without inventing claims.",
+    "longDescription": "Ablebase is a local tool to record skills, projects, and credentials, then build a one-page resume tailored to a job description — without inventing claims.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

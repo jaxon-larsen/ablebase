@@ -56,7 +56,7 @@ jobs:
         with:
           projectPath: apps/desktop
           tagName: ${{ github.ref_type == 'tag' && github.ref_name || format('desktop-{0}', github.sha) }}
-          releaseName: Skillsbase ${{ github.ref_type == 'tag' && github.ref_name || format('desktop-{0}', github.sha) }}
+          releaseName: Ablebase ${{ github.ref_type == 'tag' && github.ref_name || format('desktop-{0}', github.sha) }}
           releaseBody: |
             Unsigned installers for Windows, macOS, and Linux.
             Download the artifact for your OS and install locally.

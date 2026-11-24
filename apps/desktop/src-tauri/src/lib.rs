@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use skillsbase_core::{app_data_db_path, App, Config, Request, SCHEMA_VERSION};
+use ablebase_core::{app_data_db_path, App, Config, Request, SCHEMA_VERSION};
 
 pub struct AppState {
     pub inner: Mutex<AppHandle>,
@@ -25,7 +25,7 @@ fn open_handle(db_override: Option<&Path>) -> Result<AppHandle, String> {
 
 fn with_app<F, T>(state: &AppState, f: F) -> Result<T, String>
 where
-    F: FnOnce(&mut AppHandle) -> Result<T, skillsbase_core::Error>,
+    F: FnOnce(&mut AppHandle) -> Result<T, ablebase_core::Error>,
 {
     let mut guard = state.inner.lock();
     f(&mut guard).map_err(|e| e.to_string())
@@ -89,7 +89,7 @@ fn pack_job(
         let pages = page_target.unwrap_or(h.app.config.pack.page_target);
         let sid = selection_id.clone();
         let out =
-            skillsbase_optimize::pack_job(&h.app.db, &job_id, pages, sid.as_deref())?;
+            ablebase_optimize::pack_job(&h.app.db, &job_id, pages, sid.as_deref())?;
         let selection_id = sid.unwrap_or_else(|| format!("selection/{job_id}"));
         Ok(json!({
             "selection_id": selection_id,
@@ -112,7 +112,7 @@ fn render_selection(
         let out_dir = render_out_dir(h);
         let template = h.app.config.render.template.clone();
         let prefs = h.app.config.render.presentation.clone();
-        let r = skillsbase_render::render_selection(
+        let r = ablebase_render::render_selection(
             &h.app.db,
             &selection_id,
             &out_dir,
@@ -126,6 +126,7 @@ fn render_selection(
             "pdf_bytes": r.pdf_bytes,
             "document_map": r.document_map,
             "document_map_path": r.document_map_path,
+            "svg": r.svg,
         }))
     })
 }
@@ -160,7 +161,7 @@ fn resume_edit_and_render(
         let out_dir = render_out_dir(h);
         let template = h.app.config.render.template.clone();
         let prefs = h.app.config.render.presentation.clone();
-        let r = skillsbase_render::render_selection(
+        let r = ablebase_render::render_selection(
             &h.app.db,
             &selection_id,
             &out_dir,
@@ -175,6 +176,7 @@ fn resume_edit_and_render(
             "pdf_bytes": r.pdf_bytes,
             "document_map": r.document_map,
             "document_map_path": r.document_map_path,
+            "svg": r.svg,
         }))
     })
 }
@@ -182,7 +184,7 @@ fn resume_edit_and_render(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let handle = open_handle(None).unwrap_or_else(|e| {
-        eprintln!("skillsbase: falling back to app-data library ({e})");
+        eprintln!("ablebase: falling back to app-data library ({e})");
         let cfg = Config::default();
         let db_path = app_data_db_path();
         let app = App::open(cfg, Some(&db_path)).expect("open app-data library");
@@ -212,5 +214,5 @@ pub fn run() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("error while running skillsbase desktop");
+        .expect("error while running ablebase desktop");
 }

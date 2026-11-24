@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use skillsbase_core::{App, Config, Db, Request};
+use ablebase_core::{App, Config, Db, Request};
 use tempfile::tempdir;
 
 fn workspace_root() -> std::path::PathBuf {
@@ -16,7 +16,7 @@ fn handle(app: &mut App, line: &str) {
 
 #[test]
 fn update_library_then_rebuild_resume() {
-    std::env::set_var("SKILLSBASE_LEXICAL_ONLY", "1");
+    std::env::set_var("ABLEBASE_LEXICAL_ONLY", "1");
 
     let mut app = App {
         config: Config::default(),
@@ -38,7 +38,7 @@ fn update_library_then_rebuild_resume() {
         r#"{"schema_version":0,"command":"entity.upsert","params":{"kind":"skill","entity":{"id":"skills/languages/sql","name":"SQL","category":"languages","keywords":["sql","postgresql"],"tags":[]}}}"#,
     );
 
-    let pack = skillsbase_optimize::pack_job(&app.db, "job/demo-data-engineer", 1.0, None)
+    let pack = ablebase_optimize::pack_job(&app.db, "job/demo-data-engineer", 1.0, None)
         .expect("pack after library update");
     assert!(
         !pack.included.skills.is_empty(),
@@ -47,7 +47,7 @@ fn update_library_then_rebuild_resume() {
 
     let out = tempdir().expect("tempdir");
     let prefs = app.config.render.presentation.clone();
-    let rendered = skillsbase_render::render_selection(
+    let rendered = ablebase_render::render_selection(
         &app.db,
         "selection/job/demo-data-engineer",
         out.path(),

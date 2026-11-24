@@ -28,7 +28,7 @@ fn main() {
 
     // Copy beside build outputs so `cargo run` / tests can find it.
     if let Ok(out_dir) = env::var("OUT_DIR") {
-        // OUT_DIR is .../target/debug/build/skillsbase-core-xxx/out
+        // OUT_DIR is .../target/debug/build/ablebase-core-xxx/out
         // Walk up to target/debug (or release)
         let mut profile_dir = PathBuf::from(&out_dir);
         for _ in 0..3 {
@@ -40,14 +40,19 @@ fn main() {
         let _ = fs::copy(&dll_cached, profile_dir.join("deps").join("onnxruntime.dll"));
     }
 
+    println!("cargo:rustc-env=ABLEBASE_ORT_DLL={}", dll_cached.display());
     println!("cargo:rustc-env=SKILLSBASE_ORT_DLL={}", dll_cached.display());
 }
 
 fn cache_dir() -> PathBuf {
     let base = env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(".skillsbase"));
-    base.join("skillsbase")
+        .unwrap_or_else(|| PathBuf::from(".ablebase"));
+    let old = base.join("skillsbase").join("onnxruntime").join(ORT_VERSION);
+    if old.join("onnxruntime.dll").is_file() {
+        return old;
+    }
+    base.join("ablebase")
         .join("onnxruntime")
         .join(ORT_VERSION)
 }

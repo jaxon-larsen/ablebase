@@ -1,26 +1,26 @@
 [package]
-name = "skillsbase-desktop"
+name = "ablebase-desktop"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Skillsbase Tauri desktop shell"
-default-run = "skillsbase-desktop"
+description = "Ablebase Tauri desktop shell"
+default-run = "ablebase-desktop"
 
 [lib]
-name = "skillsbase_desktop_lib"
+name = "ablebase_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
-name = "skillsbase-desktop"
+name = "ablebase-desktop"
 path = "src/main.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-skillsbase-core = { workspace = true }
-skillsbase-optimize = { workspace = true }
-skillsbase-render = { workspace = true }
+ablebase-core = { workspace = true }
+ablebase-optimize = { workspace = true }
+ablebase-render = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tauri = { version = "2", features = ["protocol-asset"] }

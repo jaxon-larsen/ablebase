@@ -1,0 +1,12 @@
+# Dogfood / local workspace config. Install builds should default to an app-data
+# library path when no ablebase.toml is discovered — see docs/config.md.
+
+[database]
+# Resolved relative to this file's directory (dogfood SoT; gitignored).
+path = "dogfood.db"
+
+[pack]
+page_target = 1.0
+
+[render]
+template = "default"

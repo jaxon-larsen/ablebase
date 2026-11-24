@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use skillsbase_core::{App, Config, Db, Request};
+use ablebase_core::{App, Config, Db, Request};
 use tempfile::tempdir;
 
 fn workspace_root() -> PathBuf {
@@ -13,7 +13,7 @@ fn workspace_root() -> PathBuf {
 #[test]
 fn demo_pack_render_is_one_page() {
     // Keep CI offline and free of ONNX Runtime / model downloads.
-    std::env::set_var("SKILLSBASE_LEXICAL_ONLY", "1");
+    std::env::set_var("ABLEBASE_LEXICAL_ONLY", "1");
 
     let mut app = App {
         config: Config::default(),
@@ -34,7 +34,7 @@ fn demo_pack_render_is_one_page() {
             .unwrap_or_else(|e| panic!("seed line {}: {e}", i + 1));
     }
 
-    let pack = skillsbase_optimize::pack_job(&app.db, "job/demo-data-engineer", 1.0, None)
+    let pack = ablebase_optimize::pack_job(&app.db, "job/demo-data-engineer", 1.0, None)
         .expect("pack demo job");
     assert!(
         !pack.included.bullets.is_empty(),
@@ -47,7 +47,7 @@ fn demo_pack_render_is_one_page() {
 
     let out = tempdir().expect("tempdir");
     let prefs = app.config.render.presentation.clone();
-    let rendered = skillsbase_render::render_selection(
+    let rendered = ablebase_render::render_selection(
         &app.db,
         "selection/job/demo-data-engineer",
         out.path(),

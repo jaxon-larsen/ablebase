@@ -1,13 +1,13 @@
 //! Certification enter → include → render shows Certifications section.
 
-use skillsbase_core::{
+use ablebase_core::{
     App, Certification, Config, Db, Included, Job, PresentationOverrides, Profile, Selection,
 };
 use tempfile::tempdir;
 
 #[test]
 fn certification_appears_on_pdf_document_map() {
-    std::env::set_var("SKILLSBASE_LEXICAL_ONLY", "1");
+    std::env::set_var("ABLEBASE_LEXICAL_ONLY", "1");
 
     let db = Db::open_in_memory().expect("db");
     db.upsert_profile(Profile {
@@ -80,7 +80,7 @@ fn certification_appears_on_pdf_document_map() {
     };
     let out = tempdir().expect("tempdir");
     let prefs = app.config.render.presentation.clone();
-    let rendered = skillsbase_render::render_selection(
+    let rendered = ablebase_render::render_selection(
         &app.db,
         "selection/job/cert-smoke",
         out.path(),

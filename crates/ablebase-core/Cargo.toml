@@ -1,9 +1,9 @@
 [package]
-name = "skillsbase-core"
+name = "ablebase-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Skillsbase library, SQLite, scoring, and shared types"
+description = "Ablebase library, SQLite, scoring, and shared types"
 
 [dependencies]
 serde = { workspace = true }

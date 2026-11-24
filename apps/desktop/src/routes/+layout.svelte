@@ -26,7 +26,7 @@
 
   async function openLibrary() {
     if (!isTauri()) {
-      error = "Open library only works in the Skillsbase window.";
+      error = "Open library only works in the Ablebase window.";
       return;
     }
     error = "";
@@ -51,7 +51,7 @@
 
   async function newLibrary() {
     if (!isTauri()) {
-      error = "New library only works in the Skillsbase window.";
+      error = "New library only works in the Ablebase window.";
       return;
     }
     error = "";
@@ -78,7 +78,7 @@
 <div class="shell">
   <header class="top">
     <div class="brand">
-      <a href="/" class="name">Skillsbase</a>
+      <a href="/" class="name">Ablebase</a>
       <span class="tag muted">evidence → resume</span>
     </div>
     <nav>

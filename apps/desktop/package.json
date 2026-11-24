@@ -1,7 +1,7 @@
 {
-  "name": "skillsbase-desktop",
+  "name": "ablebase-desktop",
   "version": "0.1.0",
-  "description": "Skillsbase desktop shell",
+  "description": "Ablebase desktop shell",
   "type": "module",
   "scripts": {
     "dev": "vite dev",

@@ -16,10 +16,10 @@ Skillsbase is a **local evidence library** that can **build a job-tailored resum
 ```mermaid
 flowchart TB
   Desktop[Tauri Svelte UI later]
-  CLI[skillsbase-cli]
-  Core[skillsbase-core]
-  Opt[skillsbase-optimize]
-  Rend[skillsbase-render]
+  CLI[ablebase-cli]
+  Core[ablebase-core]
+  Opt[ablebase-optimize]
+  Rend[ablebase-render]
   DB[(SQLite library)]
   Legacy[Documents skillsbase legacy]
   Workflow[Private workflow later]
@@ -37,11 +37,11 @@ flowchart TB
 
 ## Domain boundaries
 
-- **Library (`skillsbase-core`):** durable evidence + `exclude`; slug PKs — see [schema.md](schema.md)
-- **Score / pack (`skillsbase-optimize` + core scoring):** JD relevance → greedy selection under page budget
+- **Library (`ablebase-core`):** durable evidence + `exclude`; slug PKs — see [schema.md](schema.md)
+- **Score / pack (`ablebase-optimize` + core scoring):** JD relevance → greedy selection under page budget
 - **Selection:** which entities/bullets/skills appear for a job + optional `presentation` overrides (same SQLite file)
-- **Render (`skillsbase-render`):** Typst in-process → PDF + document map under `--out` / `out_dir`; `render` rows store paths
-- **Config:** `skillsbase.toml` (V1) with layered presentation prefs — see [config.md](config.md); no product workflow engine
+- **Render (`ablebase-render`):** Typst in-process → PDF + document map under `--out` / `out_dir`; `render` rows store paths
+- **Config:** `ablebase.toml` (or `skillsbase.toml`) with layered presentation prefs — see [config.md](config.md); no product workflow engine
 
 ## Data flow (create / edit resume)
 

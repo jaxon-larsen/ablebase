@@ -1,12 +1,12 @@
 [package]
-name = "skillsbase-optimize"
+name = "ablebase-optimize"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Greedy packer (Packer trait for future HiGHS)"
 
 [dependencies]
-skillsbase-core = { workspace = true }
+ablebase-core = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

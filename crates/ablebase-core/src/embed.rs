@@ -61,7 +61,7 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
 }
 
 fn cache_dir() -> PathBuf {
-    if let Ok(p) = std::env::var("SKILLSBASE_MODEL_CACHE") {
+    if let Ok(p) = std::env::var("ABLEBASE_MODEL_CACHE").or_else(|_| std::env::var("SKILLSBASE_MODEL_CACHE")) {
         return PathBuf::from(p);
     }
     if let Ok(p) = std::env::var("FASTEMBED_CACHE_DIR") {
@@ -69,24 +69,34 @@ fn cache_dir() -> PathBuf {
     }
     // Prefer app-ish local cache over cwd pollution.
     dirs_cache()
-        .unwrap_or_else(|| PathBuf::from(".skillsbase"))
+        .unwrap_or_else(|| PathBuf::from(".ablebase"))
         .join("models")
         .join("fastembed")
 }
 
 fn dirs_cache() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA")
+    let base = std::env::var_os("LOCALAPPDATA")
         .or_else(|| std::env::var_os("XDG_CACHE_HOME"))
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache"))
-        })
-        .map(|p| p.join("skillsbase"))
+        })?;
+    let ablebase_path = base.join("ablebase");
+    if ablebase_path.exists() {
+        return Some(ablebase_path);
+    }
+    let skillsbase_path = base.join("skillsbase");
+    if skillsbase_path.exists() {
+        return Some(skillsbase_path);
+    }
+    Some(ablebase_path)
 }
 
 fn lexical_only() -> bool {
+    let var = std::env::var("ABLEBASE_LEXICAL_ONLY")
+        .or_else(|_| std::env::var("SKILLSBASE_LEXICAL_ONLY"));
     matches!(
-        std::env::var("SKILLSBASE_LEXICAL_ONLY").as_deref(),
+        var.as_deref(),
         Ok("1") | Ok("true") | Ok("TRUE") | Ok("yes")
     )
 }
@@ -100,14 +110,14 @@ pub fn try_global() -> Option<&'static Embedder> {
     CELL.get_or_init(|| match load() {
         Ok(e) => {
             eprintln!(
-                "skillsbase: loaded {} embeddings from {}",
+                "ablebase: loaded {} embeddings from {}",
                 e.model_id(),
                 cache_dir().display()
             );
             Some(e)
         }
         Err(e) => {
-            eprintln!("skillsbase: embedding model unavailable ({e}); using lexical scores only");
+            eprintln!("ablebase: embedding model unavailable ({e}); using lexical scores only");
             None
         }
     })
@@ -119,7 +129,7 @@ fn ensure_ort_dylib() {
     if std::env::var_os("ORT_DYLIB_PATH").is_some() {
         return;
     }
-    if let Some(p) = option_env!("SKILLSBASE_ORT_DLL") {
+    if let Some(p) = option_env!("ABLEBASE_ORT_DLL").or(option_env!("SKILLSBASE_ORT_DLL")) {
         if PathBuf::from(p).is_file() {
             std::env::set_var("ORT_DYLIB_PATH", p);
             return;
@@ -159,7 +169,7 @@ fn load() -> Result<Embedder, String> {
         .with_show_download_progress(true)
         .with_intra_threads(2);
     let model = TextEmbedding::try_new(opts).or_else(|e_q| {
-        eprintln!("skillsbase: quantized MiniLM failed ({e_q}); trying full MiniLM");
+        eprintln!("ablebase: quantized MiniLM failed ({e_q}); trying full MiniLM");
         TextEmbedding::try_new(
             TextInitOptions::new(EmbeddingModel::AllMiniLML6V2)
                 .with_cache_dir(cache)

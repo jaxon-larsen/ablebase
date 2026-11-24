@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/skillsbase-core",
-    "crates/skillsbase-optimize",
-    "crates/skillsbase-render",
-    "crates/skillsbase-cli",
+    "crates/ablebase-core",
+    "crates/ablebase-optimize",
+    "crates/ablebase-render",
+    "crates/ablebase-cli",
     "apps/desktop/src-tauri",
 ]
 exclude = ["prototypes/typst-spike"]
@@ -13,12 +13,12 @@ exclude = ["prototypes/typst-spike"]
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/jaxon-larsen/skillsbase"
+repository = "https://github.com/jaxon-larsen/ablebase"
 
 [workspace.dependencies]
-skillsbase-core = { path = "crates/skillsbase-core" }
-skillsbase-optimize = { path = "crates/skillsbase-optimize" }
-skillsbase-render = { path = "crates/skillsbase-render" }
+ablebase-core = { path = "crates/ablebase-core" }
+ablebase-optimize = { path = "crates/ablebase-optimize" }
+ablebase-render = { path = "crates/ablebase-render" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

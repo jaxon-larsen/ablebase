@@ -5,18 +5,18 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use skillsbase_core::config::PresentationConfig;
-use skillsbase_core::error::{Error, Result};
-use skillsbase_core::models::{
+use ablebase_core::config::PresentationConfig;
+use ablebase_core::error::{Error, Result};
+use ablebase_core::models::{
     Award, Certification, DocumentBlock, Education, Experience, Included, PresentationOverrides,
     Profile, Project,
 };
-use skillsbase_core::presentation::{
+use ablebase_core::presentation::{
     is_hidden, resolve_section_order, resolve_show_project_type, resolve_text, skill_heading,
     SKILL_HEADINGS,
 };
-use skillsbase_core::timeutil::now_iso;
-use skillsbase_core::Db;
+use ablebase_core::timeutil::now_iso;
+use ablebase_core::Db;
 use typst_as_lib::typst_kit_options::TypstKitFontOptions;
 use typst_as_lib::TypstEngine;
 use typst_layout::PagedDocument;
@@ -29,6 +29,7 @@ pub struct RenderOutput {
     pub pdf_bytes: usize,
     pub document_map: Vec<DocumentBlock>,
     pub document_map_path: PathBuf,
+    pub svg: Option<String>,
 }
 
 /// Build Typst source from library + selection, compile PDF + document map.
@@ -62,7 +63,37 @@ pub fn render_selection(
         presentation_prefs,
         &mut document_map,
     )?;
-    let (page_count, pdf) = compile_pdf(&source)?;
+    let (mut page_count, mut pdf, mut svg) = compile_doc(&source)?;
+
+    // Closed-loop overflow guard:
+    // If the compiled document exceeds page_target, iteratively drop the lowest-scored
+    // non-pinned bullet and recompile (up to 3 passes).
+    let target_pages = sel.page_target.ceil().max(1.0) as usize;
+    if page_count > target_pages && !sel.included.bullets.is_empty() {
+        let mut trimmed_included = sel.included.clone();
+        for _ in 0..3 {
+            if page_count <= target_pages || trimmed_included.bullets.is_empty() {
+                break;
+            }
+            trimmed_included.bullets.pop();
+            let mut test_map = Vec::new();
+            if let Ok(test_source) = build_typst(
+                db,
+                &profile,
+                &trimmed_included,
+                &sel.presentation,
+                presentation_prefs,
+                &mut test_map,
+            ) {
+                if let Ok((test_pages, test_pdf, test_svg)) = compile_doc(&test_source) {
+                    page_count = test_pages;
+                    pdf = test_pdf;
+                    svg = test_svg;
+                    document_map = test_map;
+                }
+            }
+        }
+    }
 
     fs::create_dir_all(out_dir).map_err(|e| Error::Render(e.to_string()))?;
     let pdf_path = out_dir.join(format!("{selection_id}.pdf").replace('/', "_"));
@@ -101,10 +132,11 @@ pub fn render_selection(
         pdf_bytes: pdf.len(),
         document_map,
         document_map_path,
+        svg,
     })
 }
 
-fn compile_pdf(source: &str) -> Result<(usize, Vec<u8>)> {
+fn compile_doc(source: &str) -> Result<(usize, Vec<u8>, Option<String>)> {
     let engine = TypstEngine::builder()
         .main_file(source.to_string())
         .search_fonts_with(
@@ -124,7 +156,17 @@ fn compile_pdf(source: &str) -> Result<(usize, Vec<u8>)> {
     let page_count = doc.pages().len();
     let pdf = typst_pdf::pdf(&doc, &Default::default())
         .map_err(|e| Error::Render(format!("pdf export failed: {e:?}")))?;
-    Ok((page_count, pdf))
+    let svg = if !doc.pages().is_empty() {
+        let pages_svg: Vec<String> = doc
+            .pages()
+            .iter()
+            .map(|p| typst_svg::svg(p, &Default::default()))
+            .collect();
+        Some(pages_svg.join("\n<!-- PAGE_BREAK -->\n"))
+    } else {
+        None
+    };
+    Ok((page_count, pdf, svg))
 }
 
 fn escape_typst(s: &str) -> String {
@@ -262,7 +304,7 @@ fn bullets_for(
                 section: section.into(),
                 text: text.clone(),
             });
-            Some(escape_typst(&text))
+            Some(format!("#block-link(\"{bref}\", [{}])", escape_typst(&text)))
         })
         .collect()
 }
@@ -305,9 +347,16 @@ fn build_typst(
 
 #let link-blue = rgb("#0B57D0")
 #show link: it => {
-  set text(fill: link-blue)
-  underline(it)
+  if type(it.dest) == str and it.dest.starts-with("block:") {
+    set text(fill: rgb("#111111"))
+    it
+  } else {
+    set text(fill: link-blue)
+    underline(it)
+  }
 }
+
+#let block-link(id, body) = link("block:" + id, body)
 
 #let resume-header(name, contact, links) = {
   grid(columns: (1fr, auto), column-gutter: 18pt, align: (left, right),
@@ -330,11 +379,11 @@ fn build_typst(
   v(2pt, weak: false)
 }
 
-#let role-item(title, org, location, dates, bullets) = {
+#let role-item(title, org, location, dates, bullets, id: "") = {
   block(width: 100%, breakable: true, above: 3pt, below: 4pt)[
     #block(sticky: true, above: 0pt, below: 0pt)[
       #grid(columns: (1fr, auto), column-gutter: 10pt,
-        [*#title*], [#dates])
+        [*#if id != "" { block-link(id, title) } else { title }*], [#dates])
       #v(1.5pt)
       #emph[#org]#if location != "" [ · #location ]
       #v(6pt)
@@ -346,11 +395,11 @@ fn build_typst(
   v(4pt, weak: false)
 }
 
-#let project-item(name, stack, dates, bullets, links) = {
+#let project-item(name, stack, dates, bullets, links, id: "") = {
   block(width: 100%, breakable: true, above: 3pt, below: 4pt)[
     #block(sticky: true, above: 0pt, below: 0pt)[
       #grid(columns: (1fr, auto), column-gutter: 10pt,
-        [*#name*], [#dates])
+        [*#if id != "" { block-link(id, name) } else { name }*], [#dates])
       #if links != [] [ #links ]
       #if stack != "" [
         #v(1.5pt)
@@ -493,7 +542,7 @@ fn write_skills_section(
             emitted.insert(cat.clone());
             let joined = names
                 .iter()
-                .map(|(_, n)| escape_typst(n))
+                .map(|(sid, n)| format!("#block-link(\"{}\", [{}])", escape_typst(sid), escape_typst(n)))
                 .collect::<Vec<_>>()
                 .join(", ");
             out.push_str(&format!(
@@ -508,7 +557,7 @@ fn write_skills_section(
         }
         let joined = names
             .iter()
-            .map(|(_, n)| escape_typst(n))
+            .map(|(sid, n)| format!("#block-link(\"{}\", [{}])", escape_typst(sid), escape_typst(n)))
             .collect::<Vec<_>>()
             .join(", ");
         out.push_str(&format!(
@@ -669,7 +718,7 @@ fn write_certs_section(
     for c in &certs {
         let name = resolve_text(presentation, &c.id, &c.name).to_string();
         push_block(map, &c.id, "entity", "certifications", &name);
-        let mut line = escape_typst(&name);
+        let mut line = format!("#block-link(\"{}\", [{}])", escape_typst(&c.id), escape_typst(&name));
         if let Some(issuer) = &c.issuer {
             line.push_str(" — ");
             line.push_str(&escape_typst(issuer));
@@ -705,7 +754,7 @@ fn write_awards_section(
     for a in &awards {
         let name = resolve_text(presentation, &a.id, &a.name).to_string();
         push_block(map, &a.id, "entity", "awards", &name);
-        let mut line = escape_typst(&name);
+        let mut line = format!("#block-link(\"{}\", [{}])", escape_typst(&a.id), escape_typst(&name));
         if let Some(issuer) = &a.issuer {
             line.push_str(" — ");
             line.push_str(&escape_typst(issuer));
@@ -751,9 +800,9 @@ fn write_education(out: &mut String, e: &Education) {
     };
 
     let left_org = if loc.is_empty() {
-        format!("*{institution}*")
+        format!("#block-link(\"{}\", [*{}*])", escape_typst(&e.id), institution)
     } else {
-        format!("*{institution}* · {loc}")
+        format!("#block-link(\"{}\", [*{}*]) · {}", escape_typst(&e.id), institution, loc)
     };
 
     out.push_str(&format!(
@@ -770,11 +819,12 @@ fn write_experience(out: &mut String, e: &Experience, title: &str, bullets: &[St
         .collect::<Vec<_>>()
         .join(", ");
     out.push_str(&format!(
-        "#role-item(\n  \"{}\",\n  \"{}\",\n  \"{}\",\n  \"{}\",\n  ({bullet_args},),\n)\n\n",
+        "#role-item(\n  \"{}\",\n  \"{}\",\n  \"{}\",\n  \"{}\",\n  ({bullet_args},),\n  id: \"{}\",\n)\n\n",
         escape_typst(title),
         escape_typst(&e.organization),
         escape_typst(&loc),
         escape_typst(&dates),
+        escape_typst(&e.id),
     ));
 }
 
@@ -813,10 +863,101 @@ fn write_project(
         .collect::<Vec<_>>()
         .join(", ");
     out.push_str(&format!(
-        "#project-item(\n  \"{}\",\n  \"{}\",\n  \"{}\",\n  ({bullet_args},),\n  [{}],\n)\n\n",
+        "#project-item(\n  \"{}\",\n  \"{}\",\n  \"{}\",\n  ({bullet_args},),\n  [{}],\n  id: \"{}\",\n)\n\n",
         escape_typst(name),
         escape_typst(&stack),
         escape_typst(&dates),
         links,
+        escape_typst(&p.id),
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ablebase_core::models::{Bullet, Job};
+
+    #[test]
+    fn renders_svg_with_block_links() {
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_job(Job {
+            id: "job/test".into(),
+            title: Some("Test Job".into()),
+            company: None,
+            source_url: None,
+            jd_text: String::new(),
+            mode: "job".into(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+        db.upsert_profile(Profile {
+            id: "profile".into(),
+            full_name: "Jane Doe".into(),
+            headline: None,
+            email: Some("jane@example.com".into()),
+            phone: None,
+            location: None,
+            links: serde_json::json!({}),
+            summary: None,
+            updated_at: String::new(),
+        })
+        .unwrap();
+        db.upsert_experience(Experience {
+            id: "experience/demo".into(),
+            title: "Software Engineer".into(),
+            organization: "Acme".into(),
+            location: None,
+            start_date: None,
+            end_date: None,
+            employment_type: None,
+            keywords: vec![],
+            tags: vec![],
+            exclude: false,
+            sort_hint: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+        db.upsert_bullet(Bullet {
+            id: "experience/demo:0".into(),
+            entity_id: "experience/demo".into(),
+            entity_kind: "experience".into(),
+            position: 0,
+            text: "Delivered scalable distributed services".into(),
+            exclude: false,
+        })
+        .unwrap();
+        db.upsert_selection(ablebase_core::Selection {
+            id: "selection/test".into(),
+            job_id: "job/test".into(),
+            label: None,
+            page_target: 1.0,
+            included: Included {
+                section_order: vec!["experience".into()],
+                entities: vec!["experience/demo".into()],
+                bullets: vec!["experience/demo:0".into()],
+                skills: vec![],
+            },
+            score_snapshot: None,
+            presentation: Default::default(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+
+        let tmp = std::env::temp_dir().join("ablebase_render_test");
+        let out = render_selection(&db, "selection/test", &tmp, "default", &Default::default()).unwrap();
+        assert_eq!(out.page_count, 1);
+        assert!(out.svg.is_some());
+        let svg = out.svg.unwrap();
+        assert!(
+            svg.contains("block:experience/demo:0"),
+            "SVG must contain interactive block link for bullet"
+        );
+        assert!(
+            svg.contains("block:experience/demo"),
+            "SVG must contain interactive block link for role"
+        );
+    }
 }

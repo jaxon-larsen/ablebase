@@ -1,4 +1,4 @@
-# Skillsbase
+# Ablebase
 
 Local tool to **record** your skills, projects, credentials, and what you’ve done — then **build a resume** tailored to a job from that library only.
 
@@ -6,7 +6,7 @@ Library first. Build resume: choose a layout, paste a job description, get a one
 
 ## Install (end users)
 
-Download an unsigned installer from [GitHub Releases](https://github.com/jaxon-larsen/skillsbase/releases) for your OS:
+Download an unsigned installer from [GitHub Releases](https://github.com/jaxon-larsen/ablebase/releases) for your OS:
 
 | Platform | Artifact |
 |---|---|
@@ -14,7 +14,7 @@ Download an unsigned installer from [GitHub Releases](https://github.com/jaxon-l
 | macOS | `.dmg` |
 | Linux | `.AppImage` or `.deb` |
 
-Install, then open **Skillsbase**. On first run with no config file, the app creates a library under platform app data (`%APPDATA%\skillsbase\library.db` on Windows). Use **Open library…** / **New library…** in the header to switch databases.
+Install, then open **Ablebase**. On first run with no config file, the app creates a library under platform app data (`%APPDATA%\ablebase\library.db` on Windows). Use **Open library…** / **New library…** in the header to switch databases.
 
 > Builds are unsigned for v0.1 — Windows SmartScreen / macOS Gatekeeper may warn. Prefer installing from a Release you trust.
 
@@ -22,7 +22,7 @@ Install, then open **Skillsbase**. On first run with no config file, the app cre
 
 ```bash
 # CLI
-cargo build -p skillsbase-cli
+cargo build -p ablebase-cli
 
 # Desktop (Tauri window — not a browser tab)
 cd apps/desktop
@@ -30,20 +30,20 @@ npm install
 npm start          # same as: npm run tauri dev
 ```
 
-Use the **Skillsbase** window that opens. `npm run dev` only starts Vite; Tauri APIs fail there.
+Use the **Ablebase** window that opens. `npm run dev` only starts Vite; Tauri APIs fail there.
 
-With a repo `skillsbase.toml`, the DB path resolves next to that file (local dogfood). Override with `SKILLSBASE_DB`.
+With a repo `ablebase.toml` (or `skillsbase.toml`), the DB path resolves next to that file (local dogfood). Override with `ABLEBASE_DB` (or `SKILLSBASE_DB`).
 
 ### Demo → PDF (CLI)
 
 ```bash
-cargo build -p skillsbase-cli
+cargo build -p ablebase-cli
 # seed fictional persona (PowerShell)
 Get-Content fixtures/demo/seed.jsonl | ForEach-Object {
-  $_ | cargo run -q -p skillsbase-cli -- json --db library.db
+  $_ | cargo run -q -p ablebase-cli -- json --db library.db
 }
-cargo run -q -p skillsbase-cli -- pack --job job/demo-data-engineer --db library.db
-cargo run -q -p skillsbase-cli -- render --selection selection/job/demo-data-engineer --out output --db library.db
+cargo run -q -p ablebase-cli -- pack --job job/demo-data-engineer --db library.db
+cargo run -q -p ablebase-cli -- render --selection selection/job/demo-data-engineer --out output --db library.db
 ```
 
 PDF lands at `output/selection_job_demo-data-engineer.pdf`.
@@ -53,7 +53,7 @@ JSON automation loop: [docs/cli.md](docs/cli.md#automation-loop-phase-3).
 Legacy YAML migrator (local only; do not commit personal data):
 
 ```bash
-cargo run -q -p skillsbase-cli -- migrate-legacy --from "<path-to-legacy-skillsbase>" --db library.db
+cargo run -q -p ablebase-cli -- migrate-legacy --from "<path-to-legacy-skillsbase>" --db library.db
 ```
 
 ### Package desktop locally
@@ -67,7 +67,7 @@ npm run tauri build
 
 Rust workspace · SQLite · Typst in-process · JSON CLI · Tauri 2 + SvelteKit
 
-Crates: `skillsbase-core`, `skillsbase-optimize`, `skillsbase-render`, `skillsbase-cli`, `skillsbase-desktop` (`apps/desktop`)
+Crates: `ablebase-core`, `ablebase-optimize`, `ablebase-render`, `ablebase-cli`, `ablebase-desktop` (`apps/desktop`)
 
 Version: **0.1.0** (workspace + `tauri.conf.json` + `package.json`).
 

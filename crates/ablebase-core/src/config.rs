@@ -125,20 +125,20 @@ impl Default for PresentationConfig {
 }
 
 impl Config {
-    /// Discover config: `SKILLSBASE_CONFIG` → upward `skillsbase.toml` → app-data defaults.
-    /// `SKILLSBASE_DB` overrides the database path when set.
+    /// Discover config: `ABLEBASE_CONFIG` / `SKILLSBASE_CONFIG` → upward `ablebase.toml` / `skillsbase.toml` → app-data defaults.
+    /// `ABLEBASE_DB` / `SKILLSBASE_DB` overrides the database path when set.
     pub fn load() -> Result<Self> {
-        let mut cfg = if let Ok(path) = env::var("SKILLSBASE_CONFIG") {
+        let mut cfg = if let Ok(path) = env::var("ABLEBASE_CONFIG").or_else(|_| env::var("SKILLSBASE_CONFIG")) {
             Self::from_file(Path::new(&path))?
         } else {
             let cwd = env::current_dir().map_err(|e| Error::Internal(e.to_string()))?;
-            if let Some(path) = find_upward(&cwd, "skillsbase.toml") {
+            if let Some(path) = find_upward(&cwd, "ablebase.toml").or_else(|| find_upward(&cwd, "skillsbase.toml")) {
                 Self::from_file(&path)?
             } else {
                 Self::default()
             }
         };
-        if let Ok(db) = env::var("SKILLSBASE_DB") {
+        if let Ok(db) = env::var("ABLEBASE_DB").or_else(|_| env::var("SKILLSBASE_DB")) {
             cfg.database.path = db;
             cfg.config_dir = None; // absolute/env path — don't join config dir
         }
@@ -166,10 +166,18 @@ impl Config {
     }
 }
 
-/// Platform app-data library path (e.g. `%APPDATA%\skillsbase\library.db`).
+/// Platform app-data library path (e.g. `%APPDATA%\ablebase\library.db`).
 pub fn app_data_db_path() -> PathBuf {
     let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
-    base.join("skillsbase").join("library.db")
+    let ablebase_path = base.join("ablebase").join("library.db");
+    if ablebase_path.exists() {
+        return ablebase_path;
+    }
+    let skillsbase_path = base.join("skillsbase").join("library.db");
+    if skillsbase_path.exists() {
+        return skillsbase_path;
+    }
+    ablebase_path
 }
 
 fn find_upward(start: &Path, name: &str) -> Option<PathBuf> {
@@ -217,7 +225,10 @@ mod tests {
     fn default_uses_app_data_db() {
         let c = Config::default();
         let p = c.database_path();
-        assert!(p.ends_with(Path::new("skillsbase").join("library.db")));
+        assert!(
+            p.ends_with(Path::new("ablebase").join("library.db"))
+                || p.ends_with(Path::new("skillsbase").join("library.db"))
+        );
         assert!(p.is_absolute());
     }
 

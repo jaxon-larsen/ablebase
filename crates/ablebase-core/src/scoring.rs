@@ -31,15 +31,23 @@ const COMMON_TECH: &[&str] = &[
     "data", "software", "engineer", "internship", "intern",
 ];
 
-/// Soft roles that lexical matching alone often over-ranks on tech JDs.
-const SOFT_ROLE_MARKERS: &[&str] = &[
-    "missionary",
+/// Tags that indicate non-technical, volunteer, or personal roles/skills.
+const NON_TECH_TAGS: &[&str] = &[
     "volunteer",
-    "gospel",
-    "church",
+    "personal",
+    "hobby",
+    "non-tech",
+    "community",
+    "extracurricular",
+    "soft-skill",
+    "soft-skills",
+];
+
+/// Soft roles fallback for untagged legacy data on technical JDs.
+const SOFT_ROLE_MARKERS: &[&str] = &[
+    "volunteer",
     "personal interests",
     "hobbies",
-    "3d printing",
     "counselor",
 ];
 
@@ -352,25 +360,47 @@ fn jd_looks_technical(jd: &str) -> bool {
     markers.iter().filter(|m| low.contains(*m)).count() >= 2
 }
 
-fn soft_role_penalty(title: &str, org: &str, bullet: &str) -> f32 {
+fn soft_role_penalty(title: &str, org: &str, bullet: &str, tags: &[String]) -> f32 {
+    if tags.iter().any(|t| {
+        let low = t.to_lowercase();
+        NON_TECH_TAGS.iter().any(|m| low == *m)
+    }) {
+        return 0.15;
+    }
     let blob = format!("{title} {org} {bullet}").to_lowercase();
     if SOFT_ROLE_MARKERS.iter().any(|m| blob.contains(m)) {
-        0.15
+        0.20
     } else {
         1.0
     }
 }
 
-fn soft_skill_penalty(category: &str, name: &str) -> f32 {
+fn soft_skill_penalty(category: &str, name: &str, tags: &[String]) -> f32 {
+    if tags.iter().any(|t| {
+        let low = t.to_lowercase();
+        NON_TECH_TAGS.iter().any(|m| low == *m)
+    }) {
+        return 0.20;
+    }
     let cat = category.to_lowercase();
-    let name_l = name.to_lowercase();
     if SOFT_SKILL_CATEGORIES.iter().any(|c| cat == *c) {
         return 0.25;
     }
+    let name_l = name.to_lowercase();
     if SOFT_SKILL_MARKERS.iter().any(|m| name_l.contains(m)) {
         return 0.35;
     }
     1.0
+}
+
+fn tier_bonus(req_hits: usize, total_hits: usize) -> f32 {
+    if req_hits > 0 {
+        15.0 + (req_hits as f32 * 3.0)
+    } else if total_hits > 0 {
+        4.0
+    } else {
+        0.0
+    }
 }
 
 fn score_text(db: &Db, jd: &str) -> Result<ScoreResult> {
@@ -392,9 +422,10 @@ fn score_text(db: &Db, jd: &str) -> Result<ScoreResult> {
         let text = format!("{} {}", e.title, e.keywords.join(" "));
         let hits = matched_terms(&text, &wanted_set);
         all_matched.extend(hits.iter().cloned());
-        let mut e_score: f32 = hits.iter().map(|t| *wanted.get(t).unwrap_or(&0) as f32).sum();
+        let req_hits = hits.iter().filter(|t| *wanted.get(*t).unwrap_or(&0) >= WEIGHT_REQUIRED).count();
+        let mut e_score: f32 = tier_bonus(req_hits, hits.len()) + hits.iter().map(|t| *wanted.get(t).unwrap_or(&0) as f32).sum::<f32>();
         if tech_jd {
-            e_score *= soft_role_penalty(&e.title, &e.organization, "");
+            e_score *= soft_role_penalty(&e.title, &e.organization, "", &e.tags);
         }
         entity_raw.insert(e.id.clone(), e_score);
 
@@ -404,20 +435,22 @@ fn score_text(db: &Db, jd: &str) -> Result<ScoreResult> {
             }
             let b_hits = matched_terms(&b.text, &wanted_set);
             all_matched.extend(b_hits.iter().cloned());
-            let mut b_val: f32 = b_hits
-                .iter()
-                .map(|t| *wanted.get(t).unwrap_or(&0) as f32 * 1.5)
-                .sum();
+            let b_req_hits = b_hits.iter().filter(|t| *wanted.get(*t).unwrap_or(&0) >= WEIGHT_REQUIRED).count();
+            let mut b_val: f32 = tier_bonus(b_req_hits, b_hits.len())
+                + b_hits
+                    .iter()
+                    .map(|t| *wanted.get(t).unwrap_or(&0) as f32 * 1.5)
+                    .sum::<f32>();
             if e_score > 0.0 {
-                b_val += e_score * 0.25;
+                b_val += (e_score * 0.15).min(3.0);
             }
             if tech_jd {
-                b_val *= soft_role_penalty(&e.title, &e.organization, &b.text);
+                b_val *= soft_role_penalty(&e.title, &e.organization, &b.text, &e.tags);
             }
             // Prefer bullets that carry tech vocabulary on tech JDs even when soft-role.
             if tech_jd && b_val > 0.0 {
                 let tech_hits = matched_terms(&b.text, &wanted_set);
-                if tech_hits.is_empty() && soft_role_penalty(&e.title, &e.organization, &b.text) < 1.0
+                if tech_hits.is_empty() && soft_role_penalty(&e.title, &e.organization, &b.text, &e.tags) < 1.0
                 {
                     b_val = 0.0;
                 }
@@ -433,7 +466,8 @@ fn score_text(db: &Db, jd: &str) -> Result<ScoreResult> {
         let text = format!("{} {}", p.name, p.keywords.join(" "));
         let hits = matched_terms(&text, &wanted_set);
         all_matched.extend(hits.iter().cloned());
-        let e_score: f32 = hits.iter().map(|t| *wanted.get(t).unwrap_or(&0) as f32).sum();
+        let req_hits = hits.iter().filter(|t| *wanted.get(*t).unwrap_or(&0) >= WEIGHT_REQUIRED).count();
+        let e_score: f32 = tier_bonus(req_hits, hits.len()) + hits.iter().map(|t| *wanted.get(t).unwrap_or(&0) as f32).sum::<f32>();
         entity_raw.insert(p.id.clone(), e_score);
         for b in db.list_bullets(Some(&p.id))? {
             if b.exclude {
@@ -441,12 +475,14 @@ fn score_text(db: &Db, jd: &str) -> Result<ScoreResult> {
             }
             let b_hits = matched_terms(&b.text, &wanted_set);
             all_matched.extend(b_hits.iter().cloned());
-            let mut b_val: f32 = b_hits
-                .iter()
-                .map(|t| *wanted.get(t).unwrap_or(&0) as f32 * 1.5)
-                .sum();
+            let b_req_hits = b_hits.iter().filter(|t| *wanted.get(*t).unwrap_or(&0) >= WEIGHT_REQUIRED).count();
+            let mut b_val: f32 = tier_bonus(b_req_hits, b_hits.len())
+                + b_hits
+                    .iter()
+                    .map(|t| *wanted.get(t).unwrap_or(&0) as f32 * 1.5)
+                    .sum::<f32>();
             if e_score > 0.0 {
-                b_val += e_score * 0.25;
+                b_val += (e_score * 0.15).min(3.0);
             }
             bullet_raw.insert(format!("{}:{}", b.entity_id, b.position), b_val);
         }
@@ -464,7 +500,8 @@ fn score_text(db: &Db, jd: &str) -> Result<ScoreResult> {
         );
         let hits = matched_terms(&text, &wanted_set);
         all_matched.extend(hits.iter().cloned());
-        let e_score: f32 = hits.iter().map(|t| *wanted.get(t).unwrap_or(&0) as f32).sum();
+        let req_hits = hits.iter().filter(|t| *wanted.get(*t).unwrap_or(&0) >= WEIGHT_REQUIRED).count();
+        let e_score: f32 = tier_bonus(req_hits, hits.len()) + hits.iter().map(|t| *wanted.get(t).unwrap_or(&0) as f32).sum::<f32>();
         entity_raw.insert(e.id, e_score);
     }
 
@@ -475,7 +512,8 @@ fn score_text(db: &Db, jd: &str) -> Result<ScoreResult> {
         let text = format!("{} {}", a.name, a.keywords.join(" "));
         let hits = matched_terms(&text, &wanted_set);
         all_matched.extend(hits.iter().cloned());
-        let e_score: f32 = hits.iter().map(|t| *wanted.get(t).unwrap_or(&0) as f32).sum();
+        let req_hits = hits.iter().filter(|t| *wanted.get(*t).unwrap_or(&0) >= WEIGHT_REQUIRED).count();
+        let e_score: f32 = tier_bonus(req_hits, hits.len()) + hits.iter().map(|t| *wanted.get(t).unwrap_or(&0) as f32).sum::<f32>();
         entity_raw.insert(a.id, e_score);
     }
 
@@ -491,7 +529,8 @@ fn score_text(db: &Db, jd: &str) -> Result<ScoreResult> {
         );
         let hits = matched_terms(&text, &wanted_set);
         all_matched.extend(hits.iter().cloned());
-        let e_score: f32 = hits.iter().map(|t| *wanted.get(t).unwrap_or(&0) as f32).sum();
+        let req_hits = hits.iter().filter(|t| *wanted.get(*t).unwrap_or(&0) >= WEIGHT_REQUIRED).count();
+        let e_score: f32 = tier_bonus(req_hits, hits.len()) + hits.iter().map(|t| *wanted.get(t).unwrap_or(&0) as f32).sum::<f32>();
         entity_raw.insert(c.id, e_score);
     }
 
@@ -502,9 +541,10 @@ fn score_text(db: &Db, jd: &str) -> Result<ScoreResult> {
         let text = format!("{} {}", s.name, s.keywords.join(" "));
         let hits = matched_terms(&text, &wanted_set);
         all_matched.extend(hits.iter().cloned());
-        let mut score: f32 = hits.iter().map(|t| *wanted.get(t).unwrap_or(&0) as f32).sum();
+        let req_hits = hits.iter().filter(|t| *wanted.get(*t).unwrap_or(&0) >= WEIGHT_REQUIRED).count();
+        let mut score: f32 = tier_bonus(req_hits, hits.len()) + hits.iter().map(|t| *wanted.get(t).unwrap_or(&0) as f32).sum::<f32>();
         if tech_jd {
-            score *= soft_skill_penalty(s.category.as_deref().unwrap_or(""), &s.name);
+            score *= soft_skill_penalty(s.category.as_deref().unwrap_or(""), &s.name, &s.tags);
         }
         skill_raw.insert(s.id, score);
     }
@@ -564,8 +604,9 @@ fn score_text(db: &Db, jd: &str) -> Result<ScoreResult> {
     })
 }
 
-const LEXICAL_WEIGHT: f32 = 0.4;
-const EMBED_WEIGHT: f32 = 0.6;
+const LEXICAL_WEIGHT: f32 = 0.7;
+const EMBED_WEIGHT: f32 = 0.3;
+const SEMANTIC_ONLY_CEILING: f32 = 0.18;
 
 fn blend_with_embeddings(
     db: &Db,
@@ -728,7 +769,7 @@ fn blend_with_embeddings(
             let mut s = sim;
             if tech_jd {
                 if let Ok(sk) = db.get_skill(rest) {
-                    s *= soft_skill_penalty(sk.category.as_deref().unwrap_or(""), &sk.name);
+                    s *= soft_skill_penalty(sk.category.as_deref().unwrap_or(""), &sk.name, &sk.tags);
                 }
             }
             emb_skill.insert(rest.to_string(), s);
@@ -738,7 +779,7 @@ fn blend_with_embeddings(
             if tech_jd {
                 if let Some(eid) = key.split(':').next() {
                     if let Ok(e) = db.get_experience(eid) {
-                        s *= soft_role_penalty(&e.title, &e.organization, "");
+                        s *= soft_role_penalty(&e.title, &e.organization, "", &e.tags);
                     }
                 }
             }
@@ -759,10 +800,10 @@ fn blend_with_embeddings(
             bullet_scores.remove(&k);
         }
     }
-    // Promote strong semantic-only bullets
+    // Promote strong semantic-only bullets, capped strictly below lexical requirement tier
     for (k, emb) in &emb_bullet_n {
         if !bullet_scores.contains_key(k) && *emb >= 0.35 {
-            let blended = EMBED_WEIGHT * *emb;
+            let blended = (EMBED_WEIGHT * *emb).min(SEMANTIC_ONLY_CEILING);
             bullet_scores.insert(k.clone(), ((blended * 1000.0).round()) / 1000.0);
         }
     }
@@ -783,7 +824,8 @@ fn blend_with_embeddings(
     }
     for (k, emb) in &emb_skill_n {
         if !skill_scores.contains_key(k) && *emb >= 0.35 {
-            skill_scores.insert(k.clone(), ((EMBED_WEIGHT * *emb * 1000.0).round()) / 1000.0);
+            let blended = (EMBED_WEIGHT * *emb).min(SEMANTIC_ONLY_CEILING);
+            skill_scores.insert(k.clone(), ((blended * 1000.0).round()) / 1000.0);
         }
     }
 
@@ -795,7 +837,7 @@ fn blend_with_embeddings(
             }
             if let Some(eid) = k.split(':').next() {
                 if let Ok(e) = db.get_experience(eid) {
-                    return soft_role_penalty(&e.title, &e.organization, "") >= 1.0;
+                    return soft_role_penalty(&e.title, &e.organization, "", &e.tags) >= 1.0;
                 }
             }
             true
@@ -872,5 +914,79 @@ mod tests {
         assert!(contains_term("Python – ETL pipelines", "python"));
         assert!(contains_term("built with PostgreSQL", "postgresql"));
         assert!(!contains_term("javascript", "java")); // boundary check
+    }
+
+    #[test]
+    fn tag_penalty_dampens_volunteer_role_on_tech_jd() {
+        std::env::set_var("SKILLSBASE_LEXICAL_ONLY", "1");
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_experience(Experience {
+            id: "experience/work".into(),
+            title: "Software Engineer".into(),
+            organization: "TechCorp".into(),
+            location: None,
+            start_date: None,
+            end_date: None,
+            employment_type: None,
+            keywords: vec!["python".into()],
+            tags: vec!["work".into(), "tech".into()],
+            exclude: false,
+            sort_hint: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+        db.upsert_bullet(Bullet {
+            id: "experience/work:0".into(),
+            entity_id: "experience/work".into(),
+            entity_kind: "experience".into(),
+            position: 0,
+            text: "Maintained Python backend services".into(),
+            exclude: false,
+        })
+        .unwrap();
+
+        db.upsert_experience(Experience {
+            id: "experience/volunteer".into(),
+            title: "Community Coordinator".into(),
+            organization: "Local Group".into(),
+            location: None,
+            start_date: None,
+            end_date: None,
+            employment_type: None,
+            keywords: vec!["python".into()],
+            tags: vec!["volunteer".into()],
+            exclude: false,
+            sort_hint: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+        db.upsert_bullet(Bullet {
+            id: "experience/volunteer:0".into(),
+            entity_id: "experience/volunteer".into(),
+            entity_kind: "experience".into(),
+            position: 0,
+            text: "Wrote Python helper scripts for volunteers".into(),
+            exclude: false,
+        })
+        .unwrap();
+
+        db.upsert_job(Job {
+            id: "job/tech".into(),
+            title: Some("Backend Engineer".into()),
+            company: None,
+            source_url: None,
+            jd_text: "Software engineer role. Must have Python backend development experience.".into(),
+            mode: "job".into(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+
+        let s = score_job(&db, "job/tech").unwrap();
+        let work = s.bullet_scores.get("experience/work:0").copied().unwrap_or(0.0);
+        let vol = s.bullet_scores.get("experience/volunteer:0").copied().unwrap_or(0.0);
+        assert!(work > vol, "work role should outrank volunteer role ({work} vs {vol})");
     }
 }

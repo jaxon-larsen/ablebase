@@ -3,6 +3,78 @@
 version = 4
 
 [[package]]
+name = "ablebase-cli"
+version = "0.1.0"
+dependencies = [
+ "ablebase-core",
+ "ablebase-optimize",
+ "ablebase-render",
+ "clap",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ablebase-core"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dirs 6.0.0",
+ "fastembed",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml 0.8.2",
+ "zip",
+]
+
+[[package]]
+name = "ablebase-desktop"
+version = "0.1.0"
+dependencies = [
+ "ablebase-core",
+ "ablebase-optimize",
+ "ablebase-render",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-opener",
+]
+
+[[package]]
+name = "ablebase-optimize"
+version = "0.1.0"
+dependencies = [
+ "ablebase-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ablebase-render"
+version = "0.1.0"
+dependencies = [
+ "ablebase-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "typst-as-lib",
+ "typst-layout",
+ "typst-pdf",
+ "typst-svg",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5571,77 +5643,6 @@ name = "siphasher"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
-
-[[package]]
-name = "skillsbase-cli"
-version = "0.1.0"
-dependencies = [
- "clap",
- "serde",
- "serde_json",
- "skillsbase-core",
- "skillsbase-optimize",
- "skillsbase-render",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "skillsbase-core"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "dirs 6.0.0",
- "fastembed",
- "rusqlite",
- "serde",
- "serde_json",
- "serde_yaml",
- "tempfile",
- "thiserror 2.0.21",
- "toml 0.8.2",
- "zip",
-]
-
-[[package]]
-name = "skillsbase-desktop"
-version = "0.1.0"
-dependencies = [
- "parking_lot",
- "serde",
- "serde_json",
- "skillsbase-core",
- "skillsbase-optimize",
- "skillsbase-render",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-opener",
-]
-
-[[package]]
-name = "skillsbase-optimize"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "skillsbase-core",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "skillsbase-render"
-version = "0.1.0"
-dependencies = [
- "rusqlite",
- "serde",
- "serde_json",
- "skillsbase-core",
- "thiserror 2.0.21",
- "typst-as-lib",
- "typst-layout",
- "typst-pdf",
-]
 
 [[package]]
 name = "skrifa"

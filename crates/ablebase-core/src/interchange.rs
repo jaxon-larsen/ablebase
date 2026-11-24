@@ -12,7 +12,8 @@ use crate::db::Db;
 use crate::error::{Error, Result};
 use crate::models::*;
 
-const MANIFEST: &str = "skillsbase-library.json";
+const MANIFEST: &str = "ablebase-library.json";
+const LEGACY_MANIFEST: &str = "skillsbase-library.json";
 const FORMAT_VERSION: i64 = 1;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -229,9 +230,18 @@ pub fn export_zip(db: &Db, path: &Path, include_jobs: bool) -> Result<()> {
 pub fn import_zip(db: &Db, path: &Path, mode: ImportMode) -> Result<usize> {
     let file = File::open(path).map_err(|e| Error::Internal(e.to_string()))?;
     let mut zip = ZipArchive::new(file).map_err(|e| Error::Internal(e.to_string()))?;
+    let manifest_name = if zip.by_name(MANIFEST).is_ok() {
+        MANIFEST
+    } else if zip.by_name(LEGACY_MANIFEST).is_ok() {
+        LEGACY_MANIFEST
+    } else {
+        return Err(Error::InvalidParams(format!(
+            "zip missing {MANIFEST} or {LEGACY_MANIFEST}"
+        )));
+    };
     let mut entry = zip
-        .by_name(MANIFEST)
-        .map_err(|e| Error::InvalidParams(format!("zip missing {MANIFEST}: {e}")))?;
+        .by_name(manifest_name)
+        .map_err(|e| Error::InvalidParams(format!("zip missing {manifest_name}: {e}")))?;
     let mut buf = String::new();
     entry
         .read_to_string(&mut buf)

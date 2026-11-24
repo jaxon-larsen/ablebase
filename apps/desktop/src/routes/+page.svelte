@@ -51,6 +51,8 @@
         if (found) await selectItem(found);
       } else if (next === "profile" && items[0]) {
         await selectItem(items[0]);
+      } else if (items.length === 0) {
+        creating = true;
       }
     } catch (e) {
       error = String(e);

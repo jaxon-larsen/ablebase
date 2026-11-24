@@ -23,12 +23,13 @@ export type RenderResult = {
   pdf_bytes: number;
   document_map: DocumentBlock[];
   document_map_path: string;
+  svg?: string;
 };
 
 function requireTauri(): void {
   if (!isTauri()) {
     throw new Error(
-      "Skillsbase desktop APIs only work inside the Tauri window. Run: npm run tauri dev (not npm run dev / a browser tab).",
+      "Ablebase desktop APIs only work inside the Tauri window. Run: npm run tauri dev (not npm run dev / a browser tab).",
     );
   }
 }

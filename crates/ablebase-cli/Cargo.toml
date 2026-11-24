@@ -1,19 +1,19 @@
 [package]
-name = "skillsbase-cli"
+name = "ablebase-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Skillsbase JSON CLI"
-default-run = "skillsbase"
+description = "Ablebase JSON CLI"
+default-run = "ablebase"
 
 [[bin]]
-name = "skillsbase"
+name = "ablebase"
 path = "src/main.rs"
 
 [dependencies]
-skillsbase-core = { workspace = true }
-skillsbase-optimize = { workspace = true }
-skillsbase-render = { workspace = true }
+ablebase-core = { workspace = true }
+ablebase-optimize = { workspace = true }
+ablebase-render = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 clap = { workspace = true }
