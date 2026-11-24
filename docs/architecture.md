@@ -10,7 +10,7 @@ Skillsbase is a **local evidence library** that can **build a job-tailored resum
 - **Build resume** — layout (+ file kind later) + job description → score → pack (page budget) → Typst PDF
 - **Edit resume** — view PDF + document map; edit a block with scope `once` (selection presentation) or `library`; recompile
 - **CLI / JSON API** — same capabilities for humans, scripts, and future LLM agents (see [cli.md](cli.md))
-- **Desktop** (Phase 4) — Tauri + Svelte: library UI + Build resume + click-to-edit on PDF/outline
+- **Desktop** — Tauri 2 + SvelteKit (`apps/desktop`): library UI + Build resume + document-map edit (`once` \| `library`)
 - **Not in this repo** — multi-agent job queue (private `skillsbase-workflow` consumer); no in-app LLM
 
 ```mermaid

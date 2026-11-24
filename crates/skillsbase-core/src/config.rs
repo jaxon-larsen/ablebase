@@ -15,15 +15,19 @@ pub struct Config {
     pub pack: PackConfig,
     #[serde(default)]
     pub render: RenderConfig,
+    /// Directory containing the loaded `skillsbase.toml`, if any.
+    #[serde(skip)]
+    pub config_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct DatabaseConfig {
-    #[serde(default = "default_db_path")]
+    #[serde(default = "default_db_path_placeholder")]
     pub path: String,
 }
 
-fn default_db_path() -> String {
+/// Placeholder for serde; `Config::load` / `Default` replace with app-data when no file.
+fn default_db_path_placeholder() -> String {
     "library.db".into()
 }
 
@@ -74,12 +78,13 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             database: DatabaseConfig {
-                path: default_db_path(),
+                path: app_data_db_path().to_string_lossy().into_owned(),
             },
             pack: PackConfig {
                 page_target: default_page_target(),
             },
             render: RenderConfig::default(),
+            config_dir: None,
         }
     }
 }
@@ -87,7 +92,7 @@ impl Default for Config {
 impl Default for DatabaseConfig {
     fn default() -> Self {
         Self {
-            path: default_db_path(),
+            path: app_data_db_path().to_string_lossy().into_owned(),
         }
     }
 }
@@ -120,28 +125,51 @@ impl Default for PresentationConfig {
 }
 
 impl Config {
-    /// Discover config: `SKILLSBASE_CONFIG` → upward `skillsbase.toml` → defaults.
+    /// Discover config: `SKILLSBASE_CONFIG` → upward `skillsbase.toml` → app-data defaults.
+    /// `SKILLSBASE_DB` overrides the database path when set.
     pub fn load() -> Result<Self> {
-        if let Ok(path) = env::var("SKILLSBASE_CONFIG") {
-            return Self::from_file(Path::new(&path));
+        let mut cfg = if let Ok(path) = env::var("SKILLSBASE_CONFIG") {
+            Self::from_file(Path::new(&path))?
+        } else {
+            let cwd = env::current_dir().map_err(|e| Error::Internal(e.to_string()))?;
+            if let Some(path) = find_upward(&cwd, "skillsbase.toml") {
+                Self::from_file(&path)?
+            } else {
+                Self::default()
+            }
+        };
+        if let Ok(db) = env::var("SKILLSBASE_DB") {
+            cfg.database.path = db;
+            cfg.config_dir = None; // absolute/env path — don't join config dir
         }
-        let cwd = env::current_dir().map_err(|e| Error::Internal(e.to_string()))?;
-        if let Some(path) = find_upward(&cwd, "skillsbase.toml") {
-            return Self::from_file(&path);
-        }
-        Ok(Self::default())
+        Ok(cfg)
     }
 
     pub fn from_file(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path)
             .map_err(|e| Error::Internal(format!("read config {}: {e}", path.display())))?;
-        toml::from_str(&text)
-            .map_err(|e| Error::Internal(format!("parse config {}: {e}", path.display())))
+        let mut cfg: Config = toml::from_str(&text)
+            .map_err(|e| Error::Internal(format!("parse config {}: {e}", path.display())))?;
+        cfg.config_dir = path.parent().map(|p| p.to_path_buf());
+        Ok(cfg)
     }
 
     pub fn database_path(&self) -> PathBuf {
-        expand_path(&self.database.path)
+        let raw = expand_path(&self.database.path);
+        if raw.is_absolute() {
+            raw
+        } else if let Some(dir) = &self.config_dir {
+            dir.join(raw)
+        } else {
+            raw
+        }
     }
+}
+
+/// Platform app-data library path (e.g. `%APPDATA%\skillsbase\library.db`).
+pub fn app_data_db_path() -> PathBuf {
+    let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
+    base.join("skillsbase").join("library.db")
 }
 
 fn find_upward(start: &Path, name: &str) -> Option<PathBuf> {
@@ -183,5 +211,21 @@ mod tests {
         assert_eq!(c.render.template, "default");
         assert!(!c.render.presentation.show_project_type);
         assert_eq!(c.render.presentation.skill_headings.len(), 5);
+    }
+
+    #[test]
+    fn default_uses_app_data_db() {
+        let c = Config::default();
+        let p = c.database_path();
+        assert!(p.ends_with(Path::new("skillsbase").join("library.db")));
+        assert!(p.is_absolute());
+    }
+
+    #[test]
+    fn relative_db_resolves_against_config_dir() {
+        let mut c = Config::default();
+        c.database.path = "dogfood.db".into();
+        c.config_dir = Some(PathBuf::from("C:/proj"));
+        assert_eq!(c.database_path(), PathBuf::from("C:/proj/dogfood.db"));
     }
 }

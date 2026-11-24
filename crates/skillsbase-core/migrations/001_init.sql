@@ -87,6 +87,7 @@ CREATE TABLE skill (
 CREATE TABLE award (
   id             TEXT PRIMARY KEY,
   name           TEXT NOT NULL,
+  issuer         TEXT,
   date           TEXT,
   keywords_json  TEXT NOT NULL DEFAULT '[]',
   tags_json      TEXT NOT NULL DEFAULT '[]',

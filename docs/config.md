@@ -24,8 +24,9 @@ Scoring weights stay code-owned — not in TOML.
 
 ```toml
 [database]
-# Platform default when omitted (e.g. Windows: %APPDATA%\skillsbase\library.db)
-path = "library.db"
+# Relative paths resolve against this file's directory.
+# When no skillsbase.toml is found: platform app-data (e.g. %APPDATA%\skillsbase\library.db).
+path = "dogfood.db"
 
 [pack]
 page_target = 1.0
@@ -41,7 +42,7 @@ show_project_type = false
 
 | Section | Key | Type | Default | Notes |
 |---|---|---|---|---|
-| `database` | `path` | string | `library.db` (cwd-relative) | SQLite SoT; `~` expanded. **Planned for ship installs:** when no config file is found, default to a platform app-data path — **not implemented yet** (code still uses `library.db`). |
+| `database` | `path` | string | platform app-data `…/skillsbase/library.db` when no config file | SQLite SoT; `~` expanded. Relative paths resolve against the config file’s directory. Override with `SKILLSBASE_DB`. |
 | `pack` | `page_target` | float | `1.0` | Soft target pages for greedy pack |
 | `render` | `template` | string | `"default"` | Bundled Typst template id |
 | `render.presentation` | `section_order` | string[] | education → skills → experience → projects → certifications → awards | Section render order |

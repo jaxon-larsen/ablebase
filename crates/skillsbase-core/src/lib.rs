@@ -12,7 +12,7 @@ pub mod scoring;
 pub mod timeutil;
 
 pub use api::{App, Request, Response, SCHEMA_VERSION};
-pub use config::Config;
+pub use config::{app_data_db_path, Config};
 pub use db::Db;
 pub use error::{Error, Result};
 pub use models::*;

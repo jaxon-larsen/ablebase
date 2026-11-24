@@ -118,6 +118,8 @@ Profile uses `kind: "profile"` and fixed `id: "profile"`. Bullets include `entit
 |---|---|---|
 | `job.upsert` | `job` object (`id`, `jd_text`, …) | `{ "id": "..." }` |
 | `job.get` | `id` | job object |
+| `job.list` | _(none)_ | `{ "items": [...] }` |
+| `selection.list` | _(none)_ | `{ "items": [...] }` |
 | `score` | `job_id` | `ScoreResult` ([scoring.md](scoring.md)) |
 | `pack` | `job_id`, optional `page_target`, optional `selection_id` to overwrite | pack result (below) |
 | `selection.get` | `id` | selection object (includes `presentation`) |
@@ -175,6 +177,20 @@ Entity/job JSON uses friendly names (`keywords`, `tags`, `links`) — not the SQ
 - Breaking command/param/result changes: bump `schema_version`.
 - v0 is unstable until first tagged release; still require the field so tooling can fail loud.
 
+## Automation loop (Phase 3)
+
+Minimal agent/script recipe — same commands as the demo seed path:
+
+1. **Update library** — `entity.upsert` / `entity.delete` (timestamps optional; omit `created_at` / `updated_at`)
+2. **Upsert job** — `job.upsert` with `jd_text` (and optional title/company)
+3. **Pack** — `pack` with `job_id` (or sugar `skillsbase pack --job <id>`) → writes `selection/{job_id}`
+4. **Tweak (optional)** — `selection.patch` include/exclude, or `resume.edit` (`once` \| `library`)
+5. **Render** — `render` with `selection_id` → `pdf_path`, `page_count`, `document_map` / `*.map.json`
+
+**Layout / file kind (v0):** only the built-in `default` Typst layout and **PDF**. Config key `render.template` exists; extra layouts/kinds are deferred. Choose layout in the desktop UI later (Phase 4).
+
+**Verify:** `fixtures/demo/seed.jsonl` → pack → render (`cli/tests/render_smoke.rs`); update-then-rebuild in `cli/tests/automation_loop.rs`.
+
 ## Human sugar (outside JSON envelope)
 
 | Subcommand | Notes |
@@ -189,3 +205,4 @@ Entity/job JSON uses friendly names (`keywords`, `tags`, `links`) — not the SQ
 - Streaming / multi-request sessions
 - JSON Resume import as a named command
 - Exposing migrator as a versioned JSON `command` (CLI sugar is enough)
+- `params.db` inside JSON (use global `--db` for now)

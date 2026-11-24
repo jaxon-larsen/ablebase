@@ -1,0 +1,28 @@
+[package]
+name = "skillsbase-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Skillsbase Tauri desktop shell"
+default-run = "skillsbase-desktop"
+
+[lib]
+name = "skillsbase_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "skillsbase-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+skillsbase-core = { workspace = true }
+skillsbase-optimize = { workspace = true }
+skillsbase-render = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-opener = "2"
+parking_lot = "0.12"

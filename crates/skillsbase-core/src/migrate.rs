@@ -1,5 +1,6 @@
 //! One-shot migrator from Documents/skillsbase YAML library.
 //! Lossy: tools→skills, classes/publications skipped, profile summaries simplified.
+//! Supports `certifications/` when present; legacy library had none.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -53,6 +54,8 @@ struct LooseYaml {
     status: Option<String>,
     #[serde(default)]
     date: Option<YamlScalar>,
+    #[serde(default)]
+    issuer: Option<String>,
     #[serde(default)]
     years: Option<f64>,
     #[serde(default)]
@@ -330,6 +333,7 @@ fn migrate_entity_file(
             db.upsert_award(Award {
                 id: id.clone(),
                 name: y.name.clone().unwrap_or_else(|| "Award".into()),
+                issuer: y.issuer.clone(),
                 date: y.date.as_ref().map(|s| s.as_string()),
                 keywords: y.keywords.clone(),
                 tags: y.tags.clone(),
@@ -340,6 +344,26 @@ fn migrate_entity_file(
             })?;
             n += 1;
             n += upsert_bullets(db, &id, "award", &y.bullets)?;
+            n += upsert_links(db, &id, &y.links, report)?;
+        }
+        "certification" => {
+            db.upsert_certification(Certification {
+                id: id.clone(),
+                name: y.name.clone().unwrap_or_else(|| "Certification".into()),
+                issuer: y.issuer.clone(),
+                date: y.date.as_ref().map(|s| s.as_string()),
+                expires: None,
+                credential_id: None,
+                url: y.web.as_ref().and_then(|w| w.url.clone()),
+                keywords: y.keywords.clone(),
+                tags: y.tags.clone(),
+                exclude: false,
+                sort_hint: 0,
+                created_at: String::new(),
+                updated_at: String::new(),
+            })?;
+            n += 1;
+            n += upsert_bullets(db, &id, "certification", &y.bullets)?;
             n += upsert_links(db, &id, &y.links, report)?;
         }
         other => {
@@ -358,6 +382,7 @@ fn infer_kind(rel: &str) -> Option<String> {
         "skills" => "skill".into(),
         "tools" => "tool".into(),
         "awards" => "award".into(),
+        "certifications" => "certification".into(),
         _ => return None,
     })
 }

@@ -89,12 +89,22 @@ impl App {
             "entity.delete" => self.entity_delete(&req.params),
             "job.upsert" => self.job_upsert(&req.params),
             "job.get" => self.job_get(&req.params),
+            "job.list" => self.job_list(),
             "score" => self.score(&req.params),
             "selection.get" => self.selection_get(&req.params),
+            "selection.list" => self.selection_list(),
             "selection.patch" => self.selection_patch(&req.params),
             "resume.edit" => self.resume_edit(&req.params),
             other => Err(Error::UnknownCommand(other.into())),
         }
+    }
+
+    fn job_list(&self) -> Result<Value> {
+        Ok(json!({ "items": self.db.list_jobs()? }))
+    }
+
+    fn selection_list(&self) -> Result<Value> {
+        Ok(json!({ "items": self.db.list_selections()? }))
     }
 
     fn entity_get(&self, params: &Value) -> Result<Value> {
@@ -498,5 +508,50 @@ fn param_str<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
 impl From<serde_json::Error> for Error {
     fn from(e: serde_json::Error) -> Self {
         Error::Internal(e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Db;
+
+    #[test]
+    fn upsert_cert_omits_timestamps() {
+        let mut app = App {
+            config: Config::default(),
+            db: Db::open_in_memory().unwrap(),
+        };
+        let upserted = app
+            .handle(Request {
+                schema_version: SCHEMA_VERSION,
+                id: None,
+                command: "entity.upsert".into(),
+                params: json!({
+                    "kind": "certification",
+                    "entity": {
+                        "id": "certifications/aws-saa",
+                        "name": "AWS Certified Solutions Architect – Associate",
+                        "issuer": "Amazon Web Services",
+                        "date": "2024-06",
+                        "keywords": ["aws", "cloud"]
+                    }
+                }),
+            })
+            .unwrap();
+        assert_eq!(upserted["id"], "certifications/aws-saa");
+        let listed = app
+            .handle(Request {
+                schema_version: SCHEMA_VERSION,
+                id: None,
+                command: "entity.list".into(),
+                params: json!({ "kind": "certification" }),
+            })
+            .unwrap();
+        let items = listed["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["id"], "certifications/aws-saa");
+        assert!(!items[0]["created_at"].as_str().unwrap().is_empty());
+        assert!(!items[0]["updated_at"].as_str().unwrap().is_empty());
     }
 }

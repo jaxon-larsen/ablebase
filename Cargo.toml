@@ -5,6 +5,7 @@ members = [
     "crates/skillsbase-optimize",
     "crates/skillsbase-render",
     "crates/skillsbase-cli",
+    "apps/desktop/src-tauri",
 ]
 exclude = ["prototypes/typst-spike"]
 
@@ -25,6 +26,7 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 toml = "0.8"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }
+dirs = "6"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 serde_yaml = "0.9"
 # Windows: prefer load-dynamic — static ort binaries need very new MSVC (17.14+)

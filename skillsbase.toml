@@ -2,7 +2,8 @@
 # library path when no skillsbase.toml is discovered — see docs/config.md.
 
 [database]
-path = "library.db"
+# Resolved relative to this file's directory (dogfood SoT; gitignored).
+path = "dogfood.db"
 
 [pack]
 page_target = 1.0

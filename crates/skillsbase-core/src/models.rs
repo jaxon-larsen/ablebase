@@ -61,6 +61,7 @@ pub struct Profile {
     pub links: Value,
     #[serde(default)]
     pub summary: Option<String>,
+    #[serde(default)]
     pub updated_at: String,
 }
 
@@ -85,7 +86,9 @@ pub struct Experience {
     pub exclude: bool,
     #[serde(default)]
     pub sort_hint: i64,
+    #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
     pub updated_at: String,
 }
 
@@ -113,7 +116,9 @@ pub struct Education {
     pub exclude: bool,
     #[serde(default)]
     pub sort_hint: i64,
+    #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
     pub updated_at: String,
 }
 
@@ -139,7 +144,9 @@ pub struct Project {
     pub exclude: bool,
     #[serde(default)]
     pub sort_hint: i64,
+    #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
     pub updated_at: String,
 }
 
@@ -165,7 +172,9 @@ pub struct Skill {
     pub exclude: bool,
     #[serde(default)]
     pub sort_hint: i64,
+    #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
     pub updated_at: String,
 }
 
@@ -178,6 +187,8 @@ pub struct Award {
     pub id: String,
     pub name: String,
     #[serde(default)]
+    pub issuer: Option<String>,
+    #[serde(default)]
     pub date: Option<String>,
     #[serde(default)]
     pub keywords: Vec<String>,
@@ -187,7 +198,9 @@ pub struct Award {
     pub exclude: bool,
     #[serde(default)]
     pub sort_hint: i64,
+    #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
     pub updated_at: String,
 }
 
@@ -213,7 +226,9 @@ pub struct Certification {
     pub exclude: bool,
     #[serde(default)]
     pub sort_hint: i64,
+    #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
     pub updated_at: String,
 }
 
@@ -241,7 +256,9 @@ pub struct Job {
     pub jd_text: String,
     #[serde(default = "default_job_mode")]
     pub mode: String,
+    #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
     pub updated_at: String,
 }
 
@@ -304,7 +321,9 @@ pub struct Selection {
     pub score_snapshot: Option<Value>,
     #[serde(default)]
     pub presentation: PresentationOverrides,
+    #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
     pub updated_at: String,
 }
 

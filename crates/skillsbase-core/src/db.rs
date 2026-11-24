@@ -7,6 +7,7 @@ use crate::error::{Error, Result};
 const MIGRATION_001: &str = include_str!("../migrations/001_init.sql");
 const MIGRATION_002: &str = include_str!("../migrations/002_certification.sql");
 const MIGRATION_003: &str = include_str!("../migrations/003_presentation.sql");
+const MIGRATION_004: &str = include_str!("../migrations/004_award_issuer.sql");
 
 pub struct Db {
     conn: Connection,
@@ -72,18 +73,29 @@ impl Db {
 
         match version.as_deref() {
             None => {
+                // Fresh: 001 already includes award.issuer; bump meta to 4 without
+                // re-running ALTER from 004 (would fail: column already exists).
                 self.conn.execute_batch(MIGRATION_001)?;
                 self.conn.execute_batch(MIGRATION_002)?;
                 self.conn.execute_batch(MIGRATION_003)?;
+                self.conn.execute(
+                    "UPDATE meta SET value = '4' WHERE key = 'schema_version'",
+                    [],
+                )?;
             }
             Some("1") => {
                 self.conn.execute_batch(MIGRATION_002)?;
                 self.conn.execute_batch(MIGRATION_003)?;
+                self.conn.execute_batch(MIGRATION_004)?;
             }
             Some("2") => {
                 self.conn.execute_batch(MIGRATION_003)?;
+                self.conn.execute_batch(MIGRATION_004)?;
             }
-            Some("3") => {}
+            Some("3") => {
+                self.conn.execute_batch(MIGRATION_004)?;
+            }
+            Some("4") => {}
             Some(other) => {
                 return Err(Error::Internal(format!(
                     "unsupported db schema_version: {other}"
@@ -110,6 +122,6 @@ mod tests {
     #[test]
     fn migrate_fresh_in_memory() {
         let db = Db::open_in_memory().unwrap();
-        assert_eq!(db.schema_version().unwrap(), "3");
+        assert_eq!(db.schema_version().unwrap(), "4");
     }
 }

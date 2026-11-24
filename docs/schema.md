@@ -22,7 +22,8 @@ CREATE TABLE meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
--- seed: schema_version = '1'; migration 002 → '2' (certification); 003 → '3' (presentation_json)
+-- seed: schema_version = '1'; migration 002 → '2' (certification); 003 → '3' (presentation_json);
+-- 004 → '4' (award.issuer). Fresh DBs land on '4' (001 includes issuer; meta bumped).
 ```
 
 ## Profile (singleton)
@@ -236,7 +237,7 @@ CREATE TABLE selection (
 );
 CREATE INDEX idx_selection_job ON selection(job_id);
 
--- migration 003 → schema_version = '3'
+-- migration 003 → schema_version = '3'; migration 004 → '4' (award.issuer)
 
 CREATE TABLE render (
   id            TEXT PRIMARY KEY,

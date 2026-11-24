@@ -705,14 +705,15 @@ fn write_awards_section(
     for a in &awards {
         let name = resolve_text(presentation, &a.id, &a.name).to_string();
         push_block(map, &a.id, "entity", "awards", &name);
-        out.push_str(&format!(
-            "#text(size: 10pt)[{}{}]\\\n",
-            escape_typst(&name),
-            a.date
-                .as_ref()
-                .map(|d| format!(" ({})", escape_typst(&format_month_year(d))))
-                .unwrap_or_default()
-        ));
+        let mut line = escape_typst(&name);
+        if let Some(issuer) = &a.issuer {
+            line.push_str(" — ");
+            line.push_str(&escape_typst(issuer));
+        }
+        if let Some(date) = &a.date {
+            line.push_str(&format!(" ({})", escape_typst(&format_month_year(date))));
+        }
+        out.push_str(&format!("#text(size: 10pt)[{line}]\\\n"));
     }
     Ok(())
 }

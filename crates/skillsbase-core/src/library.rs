@@ -440,15 +440,17 @@ impl Db {
         }
         a.updated_at = now;
         self.conn().execute(
-            "INSERT INTO award (id, name, date, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+            "INSERT INTO award (id, name, issuer, date, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
              ON CONFLICT(id) DO UPDATE SET
-               name=excluded.name, date=excluded.date, keywords_json=excluded.keywords_json,
-               tags_json=excluded.tags_json, exclude=excluded.exclude, sort_hint=excluded.sort_hint,
+               name=excluded.name, issuer=excluded.issuer, date=excluded.date,
+               keywords_json=excluded.keywords_json, tags_json=excluded.tags_json,
+               exclude=excluded.exclude, sort_hint=excluded.sort_hint,
                updated_at=excluded.updated_at",
             params![
                 a.id,
                 a.name,
+                a.issuer,
                 a.date,
                 json_list(&a.keywords),
                 json_list(&a.tags),
@@ -464,20 +466,21 @@ impl Db {
     pub fn get_award(&self, id: &str) -> Result<Award> {
         self.conn()
             .query_row(
-                "SELECT id, name, date, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+                "SELECT id, name, issuer, date, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
                  FROM award WHERE id=?1",
                 params![id],
                 |r| {
                     Ok(Award {
                         id: r.get(0)?,
                         name: r.get(1)?,
-                        date: r.get(2)?,
-                        keywords: parse_list(&r.get::<_, String>(3)?),
-                        tags: parse_list(&r.get::<_, String>(4)?),
-                        exclude: r.get::<_, i64>(5)? != 0,
-                        sort_hint: r.get(6)?,
-                        created_at: r.get(7)?,
-                        updated_at: r.get(8)?,
+                        issuer: r.get(2)?,
+                        date: r.get(3)?,
+                        keywords: parse_list(&r.get::<_, String>(4)?),
+                        tags: parse_list(&r.get::<_, String>(5)?),
+                        exclude: r.get::<_, i64>(6)? != 0,
+                        sort_hint: r.get(7)?,
+                        created_at: r.get(8)?,
+                        updated_at: r.get(9)?,
                     })
                 },
             )
@@ -487,20 +490,21 @@ impl Db {
 
     pub fn list_awards(&self) -> Result<Vec<Award>> {
         let mut stmt = self.conn().prepare(
-            "SELECT id, name, date, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+            "SELECT id, name, issuer, date, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
              FROM award ORDER BY sort_hint, id",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(Award {
                 id: r.get(0)?,
                 name: r.get(1)?,
-                date: r.get(2)?,
-                keywords: parse_list(&r.get::<_, String>(3)?),
-                tags: parse_list(&r.get::<_, String>(4)?),
-                exclude: r.get::<_, i64>(5)? != 0,
-                sort_hint: r.get(6)?,
-                created_at: r.get(7)?,
-                updated_at: r.get(8)?,
+                issuer: r.get(2)?,
+                date: r.get(3)?,
+                keywords: parse_list(&r.get::<_, String>(4)?),
+                tags: parse_list(&r.get::<_, String>(5)?),
+                exclude: r.get::<_, i64>(6)? != 0,
+                sort_hint: r.get(7)?,
+                created_at: r.get(8)?,
+                updated_at: r.get(9)?,
             })
         })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
@@ -857,5 +861,25 @@ mod tests {
         db.delete_entity(EntityKind::Certification, "certifications/demo")
             .unwrap();
         assert!(db.list_certifications().unwrap().is_empty());
+    }
+
+    #[test]
+    fn award_issuer_roundtrip() {
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_award(Award {
+            id: "awards/demo".into(),
+            name: "Demo Award".into(),
+            issuer: Some("IEEE / BYU".into()),
+            date: Some("2026".into()),
+            keywords: vec![],
+            tags: vec![],
+            exclude: false,
+            sort_hint: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+        let a = db.get_award("awards/demo").unwrap();
+        assert_eq!(a.issuer.as_deref(), Some("IEEE / BYU"));
     }
 }
