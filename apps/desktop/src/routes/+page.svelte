@@ -7,16 +7,36 @@
     labelForKind,
     type EntityKind,
   } from "$lib/api";
+  import BulletEditor from "$lib/components/BulletEditor.svelte";
+  import EntityForm from "$lib/components/EntityForm.svelte";
+
+  type Bullet = {
+    id: string;
+    entity_id: string;
+    entity_kind: string;
+    position: number;
+    text: string;
+  };
 
   let kind = $state<EntityKind>("experience");
   let items = $state<Record<string, unknown>[]>([]);
   let selected = $state<Record<string, unknown> | null>(null);
-  let bullets = $state<Record<string, unknown>[]>([]);
+  let bullets = $state<Bullet[]>([]);
   let loading = $state(false);
   let error = $state("");
+  let creating = $state(false);
 
-  async function loadKind(next: EntityKind) {
+  const supportsBullets = $derived(
+    kind === "experience" ||
+      kind === "education" ||
+      kind === "project" ||
+      kind === "award" ||
+      kind === "certification",
+  );
+
+  async function loadKind(next: EntityKind, keepId?: string) {
     kind = next;
+    creating = false;
     selected = null;
     bullets = [];
     loading = true;
@@ -26,6 +46,12 @@
         kind: next,
       });
       items = res.items ?? [];
+      if (keepId) {
+        const found = items.find((i) => String(i.id) === keepId);
+        if (found) await selectItem(found);
+      } else if (next === "profile" && items[0]) {
+        await selectItem(items[0]);
+      }
     } catch (e) {
       error = String(e);
       items = [];
@@ -35,13 +61,14 @@
   }
 
   async function selectItem(item: Record<string, unknown>) {
+    creating = false;
     selected = item;
     bullets = [];
-    if (kind === "profile" || kind === "skill") return;
+    if (!supportsBullets) return;
     const id = String(item.id ?? "");
     if (!id) return;
     try {
-      const res = await api<{ items: Record<string, unknown>[] }>("entity.list", {
+      const res = await api<{ items: Bullet[] }>("entity.list", {
         kind: "bullet",
         entity_id: id,
       });
@@ -49,6 +76,28 @@
     } catch {
       bullets = [];
     }
+  }
+
+  function startCreate() {
+    if (kind === "profile" && items[0]) {
+      selectItem(items[0]);
+      return;
+    }
+    creating = true;
+    selected = null;
+    bullets = [];
+  }
+
+  async function onSaved(entity: Record<string, unknown>) {
+    creating = false;
+    await loadKind(kind, String(entity.id));
+  }
+
+  async function onDeleted() {
+    creating = false;
+    selected = null;
+    bullets = [];
+    await loadKind(kind);
   }
 
   onMount(() => {
@@ -60,18 +109,19 @@
   <header class="head">
     <div>
       <h1>Library</h1>
-      <p class="muted">Browse evidence. Build resume uses only what you wrote.</p>
+      <p class="muted">Record evidence. Build resume uses only what you wrote.</p>
     </div>
-    <a class="cta" href="/build">Build resume →</a>
+    <div class="head-actions">
+      {#if kind !== "profile"}
+        <button class="primary" type="button" onclick={startCreate}>Add {labelForKind(kind)}</button>
+      {/if}
+      <a class="cta" href="/build">Build resume →</a>
+    </div>
   </header>
 
   <div class="kinds">
     {#each ENTITY_KINDS as k}
-      <button
-        type="button"
-        class:active={kind === k}
-        onclick={() => loadKind(k)}
-      >
+      <button type="button" class:active={kind === k} onclick={() => loadKind(k)}>
         {labelForKind(k)}
       </button>
     {/each}
@@ -86,13 +136,29 @@
       {#if loading}
         <p class="muted">Loading…</p>
       {:else if items.length === 0}
-        <p class="muted">No {labelForKind(kind).toLowerCase()} yet.</p>
+        <div class="empty">
+          <p class="muted">
+            {#if kind === "experience"}
+              Your library is empty for experience. Add a role to start building resumes from real
+              evidence.
+            {:else}
+              No {labelForKind(kind).toLowerCase()} yet.
+            {/if}
+          </p>
+          {#if kind !== "profile"}
+            <button class="primary" type="button" onclick={startCreate}>
+              Add {labelForKind(kind)}
+            </button>
+          {:else}
+            <button class="primary" type="button" onclick={startCreate}>Edit profile</button>
+          {/if}
+        </div>
       {:else}
         {#each items as item}
           <button
             type="button"
             class="row"
-            class:selected={selected?.id === item.id}
+            class:selected={!creating && selected?.id === item.id}
             onclick={() => selectItem(item)}
           >
             <span class="title">{entityTitle(kind, item)}</span>
@@ -103,19 +169,46 @@
     </aside>
 
     <article class="detail">
-      {#if !selected}
-        <p class="muted">Select an item to inspect.</p>
+      {#if creating}
+        <h2>New {labelForKind(kind)}</h2>
+        <EntityForm
+          {kind}
+          entity={null}
+          isNew={true}
+          onsaved={onSaved}
+          oncancel={() => (creating = false)}
+        />
+      {:else if !selected}
+        <div class="empty detail-empty">
+          <p class="muted">
+            {#if items.length === 0}
+              Nothing selected. Use <strong>Add {labelForKind(kind)}</strong> to record your first
+              entry.
+            {:else}
+              Select an item to edit, or add a new one.
+            {/if}
+          </p>
+          {#if items.length === 0 && kind !== "profile"}
+            <button class="primary" type="button" onclick={startCreate}>
+              Add {labelForKind(kind)}
+            </button>
+          {/if}
+        </div>
       {:else}
         <h2>{entityTitle(kind, selected)}</h2>
         <p class="id muted">{String(selected.id ?? "")}</p>
-        <pre class="json">{JSON.stringify(selected, null, 2)}</pre>
-        {#if bullets.length}
-          <h3>Bullets</h3>
-          <ul>
-            {#each bullets as b}
-              <li>{String(b.text ?? "")}</li>
-            {/each}
-          </ul>
+        <EntityForm
+          {kind}
+          entity={selected}
+          onsaved={onSaved}
+          ondeleted={onDeleted}
+        />
+        {#if supportsBullets && selected.id}
+          <BulletEditor
+            entityId={String(selected.id)}
+            entityKind={kind}
+            bind:bullets
+          />
         {/if}
       {/if}
     </article>
@@ -129,6 +222,13 @@
     align-items: flex-end;
     gap: 1rem;
     margin-bottom: 1rem;
+  }
+
+  .head-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    flex-wrap: wrap;
   }
 
   .cta {
@@ -174,6 +274,11 @@
     padding-top: 0.35rem;
   }
 
+  .detail {
+    overflow: auto;
+    max-height: calc(100vh - 12rem);
+  }
+
   .row {
     display: flex;
     flex-direction: column;
@@ -202,24 +307,16 @@
     word-break: break-all;
   }
 
-  .json {
-    margin: 0.75rem 0 0;
-    padding: 0.75rem;
-    background: #fff;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    overflow: auto;
-    font-size: 0.82rem;
-    max-height: 22rem;
+  .empty {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.75rem;
+    padding: 0.75rem 0.5rem;
   }
 
-  ul {
-    margin: 0.5rem 0 0;
-    padding-left: 1.1rem;
-  }
-
-  li {
-    margin: 0.35rem 0;
+  .detail-empty {
+    padding: 1.5rem 0.75rem;
   }
 
   @media (max-width: 840px) {

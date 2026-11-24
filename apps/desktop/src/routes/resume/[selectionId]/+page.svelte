@@ -138,6 +138,9 @@
       <h2>Edit</h2>
       {#if !selected}
         <p class="muted">Select a block from the outline.</p>
+      {:else if selected.kind === "section" || selected.kind === "header"}
+        <p class="target muted">{selected.id}</p>
+        <p class="muted">Sections and headers are structural — pick a bullet, skill, or entity to edit.</p>
       {:else}
         <p class="target muted">{selected.id}</p>
         <label>

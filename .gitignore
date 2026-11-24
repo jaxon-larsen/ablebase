@@ -22,3 +22,9 @@ Thumbs.db
 .skillsbase/
 .fastembed_cache/
 
+# Icon source used to regenerate src-tauri/icons/ (committed icons only)
+apps/desktop/src-tauri/app-icon.png
+apps/desktop/src-tauri/app-icon-source.jpg
+apps/desktop/src-tauri/icons/android/
+apps/desktop/src-tauri/icons/ios/
+

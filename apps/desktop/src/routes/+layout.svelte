@@ -2,20 +2,77 @@
   import "../app.css";
   import { onMount } from "svelte";
   import { page } from "$app/stores";
-  import { libraryInfo, type LibraryInfo } from "$lib/api";
+  import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+  import { isTauri } from "@tauri-apps/api/core";
+  import { libraryInfo, openDb, type LibraryInfo } from "$lib/api";
 
   let { children } = $props();
 
   let info = $state<LibraryInfo | null>(null);
   let error = $state("");
+  let busy = $state(false);
+
+  async function refreshInfo() {
+    info = await libraryInfo();
+  }
 
   onMount(async () => {
     try {
-      info = await libraryInfo();
+      await refreshInfo();
     } catch (e) {
       error = String(e);
     }
   });
+
+  async function openLibrary() {
+    if (!isTauri()) {
+      error = "Open library only works in the Skillsbase window.";
+      return;
+    }
+    error = "";
+    busy = true;
+    try {
+      const selected = await openDialog({
+        multiple: false,
+        filters: [{ name: "SQLite library", extensions: ["db"] }],
+      });
+      if (!selected || Array.isArray(selected)) return;
+      await openDb(selected);
+      await refreshInfo();
+      // Force library route to remount against the new DB.
+      window.location.hash = "";
+      window.location.href = "/";
+    } catch (e) {
+      error = String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function newLibrary() {
+    if (!isTauri()) {
+      error = "New library only works in the Skillsbase window.";
+      return;
+    }
+    error = "";
+    busy = true;
+    try {
+      const selected = await saveDialog({
+        filters: [{ name: "SQLite library", extensions: ["db"] }],
+        defaultPath: "library.db",
+      });
+      if (!selected) return;
+      if (!confirm(`Create a new empty library at:\n${selected}\n\nContinue?`)) return;
+      await openDb(selected);
+      await refreshInfo();
+      window.location.hash = "";
+      window.location.href = "/";
+    } catch (e) {
+      error = String(e);
+    } finally {
+      busy = false;
+    }
+  }
 </script>
 
 <div class="shell">
@@ -28,9 +85,13 @@
       <a href="/" class:active={$page.url.pathname === "/"}>Library</a>
       <a href="/build" class:active={$page.url.pathname.startsWith("/build")}>Build resume</a>
     </nav>
-    {#if info}
-      <p class="db muted" title={info.db_path}>DB · {info.db_path.split(/[/\\]/).pop()}</p>
-    {/if}
+    <div class="right">
+      <button type="button" disabled={busy} onclick={openLibrary}>Open…</button>
+      <button type="button" disabled={busy} onclick={newLibrary}>New…</button>
+      {#if info}
+        <p class="db muted" title={info.db_path}>DB · {info.db_path.split(/[/\\]/).pop()}</p>
+      {/if}
+    </div>
   </header>
 
   {#if error}
@@ -108,11 +169,18 @@
     text-decoration: none;
   }
 
+  .right {
+    justify-self: end;
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-width: 0;
+  }
+
   .db {
     margin: 0;
-    justify-self: end;
     font-size: 0.8rem;
-    max-width: 22rem;
+    max-width: 14rem;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

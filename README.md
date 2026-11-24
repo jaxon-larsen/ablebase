@@ -4,9 +4,37 @@ Local tool to **record** your skills, projects, credentials, and what you’ve d
 
 Library first. Build resume: choose a layout, paste a job description, get a one-page PDF (no invented claims). No in-app LLM; CLI/JSON grows so scripts can drive the same flows. Data stays in local SQLite.
 
-## Quick start (demo → PDF)
+## Install (end users)
 
-**Build path (v0):** library evidence → upsert job (paste JD) → pack → render PDF. Layout is the built-in `default` only; file kind is PDF only.
+Download an unsigned installer from [GitHub Releases](https://github.com/jaxon-larsen/skillsbase/releases) for your OS:
+
+| Platform | Artifact |
+|---|---|
+| Windows | `.exe` (NSIS) or `.msi` |
+| macOS | `.dmg` |
+| Linux | `.AppImage` or `.deb` |
+
+Install, then open **Skillsbase**. On first run with no config file, the app creates a library under platform app data (`%APPDATA%\skillsbase\library.db` on Windows). Use **Open library…** / **New library…** in the header to switch databases.
+
+> Builds are unsigned for v0.1 — Windows SmartScreen / macOS Gatekeeper may warn. Prefer installing from a Release you trust.
+
+## Develop
+
+```bash
+# CLI
+cargo build -p skillsbase-cli
+
+# Desktop (Tauri window — not a browser tab)
+cd apps/desktop
+npm install
+npm start          # same as: npm run tauri dev
+```
+
+Use the **Skillsbase** window that opens. `npm run dev` only starts Vite; Tauri APIs fail there.
+
+With a repo `skillsbase.toml`, the DB path resolves next to that file (local dogfood). Override with `SKILLSBASE_DB`.
+
+### Demo → PDF (CLI)
 
 ```bash
 cargo build -p skillsbase-cli
@@ -20,25 +48,20 @@ cargo run -q -p skillsbase-cli -- render --selection selection/job/demo-data-eng
 
 PDF lands at `output/selection_job_demo-data-engineer.pdf`.
 
-JSON automation loop (update library → pack → render): see [docs/cli.md](docs/cli.md#automation-loop-phase-3).
+JSON automation loop: [docs/cli.md](docs/cli.md#automation-loop-phase-3).
 
-Legacy YAML (local only; do not commit personal data):
+Legacy YAML migrator (local only; do not commit personal data):
 
 ```bash
-cargo run -q -p skillsbase-cli -- migrate-legacy --from "C:\Users\Jaxon\Documents\skillsbase" --db library.db
+cargo run -q -p skillsbase-cli -- migrate-legacy --from "<path-to-legacy-skillsbase>" --db library.db
 ```
 
-## Desktop
+### Package desktop locally
 
 ```bash
 cd apps/desktop
-npm install
-npm start          # same as: npm run tauri dev
+npm run tauri build
 ```
-
-Use the **Skillsbase** window that opens — not a browser tab on localhost. `npm run dev` only starts Vite and Tauri APIs will fail there.
-
-Opens the library-first UI (browse evidence → Build resume → document-map edit). Uses the same engine as the CLI. With a repo `skillsbase.toml`, the DB path is resolved next to that file (`dogfood.db` for local dogfood). With no config, defaults to the platform app-data library (`%APPDATA%\skillsbase\library.db` on Windows). Override with `SKILLSBASE_DB`.
 
 ## Stack
 
@@ -46,12 +69,12 @@ Rust workspace · SQLite · Typst in-process · JSON CLI · Tauri 2 + SvelteKit
 
 Crates: `skillsbase-core`, `skillsbase-optimize`, `skillsbase-render`, `skillsbase-cli`, `skillsbase-desktop` (`apps/desktop`)
 
+Version: **0.1.0** (workspace + `tauri.conf.json` + `package.json`).
+
+Related publish path (legacy Python today; not required for v0.1 desktop): export a public `graph.json` plus curated portfolio PDFs into the [portfolio site](https://jaxon-larsen.github.io) (`src/data/skillsbase/graph.json`, `assets/Resume-*.pdf`). Private library stays local; the site only gets the published snapshot.
+
 ## Docs
 
 [V1 plan](docs/v1-plan.md) · [Architecture](docs/architecture.md) · [Scoring](docs/scoring.md) · [Selection model](docs/selection-model.md) · [Schema](docs/schema.md) · [CLI](docs/cli.md) · [Packer](docs/packer.md) · [Config](docs/config.md) · [Testing](docs/testing.md)
 
-Local agent config (gitignored): `.agents/`
-
-## Related
-
-Legacy Python workflow (still live): `C:\Users\Jaxon\Documents\skillsbase` — do not commit personal evidence here.
+Local agent notes (gitignored): `.agents/`

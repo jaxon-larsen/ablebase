@@ -2,6 +2,7 @@
   import { goto } from "$app/navigation";
   import { onMount } from "svelte";
   import { api, encodeSelectionId, libraryInfo, packJob, type LibraryInfo } from "$lib/api";
+  import { slugify } from "$lib/slug";
 
   let info = $state<LibraryInfo | null>(null);
   let title = $state("");
@@ -11,6 +12,7 @@
   let fileKind = $state("pdf");
   let busy = $state(false);
   let error = $state("");
+  let status = $state("");
 
   onMount(async () => {
     info = await libraryInfo();
@@ -18,21 +20,19 @@
     fileKind = info.file_kinds[0] ?? "pdf";
   });
 
-  function slugify(s: string): string {
-    return s
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-|-$/g, "")
-      .slice(0, 48) || "job";
-  }
-
   async function build() {
     error = "";
+    status = "";
     if (!jd.trim()) {
       error = "Paste a job description first.";
       return;
     }
+    if (!title.trim() && !company.trim()) {
+      error = "Add a job title or company so the selection has a clear name.";
+      return;
+    }
     busy = true;
+    status = "Saving job and scoring library (first run may download / load the embedding model)…";
     try {
       const label = slugify([company, title].filter(Boolean).join("-") || "job");
       const id = `job/${label}-${Date.now().toString(36)}`;
@@ -45,10 +45,13 @@
           mode: "job",
         },
       });
+      status = "Packing under one-page budget…";
       const packed = await packJob(id, info?.page_target);
+      status = "Opening editor…";
       await goto(`/resume/${encodeSelectionId(packed.selection_id)}`);
     } catch (e) {
       error = String(e);
+      status = "";
     } finally {
       busy = false;
     }
@@ -82,11 +85,11 @@
 
     <div class="row2">
       <label>
-        <span>Job title (optional)</span>
+        <span>Job title</span>
         <input bind:value={title} placeholder="e.g. AI/ML Engineering Intern" />
       </label>
       <label>
-        <span>Company (optional)</span>
+        <span>Company</span>
         <input bind:value={company} placeholder="e.g. Acme Corp" />
       </label>
     </div>
@@ -99,12 +102,17 @@
     {#if error}
       <p class="err">{error}</p>
     {/if}
+    {#if status}
+      <p class="status muted">{status}</p>
+    {/if}
 
     <div class="actions">
       <button class="primary" type="button" disabled={busy} onclick={build}>
-        {busy ? "Packing…" : "Pack & open editor"}
+        {busy ? "Working…" : "Pack & open editor"}
       </button>
-      <p class="muted hint">Uses only claims already in your library. No invented text.</p>
+      <p class="muted hint">
+        Uses only claims already in your library. Scoring may take a minute the first time.
+      </p>
     </div>
   </div>
 </section>
@@ -153,7 +161,8 @@
     flex-wrap: wrap;
   }
 
-  .hint {
+  .hint,
+  .status {
     margin: 0;
     font-size: 0.88rem;
   }
