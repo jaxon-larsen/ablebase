@@ -1,8 +1,7 @@
-//! Resume presentation defaults and skill-heading map (legacy v2).
-//! Resolve order: selection override → toml prefs → built-in → library.
+//! Resume presentation defaults, section titles, and skill-heading resolution.
+//! Resolve order: selection override → library settings → built-in defaults → library text.
 
-use crate::config::PresentationConfig;
-use crate::models::{PresentationOverrides, Skill};
+use crate::models::{PresentationOverrides, PresentationSettings, Skill, KNOWN_SECTIONS};
 
 pub const SKILL_HEADINGS: &[&str] = &[
     "Languages",
@@ -13,20 +12,37 @@ pub const SKILL_HEADINGS: &[&str] = &[
 ];
 
 pub fn default_section_order() -> Vec<String> {
-    vec![
-        "education".into(),
-        "skills".into(),
-        "experience".into(),
-        "projects".into(),
-        "certifications".into(),
-        "awards".into(),
-    ]
+    KNOWN_SECTIONS.iter().map(|s| (*s).to_string()).collect()
 }
 
-/// Effective section order: selection → config → built-in.
+pub fn default_section_title(section: &str) -> &'static str {
+    match section {
+        "education" => "Education",
+        "skills" => "Technical Skills",
+        "experience" => "Work Experience",
+        "projects" => "Selected Projects",
+        "publications" => "Publications",
+        "classes" => "Relevant Coursework",
+        "certifications" => "Certifications",
+        "awards" => "Awards",
+        _ => "Section",
+    }
+}
+
+pub fn resolve_section_title(section: &str, prefs: &PresentationSettings) -> String {
+    if let Some(custom) = prefs.section_titles.get(section) {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    default_section_title(section).to_string()
+}
+
+/// Effective section order: selection → library settings → built-in.
 pub fn resolve_section_order(
     overrides: &PresentationOverrides,
-    prefs: &PresentationConfig,
+    prefs: &PresentationSettings,
 ) -> Vec<String> {
     if let Some(o) = &overrides.section_order {
         if !o.is_empty() {
@@ -41,7 +57,7 @@ pub fn resolve_section_order(
 
 pub fn resolve_show_project_type(
     overrides: &PresentationOverrides,
-    prefs: &PresentationConfig,
+    prefs: &PresentationSettings,
 ) -> bool {
     overrides
         .labels
@@ -65,115 +81,188 @@ pub fn is_hidden(overrides: &PresentationOverrides, id: &str) -> bool {
     overrides.hidden.iter().any(|h| h == id)
 }
 
-/// Resume skill row heading for a skill id (legacy five categories).
-pub fn skill_heading(skill: &Skill, overrides: &PresentationOverrides) -> String {
+/// Resume skill row heading for a skill.
+/// Precedence:
+/// 1. Per-selection override (`overrides.skill_categories`)
+/// 2. Per-skill DB override (`prefs.skill_heading_overrides`)
+/// 3. Configured `prefs.category_map` (case-insensitive key)
+/// 4. Case-insensitive exact match of `skill.category` against `prefs.skill_headings`
+/// 5. Generic category/kind hints mapped onto configured `prefs.skill_headings`
+/// 6. `"Other"` (if configured) or the last configured heading
+pub fn resolve_skill_heading(
+    skill: &Skill,
+    overrides: &PresentationOverrides,
+    prefs: &PresentationSettings,
+) -> String {
+    let headings: Vec<&str> = if prefs.skill_headings.is_empty() {
+        SKILL_HEADINGS.to_vec()
+    } else {
+        prefs.skill_headings.iter().map(String::as_str).collect()
+    };
+
     if let Some(c) = overrides.skill_categories.get(&skill.id) {
-        if SKILL_HEADINGS.iter().any(|h| *h == c.as_str()) {
-            return c.clone();
+        let trimmed = c.trim();
+        if !trimmed.is_empty() && headings.contains(&trimmed) {
+            return trimmed.to_string();
         }
     }
-    default_skill_heading(&skill.id, skill.category.as_deref(), &skill.skill_kind)
+
+    if let Some(c) = prefs.skill_heading_overrides.get(&skill.id) {
+        let trimmed = c.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+
+    if let Some(cat) = skill.category.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let low = cat.to_lowercase();
+        if let Some(mapped) = prefs.category_map.get(&low) {
+            let trimmed = mapped.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+
+        if let Some(exact) = headings.iter().find(|h| h.eq_ignore_ascii_case(cat)) {
+            return (*exact).to_string();
+        }
+
+        if low.contains("language") {
+            if let Some(h) = find_heading(&headings, &["languages", "language"]) {
+                return h;
+            }
+        }
+        if low.contains("librar") || low.contains("framework") {
+            if let Some(h) = find_heading(&headings, &["libraries", "frameworks & libraries", "frameworks"]) {
+                return h;
+            }
+        }
+        if low.contains("platform") || low.contains("database") {
+            if let Some(h) = find_heading(&headings, &["platforms", "platform"]) {
+                return h;
+            }
+        }
+        if low.contains("tool") || low.contains("devops") || low.contains("developer") {
+            if let Some(h) = find_heading(&headings, &["tools", "tool"]) {
+                return h;
+            }
+        }
+    }
+
+    if skill.skill_kind.eq_ignore_ascii_case("tool") {
+        if let Some(h) = find_heading(&headings, &["tools", "tool"]) {
+            return h;
+        }
+    }
+
+    if let Some(other) = find_heading(&headings, &["other"]) {
+        return other;
+    }
+
+    headings
+        .last()
+        .copied()
+        .unwrap_or("Other")
+        .to_string()
 }
 
-pub fn default_skill_heading(skill_id: &str, category: Option<&str>, skill_kind: &str) -> String {
-    let id = skill_id.to_lowercase();
-
-    if id.contains("/languages/")
-        || id == "skills/python"
-        || id == "skills/languages"
-        || id.ends_with("/powershell")
-            && id.contains("languages")
-    {
-        return "Languages".into();
-    }
-    if id.contains("markup-and-formats") {
-        return "Languages".into();
-    }
-    if id.starts_with("skills/") {
-        if id.contains("/devops/") {
-            return "Tools".into();
+fn find_heading(headings: &[&str], candidates: &[&str]) -> Option<String> {
+    for c in candidates {
+        if let Some(found) = headings.iter().find(|h| h.eq_ignore_ascii_case(c)) {
+            return Some((*found).to_string());
         }
-        // ai-ml, leadership, soft-skills, etc. → Other (legacy)
-        return "Other".into();
     }
-
-    if id.contains("frameworks-libraries")
-        || id.contains("/frameworks/")
-        || id.contains("/libraries/")
-    {
-        return "Libraries".into();
-    }
-    if id.contains("/platforms/") || id.contains("/databases/") {
-        return "Platforms".into();
-    }
-    if id.contains("/analytics/") {
-        if ["pandas", "numpy", "matplotlib", "scipy"]
-            .iter()
-            .any(|l| id.contains(l))
-        {
-            return "Libraries".into();
-        }
-        return "Tools".into();
-    }
-    if id.contains("/developer-tools/") {
-        return "Tools".into();
-    }
-    if id.contains("/runtimes-engines/") {
-        return "Tools".into();
-    }
-    if id.starts_with("tools/") {
-        return "Tools".into();
-    }
-
-    // Fall back to stored category / kind without inventing AI/ML rows.
-    let raw = category.unwrap_or("").to_lowercase();
-    if raw.contains("language") {
-        return "Languages".into();
-    }
-    if raw.contains("librar") || raw.contains("framework") {
-        return "Libraries".into();
-    }
-    if raw.contains("platform") || raw.contains("database") {
-        return "Platforms".into();
-    }
-    if raw.contains("tool") || raw.contains("devops") || raw.contains("developer") {
-        return "Tools".into();
-    }
-    if skill_kind == "tool" {
-        return "Tools".into();
-    }
-    "Other".into()
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::LibrarySettings;
 
-    #[test]
-    fn ml_skill_maps_to_other() {
-        assert_eq!(
-            default_skill_heading("skills/ai-ml/machine-learning", Some("ai-ml"), "skill"),
-            "Other"
-        );
+    fn sample_skill(id: &str, category: Option<&str>, skill_kind: &str) -> Skill {
+        Skill {
+            id: id.into(),
+            name: "Sample".into(),
+            category: category.map(str::to_string),
+            skill_kind: skill_kind.into(),
+            years: None,
+            started: None,
+            notes: None,
+            keywords: vec![],
+            tags: vec![],
+            exclude: false,
+            sort_hint: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
     }
 
     #[test]
-    fn python_is_languages() {
-        assert_eq!(
-            default_skill_heading("skills/languages/python", Some("languages"), "skill"),
-            "Languages"
-        );
+    fn neutral_does_not_sniff_slugs() {
+        let prefs = PresentationSettings::default();
+        let overrides = PresentationOverrides::default();
+        let ml = sample_skill("skills/ai-ml/machine-learning", Some("ai-ml"), "skill");
+        assert_eq!(resolve_skill_heading(&ml, &overrides, &prefs), "Other");
+
+        // No personal pandas/analytics slug sniffing under neutral defaults
+        let pandas = sample_skill("tools/analytics/pandas", Some("analytics"), "tool");
+        assert_eq!(resolve_skill_heading(&pandas, &overrides, &prefs), "Tools");
     }
 
     #[test]
-    fn github_actions_is_platforms() {
+    fn category_map_and_overrides_apply_in_precedence_order() {
+        let mut settings = LibrarySettings::preset("tech-starter").unwrap();
+        settings
+            .presentation
+            .skill_heading_overrides
+            .insert("tools/analytics/pandas".into(), "Libraries".into());
+
+        let pandas = sample_skill("tools/analytics/pandas", Some("analytics"), "tool");
         assert_eq!(
-            default_skill_heading(
-                "tools/platforms/github-actions",
-                Some("platforms"),
-                "tool"
-            ),
+            resolve_skill_heading(&pandas, &PresentationOverrides::default(), &settings.presentation),
+            "Libraries"
+        );
+
+        let mut sel_overrides = PresentationOverrides::default();
+        sel_overrides
+            .skill_categories
+            .insert("tools/analytics/pandas".into(), "Platforms".into());
+        assert_eq!(
+            resolve_skill_heading(&pandas, &sel_overrides, &settings.presentation),
             "Platforms"
+        );
+
+        let dbt = sample_skill("tools/analytics/dbt", Some("analytics"), "tool");
+        assert_eq!(
+            resolve_skill_heading(&dbt, &PresentationOverrides::default(), &settings.presentation),
+            "Tools"
+        );
+    }
+
+    #[test]
+    fn neutral_matches_custom_skill_headings_case_insensitively() {
+        let prefs = PresentationSettings {
+            skill_headings: vec!["Clinical".into(), "Software".into(), "Other".into()],
+            ..PresentationSettings::default()
+        };
+        let ehr = sample_skill("skills/epic-ehr", Some("clinical"), "skill");
+        assert_eq!(
+            resolve_skill_heading(&ehr, &PresentationOverrides::default(), &prefs),
+            "Clinical"
+        );
+    }
+
+    #[test]
+    fn resolves_custom_section_titles() {
+        let mut prefs = PresentationSettings::default();
+        assert_eq!(resolve_section_title("experience", &prefs), "Work Experience");
+        prefs
+            .section_titles
+            .insert("experience".into(), "Clinical Experience".into());
+        assert_eq!(
+            resolve_section_title("experience", &prefs),
+            "Clinical Experience"
         );
     }
 }

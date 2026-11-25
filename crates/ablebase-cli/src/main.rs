@@ -2,10 +2,10 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use ablebase_core::api::{App, Request, Response, SCHEMA_VERSION};
+use ablebase_core::{Db, Error};
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
-use ablebase_core::api::{App, Request, Response};
-use ablebase_core::{Config, Error};
 
 #[derive(Parser, Debug)]
 #[command(name = "ablebase", about = "Evidence-grounded resume engine")]
@@ -26,8 +26,11 @@ enum Commands {
         job: String,
     },
     Pack {
+        #[arg(long, required_unless_present = "general")]
+        job: Option<String>,
+        /// Pack a general (non-JD-tailored) resume using neutral evidence scoring
         #[arg(long)]
-        job: String,
+        general: bool,
         #[arg(long)]
         pages: Option<f32>,
         #[arg(long)]
@@ -57,10 +60,17 @@ enum Commands {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// One-shot import from legacy Documents/skillsbase content/ YAML (lossy)
-    MigrateLegacy {
+    /// Export library JSON (and optional rendered PDFs) for the portfolio site
+    ExportSite {
+        /// Output JSON file or portfolio repository root directory
         #[arg(long)]
-        from: PathBuf,
+        out: PathBuf,
+        /// Include entities/bullets marked exclude=true
+        #[arg(long)]
+        include_excluded: bool,
+        /// Render and copy a resume PDF: <selection_id>=<dest_pdf_path>
+        #[arg(long)]
+        resume: Vec<String>,
     },
 }
 
@@ -69,68 +79,53 @@ fn main() -> ExitCode {
     match run(cli) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("skillsbase: {e}");
+            eprintln!("ablebase: {e}");
             ExitCode::from(1)
         }
     }
 }
 
 fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let config = Config::load().unwrap_or_default();
-    let mut app = App::open(config, cli.db.as_deref())?;
+    let mut app = App::open(cli.db.as_deref())?;
 
     match cli.command {
         Commands::Json => {
             let mut buf = String::new();
             io::stdin().read_to_string(&mut buf)?;
             let req: Request = serde_json::from_str(&buf)?;
-            let id = req.id.clone();
             let (resp, exit) = dispatch(&mut app, req);
             let mut out = serde_json::to_string_pretty(&resp)?;
             out.push('\n');
             io::stdout().write_all(out.as_bytes())?;
-            let _ = id;
             Ok(ExitCode::from(exit as u8))
         }
         Commands::Score { job } => {
             let req = Request {
-                schema_version: 0,
+                schema_version: SCHEMA_VERSION,
                 id: None,
                 command: "score".into(),
                 params: json!({ "job_id": job }),
             };
-            sugar_print(&mut app, req)
+            let (resp, exit) = dispatch(&mut app, req);
+            println!("{}", serde_json::to_string_pretty(&resp)?);
+            Ok(ExitCode::from(exit as u8))
         }
         Commands::Pack {
             job,
+            general,
             pages,
             selection,
         } => {
-            let page_target = pages.unwrap_or(app.config.pack.page_target);
-            match pack_cmd(&mut app, &job, page_target, selection.as_deref()) {
-                Ok(v) => {
-                    println!("{}", serde_json::to_string_pretty(&Response::ok(None, v))?);
-                    Ok(ExitCode::SUCCESS)
-                }
-                Err(e) => {
-                    let resp = Response::err(None, &e);
-                    println!("{}", serde_json::to_string_pretty(&resp)?);
-                    Ok(ExitCode::from(e.exit_code() as u8))
-                }
-            }
+            let page_target = match pages {
+                Some(p) => p,
+                None => app.db.get_settings()?.pack.page_target,
+            };
+            let res = resolve_or_create_pack_job(&app.db, job.as_deref(), general)
+                .and_then(|jid| pack_cmd(&mut app, &jid, page_target, selection.as_deref()));
+            print_result(res)
         }
         Commands::Render { selection, out } => {
-            match render_cmd(&mut app, &selection, out.as_deref()) {
-                Ok(v) => {
-                    println!("{}", serde_json::to_string_pretty(&Response::ok(None, v))?);
-                    Ok(ExitCode::SUCCESS)
-                }
-                Err(e) => {
-                    let resp = Response::err(None, &e);
-                    println!("{}", serde_json::to_string_pretty(&resp)?);
-                    Ok(ExitCode::from(e.exit_code() as u8))
-                }
-            }
+            print_result(render_cmd(&mut app, &selection, out.as_deref()))
         }
         Commands::Edit {
             selection,
@@ -153,69 +148,91 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 params["field"] = json!(f);
             }
             let req = Request {
-                schema_version: 0,
+                schema_version: SCHEMA_VERSION,
                 id: None,
                 command: "resume.edit".into(),
                 params,
             };
-            match app.handle(req) {
-                Ok(mut v) => {
-                    if render {
-                        match render_cmd(&mut app, &selection, out.as_deref()) {
-                            Ok(r) => {
-                                if let Some(obj) = v.as_object_mut() {
-                                    obj.insert("render".into(), r);
-                                }
-                            }
-                            Err(e) => {
-                                let resp = Response::err(None, &e);
-                                println!("{}", serde_json::to_string_pretty(&resp)?);
-                                return Ok(ExitCode::from(e.exit_code() as u8));
-                            }
-                        }
+            let res = app.handle(req).and_then(|mut v| {
+                if render {
+                    let r = render_cmd(&mut app, &selection, out.as_deref())?;
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("render".into(), r);
                     }
-                    println!("{}", serde_json::to_string_pretty(&Response::ok(None, v))?);
-                    Ok(ExitCode::SUCCESS)
                 }
-                Err(e) => {
-                    let resp = Response::err(None, &e);
-                    println!("{}", serde_json::to_string_pretty(&resp)?);
-                    Ok(ExitCode::from(e.exit_code() as u8))
-                }
-            }
+                Ok(v)
+            });
+            print_result(res)
         }
-        Commands::MigrateLegacy { from } => {
-            let content = if from.join("content").is_dir() {
-                from.join("content")
-            } else {
-                from
-            };
-            match ablebase_core::migrate::migrate_legacy_content(&app.db, &content) {
-                Ok(report) => {
-                    let v = json!({
-                        "upserted": report.upserted,
-                        "skipped": report.skipped.len(),
-                        "warnings": report.warnings.len(),
-                        "skipped_sample": report.skipped.iter().take(10).collect::<Vec<_>>(),
-                        "warning_sample": report.warnings.iter().take(10).collect::<Vec<_>>(),
-                    });
-                    println!("{}", serde_json::to_string_pretty(&Response::ok(None, v))?);
-                    Ok(ExitCode::SUCCESS)
-                }
-                Err(e) => {
-                    let resp = Response::err(None, &e);
-                    println!("{}", serde_json::to_string_pretty(&resp)?);
-                    Ok(ExitCode::from(e.exit_code() as u8))
-                }
-            }
+        Commands::ExportSite {
+            out,
+            include_excluded,
+            resume,
+        } => {
+            let res = parse_resume_specs(&resume)
+                .and_then(|specs| export_site_cmd(&mut app, &out, include_excluded, &specs));
+            print_result(res)
         }
     }
 }
 
-fn sugar_print(app: &mut App, req: Request) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let (resp, exit) = dispatch(app, req);
-    println!("{}", serde_json::to_string_pretty(&resp)?);
-    Ok(ExitCode::from(exit as u8))
+fn print_result(res: Result<Value, Error>) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    match res {
+        Ok(v) => {
+            println!("{}", serde_json::to_string_pretty(&Response::ok(None, v))?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(e) => {
+            let resp = Response::err(None, &e);
+            println!("{}", serde_json::to_string_pretty(&resp)?);
+            Ok(ExitCode::from(e.exit_code() as u8))
+        }
+    }
+}
+
+fn parse_resume_specs(specs: &[String]) -> Result<Vec<(String, String)>, Error> {
+    specs
+        .iter()
+        .map(|spec| {
+            let Some((sel_id, raw_dest)) = spec.split_once('=') else {
+                return Err(Error::InvalidParams(format!(
+                    "resume spec must be <selection_id>=<dest_pdf_path>, got {spec}"
+                )));
+            };
+            Ok((sel_id.trim().to_string(), raw_dest.trim().to_string()))
+        })
+        .collect()
+}
+
+fn resolve_or_create_pack_job(
+    db: &Db,
+    job: Option<&str>,
+    general: bool,
+) -> Result<String, Error> {
+    if general {
+        let gid = job
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("job/general")
+            .to_string();
+        if db.get_job(&gid).is_err() {
+            db.upsert_job(ablebase_core::Job {
+                id: gid.clone(),
+                title: Some("General Resume".into()),
+                company: None,
+                source_url: None,
+                jd_text: String::new(),
+                mode: "general".into(),
+                created_at: String::new(),
+                updated_at: String::new(),
+            })?;
+        }
+        return Ok(gid);
+    }
+    job.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| Error::InvalidParams("missing job_id".into()))
 }
 
 fn dispatch(app: &mut App, req: Request) -> (Response, i32) {
@@ -235,6 +252,10 @@ fn dispatch(app: &mut App, req: Request) -> (Response, i32) {
             Err(e) => (Response::err(id, &e), e.exit_code()),
         },
         "library.import" => match library_import(app, &req.params) {
+            Ok(v) => (Response::ok(id, v), 0),
+            Err(e) => (Response::err(id, &e), e.exit_code()),
+        },
+        "site.export" => match site_export_from_params(app, &req.params) {
             Ok(v) => (Response::ok(id, v), 0),
             Err(e) => (Response::err(id, &e), e.exit_code()),
         },
@@ -268,22 +289,25 @@ fn library_import(app: &mut App, params: &Value) -> Result<Value, Error> {
         .and_then(|v| v.as_str())
         .unwrap_or("merge");
     let mode = ablebase_core::interchange::ImportMode::parse(mode_s)?;
-    let upserted = ablebase_core::interchange::import_zip(&app.db, Path::new(path), mode)?;
+    let include_settings = params.get("include_settings").and_then(|v| v.as_bool());
+    let upserted =
+        ablebase_core::interchange::import_zip(&app.db, Path::new(path), mode, include_settings)?;
     Ok(json!({ "upserted": upserted }))
 }
 
 fn pack_from_params(app: &mut App, params: &Value) -> Result<Value, Error> {
-    let job_id = params
-        .get("job_id")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| Error::InvalidParams("missing job_id".into()))?;
-    let page_target = params
-        .get("page_target")
-        .and_then(|v| v.as_f64())
-        .map(|f| f as f32)
-        .unwrap_or(app.config.pack.page_target);
+    let general = params
+        .get("general")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let job_opt = params.get("job_id").and_then(|v| v.as_str());
+    let job_id = resolve_or_create_pack_job(&app.db, job_opt, general)?;
+    let page_target = match params.get("page_target").and_then(|v| v.as_f64()) {
+        Some(f) => f as f32,
+        None => app.db.get_settings()?.pack.page_target,
+    };
     let selection_id = params.get("selection_id").and_then(|v| v.as_str());
-    pack_cmd(app, job_id, page_target, selection_id)
+    pack_cmd(app, &job_id, page_target, selection_id)
 }
 
 fn pack_cmd(
@@ -320,15 +344,7 @@ fn render_cmd(app: &mut App, selection_id: &str, out: Option<&Path>) -> Result<V
     let out_dir = out
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| PathBuf::from("output"));
-    let template = app.config.render.template.clone();
-    let prefs = app.config.render.presentation.clone();
-    let r = ablebase_render::render_selection(
-        &app.db,
-        selection_id,
-        &out_dir,
-        &template,
-        &prefs,
-    )?;
+    let r = ablebase_render::render_selection(&app.db, selection_id, &out_dir)?;
     Ok(json!({
         "render_id": r.render_id,
         "pdf_path": r.pdf_path,
@@ -337,4 +353,106 @@ fn render_cmd(app: &mut App, selection_id: &str, out: Option<&Path>) -> Result<V
         "document_map": r.document_map,
         "document_map_path": r.document_map_path,
     }))
+}
+
+fn site_export_from_params(app: &mut App, params: &Value) -> Result<Value, Error> {
+    let out_str = params
+        .get("out")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| Error::InvalidParams("missing out".into()))?;
+    let include_excluded = params
+        .get("include_excluded")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let resumes: Vec<(String, String)> = params
+        .get("resumes")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let sel = item.get("selection_id").and_then(|v| v.as_str())?;
+                    let pdf = item.get("pdf_path").and_then(|v| v.as_str())?;
+                    Some((sel.trim().to_string(), pdf.trim().to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    export_site_cmd(app, Path::new(out_str), include_excluded, &resumes)
+}
+
+fn export_site_cmd(
+    app: &mut App,
+    out: &Path,
+    include_excluded: bool,
+    resume_specs: &[(String, String)],
+) -> Result<Value, Error> {
+    let is_json_file = out
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+    let json_path = if is_json_file {
+        out.to_path_buf()
+    } else {
+        out.join("src").join("data").join("ablebase.json")
+    };
+    let repo_base = if is_json_file {
+        None
+    } else {
+        Some(out.to_path_buf())
+    };
+
+    let export = ablebase_core::site_export::write_site_export(&app.db, &json_path, include_excluded)?;
+
+    let mut exported_pdfs = Vec::new();
+    for (sel_id, raw_dest) in resume_specs {
+        let dest_raw = Path::new(raw_dest);
+        let dest = if dest_raw.is_relative() {
+            if let Some(base) = &repo_base {
+                base.join(dest_raw)
+            } else {
+                dest_raw.to_path_buf()
+            }
+        } else {
+            dest_raw.to_path_buf()
+        };
+        let page_count = ablebase_render::render_to_pdf_file(&app.db, sel_id, &dest)?;
+        exported_pdfs.push(json!({
+            "selection_id": sel_id,
+            "pdf_path": dest.display().to_string(),
+            "page_count": page_count,
+        }));
+    }
+
+    Ok(json!({
+        "json_path": json_path.display().to_string(),
+        "entity_count": export.entities.len(),
+        "has_profile": export.profile.is_some(),
+        "pdfs": exported_pdfs,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_pack_supports_general_without_job_id() {
+        std::env::set_var("ABLEBASE_LEXICAL_ONLY", "1");
+        let mut app = App {
+            db: Db::open_in_memory().unwrap(),
+        };
+        let req = Request {
+            schema_version: SCHEMA_VERSION,
+            id: Some("g1".into()),
+            command: "pack".into(),
+            params: json!({ "general": true }),
+        };
+        let (resp, exit) = dispatch(&mut app, req);
+        assert_eq!(exit, 0);
+        assert!(resp.ok);
+        assert_eq!(
+            resp.result.as_ref().unwrap()["selection_id"],
+            "selection/job/general"
+        );
+    }
 }

@@ -1,7 +1,7 @@
 //! Certification enter → include → render shows Certifications section.
 
 use ablebase_core::{
-    App, Certification, Config, Db, Included, Job, PresentationOverrides, Profile, Selection,
+    App, Certification, Db, Included, Job, PresentationOverrides, Profile, Selection,
 };
 use tempfile::tempdir;
 
@@ -30,6 +30,7 @@ fn certification_appears_on_pdf_document_map() {
         expires: None,
         credential_id: None,
         url: None,
+        notes: None,
         keywords: vec!["cloud".into()],
         tags: vec![],
         exclude: false,
@@ -74,20 +75,11 @@ fn certification_appears_on_pdf_document_map() {
     })
     .unwrap();
 
-    let app = App {
-        config: Config::default(),
-        db,
-    };
+    let app = App { db };
     let out = tempdir().expect("tempdir");
-    let prefs = app.config.render.presentation.clone();
-    let rendered = ablebase_render::render_selection(
-        &app.db,
-        "selection/job/cert-smoke",
-        out.path(),
-        "default",
-        &prefs,
-    )
-    .expect("render with certification");
+    let rendered =
+        ablebase_render::render_selection(&app.db, "selection/job/cert-smoke", out.path())
+            .expect("render with certification");
 
     assert!(rendered.pdf_bytes > 500, "PDF should not be empty");
     assert!(

@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use ablebase_core::{App, Config, Db, Request};
+use ablebase_core::{App, Db, Request};
 use tempfile::tempdir;
 
 fn workspace_root() -> PathBuf {
@@ -16,7 +16,6 @@ fn demo_pack_render_is_one_page() {
     std::env::set_var("ABLEBASE_LEXICAL_ONLY", "1");
 
     let mut app = App {
-        config: Config::default(),
         db: Db::open_in_memory().expect("open in-memory db"),
     };
 
@@ -46,15 +45,9 @@ fn demo_pack_render_is_one_page() {
     );
 
     let out = tempdir().expect("tempdir");
-    let prefs = app.config.render.presentation.clone();
-    let rendered = ablebase_render::render_selection(
-        &app.db,
-        "selection/job/demo-data-engineer",
-        out.path(),
-        "default",
-        &prefs,
-    )
-    .expect("render demo selection");
+    let rendered =
+        ablebase_render::render_selection(&app.db, "selection/job/demo-data-engineer", out.path())
+            .expect("render demo selection");
 
     assert_eq!(
         rendered.page_count, 1,

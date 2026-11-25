@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::db::Db;
 use crate::error::Result;
-use crate::models::ScoreResult;
+use crate::models::{ScoreResult, ScoringSettings};
 
 const NOISE: &[&str] = &[
     "office", "location", "hybrid", "onsite", "equal", "opportunity", "employer", "status",
@@ -13,67 +13,13 @@ const NOISE: &[&str] = &[
 
 const SHORT_ALLOW: &[&str] = &["c", "go", "r", "ai", "ml", "ui", "ux"];
 
-const ALIASES: &[(&str, &str)] = &[
-    ("js", "javascript"),
-    ("ts", "typescript"),
-    ("k8s", "kubernetes"),
-    ("postgres", "postgresql"),
-    ("golang", "go"),
-    ("node", "nodejs"),
-    ("react.js", "react"),
-    ("next.js", "nextjs"),
-];
-
-const COMMON_TECH: &[&str] = &[
-    "rust", "go", "python", "java", "typescript", "javascript", "kubernetes", "docker",
-    "aws", "azure", "gcp", "kafka", "spark", "terraform", "graphql", "mongodb", "postgresql",
-    "redis", "react", "svelte", "pytorch", "tensorflow", "machine learning", "ml", "ai",
-    "data", "software", "engineer", "internship", "intern",
-];
-
-/// Tags that indicate non-technical, volunteer, or personal roles/skills.
-const NON_TECH_TAGS: &[&str] = &[
-    "volunteer",
-    "personal",
-    "hobby",
-    "non-tech",
-    "community",
-    "extracurricular",
-    "soft-skill",
-    "soft-skills",
-];
-
-/// Soft roles fallback for untagged legacy data on technical JDs.
-const SOFT_ROLE_MARKERS: &[&str] = &[
-    "volunteer",
-    "personal interests",
-    "hobbies",
-    "counselor",
-];
-
-/// Skill categories / name cues that MiniLM often over-ranks vs hard tech skills.
-const SOFT_SKILL_CATEGORIES: &[&str] = &["soft-skills", "leadership", "personal"];
-const SOFT_SKILL_MARKERS: &[&str] = &[
-    "interview",
-    "tutoring",
-    "mentoring",
-    "teaching",
-    "counseling",
-    "customer service",
-];
-
 const WEIGHT_REQUIRED: i32 = 4;
 const WEIGHT_PREFERRED: i32 = 2;
 const WEIGHT_CONTEXT: i32 = 1;
 
-fn canonicalize(term: &str) -> String {
+fn canonicalize(term: &str, aliases: &BTreeMap<String, String>) -> String {
     let t = term.to_lowercase();
-    for (alias, canon) in ALIASES {
-        if t == *alias {
-            return (*canon).to_string();
-        }
-    }
-    t
+    aliases.get(&t).cloned().unwrap_or(t)
 }
 
 fn is_noise(t: &str) -> bool {
@@ -103,15 +49,19 @@ fn contains_term(hay: &str, term: &str) -> bool {
     false
 }
 
-fn matched_terms(text: &str, terms: &HashSet<String>) -> HashSet<String> {
+fn matched_terms(
+    text: &str,
+    terms: &HashSet<String>,
+    aliases: &BTreeMap<String, String>,
+) -> HashSet<String> {
     let mut out = HashSet::new();
     for t in terms {
-        let aliases = ALIASES
+        let alias_hits = aliases
             .iter()
-            .filter(|(_, c)| *c == t.as_str())
-            .map(|(a, _)| *a)
+            .filter(|(_, c)| *c == t)
+            .map(|(a, _)| a.as_str())
             .chain(std::iter::once(t.as_str()));
-        for a in aliases {
+        for a in alias_hits {
             if contains_term(text, a) {
                 out.insert(t.clone());
                 break;
@@ -121,11 +71,11 @@ fn matched_terms(text: &str, terms: &HashSet<String>) -> HashSet<String> {
     out
 }
 
-fn build_vocabulary(db: &Db) -> Result<HashSet<String>> {
+fn build_vocabulary(db: &Db, aliases: &BTreeMap<String, String>) -> Result<HashSet<String>> {
     let mut terms = HashSet::new();
     for e in db.list_experience()? {
         for k in e.keywords {
-            let c = canonicalize(&k);
+            let c = canonicalize(&k, aliases);
             if !is_noise(&c) {
                 terms.insert(c);
             }
@@ -133,7 +83,7 @@ fn build_vocabulary(db: &Db) -> Result<HashSet<String>> {
     }
     for e in db.list_education()? {
         for k in e.keywords {
-            let c = canonicalize(&k);
+            let c = canonicalize(&k, aliases);
             if !is_noise(&c) {
                 terms.insert(c);
             }
@@ -141,19 +91,19 @@ fn build_vocabulary(db: &Db) -> Result<HashSet<String>> {
     }
     for p in db.list_projects()? {
         for k in p.keywords {
-            let c = canonicalize(&k);
+            let c = canonicalize(&k, aliases);
             if !is_noise(&c) {
                 terms.insert(c);
             }
         }
     }
     for s in db.list_skills()? {
-        let c = canonicalize(&s.name);
+        let c = canonicalize(&s.name, aliases);
         if !is_noise(&c) {
             terms.insert(c);
         }
         for k in s.keywords {
-            let c = canonicalize(&k);
+            let c = canonicalize(&k, aliases);
             if !is_noise(&c) {
                 terms.insert(c);
             }
@@ -161,19 +111,35 @@ fn build_vocabulary(db: &Db) -> Result<HashSet<String>> {
     }
     for a in db.list_awards()? {
         for k in a.keywords {
-            let c = canonicalize(&k);
+            let c = canonicalize(&k, aliases);
             if !is_noise(&c) {
                 terms.insert(c);
             }
         }
     }
     for c in db.list_certifications()? {
-        let name = canonicalize(&c.name);
+        let name = canonicalize(&c.name, aliases);
         if !is_noise(&name) {
             terms.insert(name);
         }
         for k in c.keywords {
-            let t = canonicalize(&k);
+            let t = canonicalize(&k, aliases);
+            if !is_noise(&t) {
+                terms.insert(t);
+            }
+        }
+    }
+    for cls in db.list_classes()? {
+        for k in cls.keywords {
+            let t = canonicalize(&k, aliases);
+            if !is_noise(&t) {
+                terms.insert(t);
+            }
+        }
+    }
+    for pub_row in db.list_publications()? {
+        for k in pub_row.keywords {
+            let t = canonicalize(&k, aliases);
             if !is_noise(&t) {
                 terms.insert(t);
             }
@@ -217,11 +183,15 @@ fn passage_priority(part: &str, current: &str) -> String {
     current.to_string()
 }
 
-fn wanted_terms(jd: &str, vocab: &HashSet<String>) -> HashMap<String, i32> {
+fn wanted_terms(
+    jd: &str,
+    vocab: &HashSet<String>,
+    scoring: &ScoringSettings,
+) -> HashMap<String, i32> {
     let mut wanted: HashMap<String, i32> = HashMap::new();
     let mut priority = String::from("context");
     let parts: Vec<&str> = jd
-        .split(|c| c == '\n' || c == ';')
+        .split(['\n', ';'])
         .flat_map(|p| p.split(". "))
         .map(str::trim)
         .filter(|p| p.len() >= 20)
@@ -234,7 +204,7 @@ fn wanted_terms(jd: &str, vocab: &HashSet<String>) -> HashMap<String, i32> {
             "preferred" => WEIGHT_PREFERRED,
             _ => WEIGHT_CONTEXT,
         };
-        for t in matched_terms(part, vocab) {
+        for t in matched_terms(part, vocab, &scoring.aliases) {
             let cur = wanted.get(&t).copied().unwrap_or(0);
             if w > cur {
                 wanted.insert(t, w);
@@ -246,7 +216,7 @@ fn wanted_terms(jd: &str, vocab: &HashSet<String>) -> HashMap<String, i32> {
         wanted.remove(noise);
     }
 
-    if regex_automat(&jd.to_lowercase()) {
+    if scoring.boost_rules.iter().any(|r| r == "automation") && regex_automat(&jd.to_lowercase()) {
         let e = wanted.entry("automation".into()).or_insert(0);
         if *e < 3 {
             *e = 3;
@@ -281,7 +251,7 @@ fn normalize_map(raw: HashMap<String, f32>) -> BTreeMap<String, f32> {
 pub fn score_job(db: &Db, job_id: &str) -> Result<ScoreResult> {
     let job = db.get_job(job_id)?;
     if job.mode == "general" || job.jd_text.trim().is_empty() {
-        return Ok(score_general(db)?);
+        return score_general(db);
     }
     score_text(db, &job.jd_text)
 }
@@ -326,9 +296,19 @@ fn score_general(db: &Db) -> Result<ScoreResult> {
             entity_scores.insert(c.id, 0.5);
         }
     }
+    for cls in db.list_classes()? {
+        if !cls.exclude {
+            entity_scores.insert(cls.id, 0.5);
+        }
+    }
+    for p in db.list_publications()? {
+        if !p.exclude {
+            entity_scores.insert(p.id, 0.5);
+        }
+    }
     Ok(ScoreResult {
         engine: "local-heuristic".into(),
-        schema_version: 0,
+        schema_version: crate::api::SCHEMA_VERSION,
         bullet_scores,
         entity_scores,
         skill_scores,
@@ -338,56 +318,69 @@ fn score_general(db: &Db) -> Result<ScoreResult> {
     })
 }
 
-fn jd_looks_technical(jd: &str) -> bool {
+fn jd_looks_technical(jd: &str, markers: &[String]) -> bool {
+    if markers.is_empty() {
+        return false;
+    }
     let low = jd.to_lowercase();
-    let markers = [
-        "software",
-        "engineer",
-        "developer",
-        "python",
-        "java",
-        "machine learning",
-        "data engineer",
-        "ml ",
-        " ai",
-        "internship",
-        "intern",
-        "backend",
-        "frontend",
-        "full-stack",
-        "full stack",
-    ];
-    markers.iter().filter(|m| low.contains(*m)).count() >= 2
+    markers
+        .iter()
+        .filter(|m| contains_term(&low, m.trim()))
+        .count()
+        >= 2
 }
 
-fn soft_role_penalty(title: &str, org: &str, bullet: &str, tags: &[String]) -> f32 {
-    if tags.iter().any(|t| {
-        let low = t.to_lowercase();
-        NON_TECH_TAGS.iter().any(|m| low == *m)
-    }) {
+fn soft_role_penalty(
+    title: &str,
+    org: &str,
+    bullet: &str,
+    tags: &[String],
+    scoring: &ScoringSettings,
+) -> f32 {
+    if !scoring.downrank_soft_roles {
+        return 1.0;
+    }
+    if tags
+        .iter()
+        .any(|t| scoring.downranked_tags.contains(&t.to_lowercase()))
+    {
         return 0.15;
     }
     let blob = format!("{title} {org} {bullet}").to_lowercase();
-    if SOFT_ROLE_MARKERS.iter().any(|m| blob.contains(m)) {
+    if scoring.soft_markers.iter().any(|m| blob.contains(m.as_str())) {
         0.20
     } else {
         1.0
     }
 }
 
-fn soft_skill_penalty(category: &str, name: &str, tags: &[String]) -> f32 {
-    if tags.iter().any(|t| {
-        let low = t.to_lowercase();
-        NON_TECH_TAGS.iter().any(|m| low == *m)
-    }) {
+fn soft_skill_penalty(
+    category: &str,
+    name: &str,
+    tags: &[String],
+    scoring: &ScoringSettings,
+) -> f32 {
+    if !scoring.downrank_soft_roles {
+        return 1.0;
+    }
+    if tags
+        .iter()
+        .any(|t| scoring.downranked_tags.contains(&t.to_lowercase()))
+    {
         return 0.20;
     }
     let cat = category.to_lowercase();
-    if SOFT_SKILL_CATEGORIES.iter().any(|c| cat == *c) {
+    if !cat.is_empty()
+        && (scoring.downranked_tags.contains(&cat) || scoring.soft_markers.contains(&cat))
+    {
         return 0.25;
     }
     let name_l = name.to_lowercase();
-    if SOFT_SKILL_MARKERS.iter().any(|m| name_l.contains(m)) {
+    if scoring
+        .soft_markers
+        .iter()
+        .any(|m| name_l.contains(m.as_str()))
+    {
         return 0.35;
     }
     1.0
@@ -403,105 +396,140 @@ fn tier_bonus(req_hits: usize, total_hits: usize) -> f32 {
     }
 }
 
+struct ScoreCtx<'a> {
+    wanted: &'a HashMap<String, i32>,
+    wanted_set: &'a HashSet<String>,
+    aliases: &'a BTreeMap<String, String>,
+    all_matched: &'a mut BTreeSet<String>,
+}
+
+fn score_text_fields(ctx: &mut ScoreCtx<'_>, text: &str, term_scale: f32) -> (f32, usize) {
+    let hits = matched_terms(text, ctx.wanted_set, ctx.aliases);
+    ctx.all_matched.extend(hits.iter().cloned());
+    let req_hits = hits
+        .iter()
+        .filter(|t| *ctx.wanted.get(*t).unwrap_or(&0) >= WEIGHT_REQUIRED)
+        .count();
+    let sum: f32 = hits
+        .iter()
+        .map(|t| *ctx.wanted.get(t).unwrap_or(&0) as f32 * term_scale)
+        .sum();
+    (tier_bonus(req_hits, hits.len()) + sum, hits.len())
+}
+
+fn score_entity_bullets(
+    db: &Db,
+    ctx: &mut ScoreCtx<'_>,
+    entity_id: &str,
+    entity_score: f32,
+    bullet_raw: &mut HashMap<String, f32>,
+    exp_context: Option<(&str, &str, &[String], bool, &ScoringSettings)>,
+) -> Result<()> {
+    for b in db.list_bullets(Some(entity_id))? {
+        if b.exclude {
+            continue;
+        }
+        let (mut b_val, hit_count) = score_text_fields(ctx, &b.text, 1.5);
+        if entity_score > 0.0 {
+            b_val += (entity_score * 0.15).min(3.0);
+        }
+        if let Some((title, org, tags, tech_jd, scoring)) = exp_context {
+            if tech_jd {
+                let penalty = soft_role_penalty(title, org, &b.text, tags, scoring);
+                b_val *= penalty;
+                if b_val > 0.0 && hit_count == 0 && penalty < 1.0 {
+                    b_val = 0.0;
+                }
+            }
+        }
+        bullet_raw.insert(format!("{}:{}", b.entity_id, b.position), b_val);
+    }
+    Ok(())
+}
+
+fn join_entity_text(parts: &[&str], keywords: &[String]) -> String {
+    let mut out = parts
+        .iter()
+        .copied()
+        .filter(|p| !p.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !keywords.is_empty() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(&keywords.join(" "));
+    }
+    out
+}
+
 fn score_text(db: &Db, jd: &str) -> Result<ScoreResult> {
-    let vocab = build_vocabulary(db)?;
-    let wanted = wanted_terms(jd, &vocab);
+    let settings = db.get_settings()?;
+    let scoring = &settings.scoring;
+    let vocab = build_vocabulary(db, &scoring.aliases)?;
+    let wanted = wanted_terms(jd, &vocab, scoring);
     let wanted_set: HashSet<String> = wanted.keys().cloned().collect();
-    let tech_jd = jd_looks_technical(jd);
+    let tech_jd = scoring.downrank_soft_roles && jd_looks_technical(jd, &scoring.technical_jd_markers);
 
     let mut all_matched: BTreeSet<String> = BTreeSet::new();
     let mut entity_raw: HashMap<String, f32> = HashMap::new();
     let mut bullet_raw: HashMap<String, f32> = HashMap::new();
     let mut skill_raw: HashMap<String, f32> = HashMap::new();
 
-    let experiences = db.list_experience()?;
-    for e in &experiences {
+    let mut ctx = ScoreCtx {
+        wanted: &wanted,
+        wanted_set: &wanted_set,
+        aliases: &scoring.aliases,
+        all_matched: &mut all_matched,
+    };
+
+    for e in &db.list_experience()? {
         if e.exclude {
             continue;
         }
-        let text = format!("{} {}", e.title, e.keywords.join(" "));
-        let hits = matched_terms(&text, &wanted_set);
-        all_matched.extend(hits.iter().cloned());
-        let req_hits = hits.iter().filter(|t| *wanted.get(*t).unwrap_or(&0) >= WEIGHT_REQUIRED).count();
-        let mut e_score: f32 = tier_bonus(req_hits, hits.len()) + hits.iter().map(|t| *wanted.get(t).unwrap_or(&0) as f32).sum::<f32>();
+        let text = join_entity_text(
+            &[&e.title, &e.organization, e.notes.as_deref().unwrap_or("")],
+            &e.keywords,
+        );
+        let (mut e_score, _) = score_text_fields(&mut ctx, &text, 1.0);
         if tech_jd {
-            e_score *= soft_role_penalty(&e.title, &e.organization, "", &e.tags);
+            e_score *= soft_role_penalty(&e.title, &e.organization, "", &e.tags, scoring);
         }
         entity_raw.insert(e.id.clone(), e_score);
-
-        for b in db.list_bullets(Some(&e.id))? {
-            if b.exclude {
-                continue;
-            }
-            let b_hits = matched_terms(&b.text, &wanted_set);
-            all_matched.extend(b_hits.iter().cloned());
-            let b_req_hits = b_hits.iter().filter(|t| *wanted.get(*t).unwrap_or(&0) >= WEIGHT_REQUIRED).count();
-            let mut b_val: f32 = tier_bonus(b_req_hits, b_hits.len())
-                + b_hits
-                    .iter()
-                    .map(|t| *wanted.get(t).unwrap_or(&0) as f32 * 1.5)
-                    .sum::<f32>();
-            if e_score > 0.0 {
-                b_val += (e_score * 0.15).min(3.0);
-            }
-            if tech_jd {
-                b_val *= soft_role_penalty(&e.title, &e.organization, &b.text, &e.tags);
-            }
-            // Prefer bullets that carry tech vocabulary on tech JDs even when soft-role.
-            if tech_jd && b_val > 0.0 {
-                let tech_hits = matched_terms(&b.text, &wanted_set);
-                if tech_hits.is_empty() && soft_role_penalty(&e.title, &e.organization, &b.text, &e.tags) < 1.0
-                {
-                    b_val = 0.0;
-                }
-            }
-            bullet_raw.insert(format!("{}:{}", b.entity_id, b.position), b_val);
-        }
+        score_entity_bullets(
+            db,
+            &mut ctx,
+            &e.id,
+            e_score,
+            &mut bullet_raw,
+            Some((&e.title, &e.organization, &e.tags, tech_jd, scoring)),
+        )?;
     }
 
     for p in db.list_projects()? {
         if p.exclude {
             continue;
         }
-        let text = format!("{} {}", p.name, p.keywords.join(" "));
-        let hits = matched_terms(&text, &wanted_set);
-        all_matched.extend(hits.iter().cloned());
-        let req_hits = hits.iter().filter(|t| *wanted.get(*t).unwrap_or(&0) >= WEIGHT_REQUIRED).count();
-        let e_score: f32 = tier_bonus(req_hits, hits.len()) + hits.iter().map(|t| *wanted.get(t).unwrap_or(&0) as f32).sum::<f32>();
+        let text = join_entity_text(&[&p.name, p.notes.as_deref().unwrap_or("")], &p.keywords);
+        let (e_score, _) = score_text_fields(&mut ctx, &text, 1.0);
         entity_raw.insert(p.id.clone(), e_score);
-        for b in db.list_bullets(Some(&p.id))? {
-            if b.exclude {
-                continue;
-            }
-            let b_hits = matched_terms(&b.text, &wanted_set);
-            all_matched.extend(b_hits.iter().cloned());
-            let b_req_hits = b_hits.iter().filter(|t| *wanted.get(*t).unwrap_or(&0) >= WEIGHT_REQUIRED).count();
-            let mut b_val: f32 = tier_bonus(b_req_hits, b_hits.len())
-                + b_hits
-                    .iter()
-                    .map(|t| *wanted.get(t).unwrap_or(&0) as f32 * 1.5)
-                    .sum::<f32>();
-            if e_score > 0.0 {
-                b_val += (e_score * 0.15).min(3.0);
-            }
-            bullet_raw.insert(format!("{}:{}", b.entity_id, b.position), b_val);
-        }
+        score_entity_bullets(db, &mut ctx, &p.id, e_score, &mut bullet_raw, None)?;
     }
 
     for e in db.list_education()? {
         if e.exclude {
             continue;
         }
-        let text = format!(
-            "{} {} {}",
-            e.institution,
-            e.degree.clone().unwrap_or_default(),
-            e.keywords.join(" ")
+        let text = join_entity_text(
+            &[
+                &e.institution,
+                e.degree.as_deref().unwrap_or(""),
+                e.minor.as_deref().unwrap_or(""),
+                e.notes.as_deref().unwrap_or(""),
+            ],
+            &e.keywords,
         );
-        let hits = matched_terms(&text, &wanted_set);
-        all_matched.extend(hits.iter().cloned());
-        let req_hits = hits.iter().filter(|t| *wanted.get(*t).unwrap_or(&0) >= WEIGHT_REQUIRED).count();
-        let e_score: f32 = tier_bonus(req_hits, hits.len()) + hits.iter().map(|t| *wanted.get(t).unwrap_or(&0) as f32).sum::<f32>();
+        let (e_score, _) = score_text_fields(&mut ctx, &text, 1.0);
         entity_raw.insert(e.id, e_score);
     }
 
@@ -509,11 +537,15 @@ fn score_text(db: &Db, jd: &str) -> Result<ScoreResult> {
         if a.exclude {
             continue;
         }
-        let text = format!("{} {}", a.name, a.keywords.join(" "));
-        let hits = matched_terms(&text, &wanted_set);
-        all_matched.extend(hits.iter().cloned());
-        let req_hits = hits.iter().filter(|t| *wanted.get(*t).unwrap_or(&0) >= WEIGHT_REQUIRED).count();
-        let e_score: f32 = tier_bonus(req_hits, hits.len()) + hits.iter().map(|t| *wanted.get(t).unwrap_or(&0) as f32).sum::<f32>();
+        let text = join_entity_text(
+            &[
+                &a.name,
+                a.issuer.as_deref().unwrap_or(""),
+                a.notes.as_deref().unwrap_or(""),
+            ],
+            &a.keywords,
+        );
+        let (e_score, _) = score_text_fields(&mut ctx, &text, 1.0);
         entity_raw.insert(a.id, e_score);
     }
 
@@ -521,30 +553,63 @@ fn score_text(db: &Db, jd: &str) -> Result<ScoreResult> {
         if c.exclude {
             continue;
         }
-        let text = format!(
-            "{} {} {}",
-            c.name,
-            c.issuer.clone().unwrap_or_default(),
-            c.keywords.join(" ")
+        let text = join_entity_text(
+            &[
+                &c.name,
+                c.issuer.as_deref().unwrap_or(""),
+                c.notes.as_deref().unwrap_or(""),
+            ],
+            &c.keywords,
         );
-        let hits = matched_terms(&text, &wanted_set);
-        all_matched.extend(hits.iter().cloned());
-        let req_hits = hits.iter().filter(|t| *wanted.get(*t).unwrap_or(&0) >= WEIGHT_REQUIRED).count();
-        let e_score: f32 = tier_bonus(req_hits, hits.len()) + hits.iter().map(|t| *wanted.get(t).unwrap_or(&0) as f32).sum::<f32>();
+        let (e_score, _) = score_text_fields(&mut ctx, &text, 1.0);
         entity_raw.insert(c.id, e_score);
+    }
+
+    for cls in db.list_classes()? {
+        if cls.exclude {
+            continue;
+        }
+        let text = join_entity_text(
+            &[
+                &cls.code,
+                &cls.name,
+                cls.semester.as_deref().unwrap_or(""),
+                cls.institution.as_deref().unwrap_or(""),
+                cls.notes.as_deref().unwrap_or(""),
+            ],
+            &cls.keywords,
+        );
+        let (e_score, _) = score_text_fields(&mut ctx, &text, 1.0);
+        entity_raw.insert(cls.id, e_score);
+    }
+
+    for p in db.list_publications()? {
+        if p.exclude {
+            continue;
+        }
+        let coauthors = p.coauthors.join(" ");
+        let text = join_entity_text(
+            &[
+                &p.title,
+                p.venue.as_deref().unwrap_or(""),
+                &coauthors,
+                p.notes.as_deref().unwrap_or(""),
+            ],
+            &p.keywords,
+        );
+        let (e_score, _) = score_text_fields(&mut ctx, &text, 1.0);
+        entity_raw.insert(p.id.clone(), e_score);
+        score_entity_bullets(db, &mut ctx, &p.id, e_score, &mut bullet_raw, None)?;
     }
 
     for s in db.list_skills()? {
         if s.exclude {
             continue;
         }
-        let text = format!("{} {}", s.name, s.keywords.join(" "));
-        let hits = matched_terms(&text, &wanted_set);
-        all_matched.extend(hits.iter().cloned());
-        let req_hits = hits.iter().filter(|t| *wanted.get(*t).unwrap_or(&0) >= WEIGHT_REQUIRED).count();
-        let mut score: f32 = tier_bonus(req_hits, hits.len()) + hits.iter().map(|t| *wanted.get(t).unwrap_or(&0) as f32).sum::<f32>();
+        let text = join_entity_text(&[&s.name, s.notes.as_deref().unwrap_or("")], &s.keywords);
+        let (mut score, _) = score_text_fields(&mut ctx, &text, 1.0);
         if tech_jd {
-            score *= soft_skill_penalty(s.category.as_deref().unwrap_or(""), &s.name, &s.tags);
+            score *= soft_skill_penalty(s.category.as_deref().unwrap_or(""), &s.name, &s.tags, scoring);
         }
         skill_raw.insert(s.id, score);
     }
@@ -556,9 +621,9 @@ fn score_text(db: &Db, jd: &str) -> Result<ScoreResult> {
         .collect();
 
     let low = jd.to_lowercase();
-    for tech in COMMON_TECH {
-        if contains_term(&low, tech) && !all_matched.iter().any(|m| m == tech) {
-            missing.insert((*tech).to_string());
+    for term in &scoring.common_missing_terms {
+        if contains_term(&low, term) && !all_matched.iter().any(|m| m == term) {
+            missing.insert(term.clone());
         }
     }
 
@@ -572,6 +637,7 @@ fn score_text(db: &Db, jd: &str) -> Result<ScoreResult> {
         db,
         jd,
         tech_jd,
+        scoring,
         &mut bullet_scores,
         &mut entity_scores,
         &mut skill_scores,
@@ -594,7 +660,7 @@ fn score_text(db: &Db, jd: &str) -> Result<ScoreResult> {
 
     Ok(ScoreResult {
         engine,
-        schema_version: 0,
+        schema_version: crate::api::SCHEMA_VERSION,
         bullet_scores,
         entity_scores,
         skill_scores,
@@ -612,6 +678,7 @@ fn blend_with_embeddings(
     db: &Db,
     jd: &str,
     tech_jd: bool,
+    scoring: &ScoringSettings,
     bullet_scores: &mut BTreeMap<String, f32>,
     entity_scores: &mut BTreeMap<String, f32>,
     skill_scores: &mut BTreeMap<String, f32>,
@@ -657,40 +724,101 @@ fn blend_with_embeddings(
             }
         }
     }
+    for p in db.list_publications().unwrap_or_default() {
+        if p.exclude {
+            continue;
+        }
+        for b in db.list_bullets(Some(&p.id)).unwrap_or_default() {
+            if b.exclude {
+                continue;
+            }
+            let bref = format!("{}:{}", p.id, b.position);
+            if bullet_scores.contains_key(&bref) {
+                keys.push(bref);
+                texts.push(format!("{} | {}", p.title, b.text));
+            }
+        }
+    }
     for (id, _) in entity_scores.clone() {
         if id.starts_with("experience/") {
             if let Ok(e) = db.get_experience(&id) {
                 keys.push(format!("entity:{id}"));
-                texts.push(format!("{} {} {}", e.title, e.organization, e.keywords.join(" ")));
+                texts.push(join_entity_text(
+                    &[&e.title, &e.organization, e.notes.as_deref().unwrap_or("")],
+                    &e.keywords,
+                ));
             }
         } else if id.starts_with("projects/") || id.starts_with("project/") {
             if let Ok(p) = db.get_project(&id) {
                 keys.push(format!("entity:{id}"));
-                texts.push(format!("{} {}", p.name, p.keywords.join(" ")));
+                texts.push(join_entity_text(
+                    &[&p.name, p.notes.as_deref().unwrap_or("")],
+                    &p.keywords,
+                ));
             }
         } else if id.starts_with("education/") {
             if let Ok(e) = db.get_education(&id) {
                 keys.push(format!("entity:{id}"));
-                texts.push(format!(
-                    "{} {} {}",
-                    e.institution,
-                    e.degree.unwrap_or_default(),
-                    e.keywords.join(" ")
+                texts.push(join_entity_text(
+                    &[
+                        &e.institution,
+                        e.degree.as_deref().unwrap_or(""),
+                        e.minor.as_deref().unwrap_or(""),
+                        e.notes.as_deref().unwrap_or(""),
+                    ],
+                    &e.keywords,
                 ));
             }
         } else if id.starts_with("awards/") || id.starts_with("award/") {
             if let Ok(a) = db.get_award(&id) {
                 keys.push(format!("entity:{id}"));
-                texts.push(format!("{} {}", a.name, a.keywords.join(" ")));
+                texts.push(join_entity_text(
+                    &[
+                        &a.name,
+                        a.issuer.as_deref().unwrap_or(""),
+                        a.notes.as_deref().unwrap_or(""),
+                    ],
+                    &a.keywords,
+                ));
             }
         } else if id.starts_with("certifications/") || id.starts_with("certification/") {
             if let Ok(c) = db.get_certification(&id) {
                 keys.push(format!("entity:{id}"));
-                texts.push(format!(
-                    "{} {} {}",
-                    c.name,
-                    c.issuer.unwrap_or_default(),
-                    c.keywords.join(" ")
+                texts.push(join_entity_text(
+                    &[
+                        &c.name,
+                        c.issuer.as_deref().unwrap_or(""),
+                        c.notes.as_deref().unwrap_or(""),
+                    ],
+                    &c.keywords,
+                ));
+            }
+        } else if id.starts_with("classes/") || id.starts_with("class/") {
+            if let Ok(cls) = db.get_class(&id) {
+                keys.push(format!("entity:{id}"));
+                texts.push(join_entity_text(
+                    &[
+                        &cls.code,
+                        &cls.name,
+                        cls.semester.as_deref().unwrap_or(""),
+                        cls.institution.as_deref().unwrap_or(""),
+                        cls.notes.as_deref().unwrap_or(""),
+                    ],
+                    &cls.keywords,
+                ));
+            }
+        } else if id.starts_with("publications/") || id.starts_with("publication/") {
+            if let Ok(p) = db.get_publication(&id) {
+                keys.push(format!("entity:{id}"));
+                let coauthors = p.coauthors.join(" ");
+                texts.push(join_entity_text(
+                    &[
+                        &p.title,
+                        p.venue.as_deref().unwrap_or(""),
+                        &coauthors,
+                        p.notes.as_deref().unwrap_or(""),
+                    ],
+                    &p.keywords,
                 ));
             }
         }
@@ -698,7 +826,10 @@ fn blend_with_embeddings(
     for (id, _) in skill_scores.clone() {
         if let Ok(s) = db.get_skill(&id) {
             keys.push(format!("skill:{id}"));
-            texts.push(format!("{} {}", s.name, s.keywords.join(" ")));
+            texts.push(join_entity_text(
+                &[&s.name, s.notes.as_deref().unwrap_or("")],
+                &s.keywords,
+            ));
         }
     }
 
@@ -735,6 +866,22 @@ fn blend_with_embeddings(
             }
         }
     }
+    for p in db.list_publications().unwrap_or_default() {
+        if p.exclude {
+            continue;
+        }
+        for b in db.list_bullets(Some(&p.id)).unwrap_or_default() {
+            if b.exclude {
+                continue;
+            }
+            let bref = format!("{}:{}", p.id, b.position);
+            if !keys.iter().any(|k| k == &bref) {
+                keys.push(bref.clone());
+                texts.push(format!("{} | {}", p.title, b.text));
+                bullet_scores.entry(bref).or_insert(0.0);
+            }
+        }
+    }
     for s in db.list_skills().unwrap_or_default() {
         if s.exclude {
             continue;
@@ -742,12 +889,15 @@ fn blend_with_embeddings(
         let key = format!("skill:{}", s.id);
         if !keys.iter().any(|k| k == &key) {
             keys.push(key);
-            texts.push(format!("{} {}", s.name, s.keywords.join(" ")));
+            texts.push(join_entity_text(
+                &[&s.name, s.notes.as_deref().unwrap_or("")],
+                &s.keywords,
+            ));
             skill_scores.entry(s.id.clone()).or_insert(0.0);
         }
     }
 
-    let vectors = embedder.embed(&texts).map_err(|e| e)?;
+    let vectors = embedder.embed(&texts)?;
     if vectors.len() != keys.len() {
         return Err(format!(
             "embed count mismatch {} vs {}",
@@ -769,7 +919,7 @@ fn blend_with_embeddings(
             let mut s = sim;
             if tech_jd {
                 if let Ok(sk) = db.get_skill(rest) {
-                    s *= soft_skill_penalty(sk.category.as_deref().unwrap_or(""), &sk.name, &sk.tags);
+                    s *= soft_skill_penalty(sk.category.as_deref().unwrap_or(""), &sk.name, &sk.tags, scoring);
                 }
             }
             emb_skill.insert(rest.to_string(), s);
@@ -779,7 +929,7 @@ fn blend_with_embeddings(
             if tech_jd {
                 if let Some(eid) = key.split(':').next() {
                     if let Ok(e) = db.get_experience(eid) {
-                        s *= soft_role_penalty(&e.title, &e.organization, "", &e.tags);
+                        s *= soft_role_penalty(&e.title, &e.organization, "", &e.tags, scoring);
                     }
                 }
             }
@@ -837,7 +987,7 @@ fn blend_with_embeddings(
             }
             if let Some(eid) = k.split(':').next() {
                 if let Ok(e) = db.get_experience(eid) {
-                    return soft_role_penalty(&e.title, &e.organization, "", &e.tags) >= 1.0;
+                    return soft_role_penalty(&e.title, &e.organization, "", &e.tags, scoring) >= 1.0;
                 }
             }
             true
@@ -854,7 +1004,7 @@ mod tests {
 
     #[test]
     fn scores_python_bullet_higher() {
-        std::env::set_var("SKILLSBASE_LEXICAL_ONLY", "1");
+        std::env::set_var("ABLEBASE_LEXICAL_ONLY", "1");
         let db = Db::open_in_memory().unwrap();
         db.upsert_experience(Experience {
             id: "experience/demo".into(),
@@ -864,6 +1014,7 @@ mod tests {
             start_date: None,
             end_date: None,
             employment_type: None,
+            notes: None,
             keywords: vec!["python".into(), "etl".into()],
             tags: vec![],
             exclude: false,
@@ -918,8 +1069,10 @@ mod tests {
 
     #[test]
     fn tag_penalty_dampens_volunteer_role_on_tech_jd() {
-        std::env::set_var("SKILLSBASE_LEXICAL_ONLY", "1");
+        std::env::set_var("ABLEBASE_LEXICAL_ONLY", "1");
         let db = Db::open_in_memory().unwrap();
+        db.upsert_settings(&LibrarySettings::preset("tech-starter").unwrap())
+            .unwrap();
         db.upsert_experience(Experience {
             id: "experience/work".into(),
             title: "Software Engineer".into(),
@@ -928,6 +1081,7 @@ mod tests {
             start_date: None,
             end_date: None,
             employment_type: None,
+            notes: None,
             keywords: vec!["python".into()],
             tags: vec!["work".into(), "tech".into()],
             exclude: false,
@@ -954,6 +1108,7 @@ mod tests {
             start_date: None,
             end_date: None,
             employment_type: None,
+            notes: None,
             keywords: vec!["python".into()],
             tags: vec!["volunteer".into()],
             exclude: false,
@@ -988,5 +1143,65 @@ mod tests {
         let work = s.bullet_scores.get("experience/work:0").copied().unwrap_or(0.0);
         let vol = s.bullet_scores.get("experience/volunteer:0").copied().unwrap_or(0.0);
         assert!(work > vol, "work role should outrank volunteer role ({work} vs {vol})");
+    }
+
+    #[test]
+    fn neutral_defaults_do_not_penalize_non_tech_or_inject_tech_missing() {
+        std::env::set_var("ABLEBASE_LEXICAL_ONLY", "1");
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_experience(Experience {
+            id: "experience/community".into(),
+            title: "Community Coordinator".into(),
+            organization: "Local Group".into(),
+            location: None,
+            start_date: None,
+            end_date: None,
+            employment_type: None,
+            notes: None,
+            keywords: vec!["python".into(), "outreach".into()],
+            tags: vec!["volunteer".into()],
+            exclude: false,
+            sort_hint: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+        db.upsert_bullet(Bullet {
+            id: "experience/community:0".into(),
+            entity_id: "experience/community".into(),
+            entity_kind: "experience".into(),
+            position: 0,
+            text: "Managed volunteer outreach and data tracking".into(),
+            exclude: false,
+        })
+        .unwrap();
+        db.upsert_job(Job {
+            id: "job/nonprofit".into(),
+            title: Some("Program Manager".into()),
+            company: None,
+            source_url: None,
+            jd_text: "Software engineer data AI outreach coordination required.".into(),
+            mode: "job".into(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+
+        let s = score_job(&db, "job/nonprofit").unwrap();
+        assert_eq!(s.bullet_scores.get("experience/community:0").copied(), Some(1.0));
+        assert!(
+            !s.missing_critical_terms.contains(&"ai".to_string()),
+            "neutral defaults must not inject hardcoded COMMON_TECH terms: {:?}",
+            s.missing_critical_terms
+        );
+    }
+
+    #[test]
+    fn jd_looks_technical_requires_word_boundaries() {
+        let tech = crate::models::LibrarySettings::preset("tech-starter").unwrap();
+        let markers = &tech.scoring.technical_jd_markers;
+        // Trimmed "ml" and "ai" must not match "html" or "email"/"detail"
+        assert!(!jd_looks_technical("HTML email detail writing role", markers));
+        assert!(jd_looks_technical("Python ML and AI engineer", markers));
     }
 }

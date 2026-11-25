@@ -1,9 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use ablebase_core::interchange::{export_zip, import_zip, ImportMode};
+use ablebase_core::{
+    app_data_db_path, app_local_output_dir, App, Config, HostState, Request, SCHEMA_VERSION,
+};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use ablebase_core::{app_data_db_path, App, Config, Request, SCHEMA_VERSION};
 
 pub struct AppState {
     pub inner: Mutex<AppHandle>,
@@ -15,11 +18,10 @@ pub struct AppHandle {
 }
 
 fn open_handle(db_override: Option<&Path>) -> Result<AppHandle, String> {
-    let config = Config::load().map_err(|e| e.to_string())?;
     let db_path = db_override
         .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| config.database_path());
-    let app = App::open(config, Some(&db_path)).map_err(|e| e.to_string())?;
+        .unwrap_or_else(|| Config::load().db_path);
+    let app = App::open(Some(&db_path)).map_err(|e| e.to_string())?;
     Ok(AppHandle { app, db_path })
 }
 
@@ -31,20 +33,13 @@ where
     f(&mut guard).map_err(|e| e.to_string())
 }
 
-fn render_out_dir(h: &AppHandle) -> PathBuf {
-    h.db_path
-        .parent()
-        .map(|p| p.join("output"))
-        .unwrap_or_else(|| PathBuf::from("output"))
-}
-
 #[tauri::command]
 fn library_info(state: tauri::State<'_, Arc<AppState>>) -> Result<Value, String> {
     with_app(&state, |h| {
+        let settings = h.app.db.get_settings()?;
         Ok(json!({
             "db_path": h.db_path.to_string_lossy(),
-            "template": h.app.config.render.template,
-            "page_target": h.app.config.pack.page_target,
+            "settings": settings,
             "layouts": ["default"],
             "file_kinds": ["pdf"],
         }))
@@ -54,12 +49,41 @@ fn library_info(state: tauri::State<'_, Arc<AppState>>) -> Result<Value, String>
 #[tauri::command]
 fn open_db(state: tauri::State<'_, Arc<AppState>>, path: String) -> Result<Value, String> {
     let handle = open_handle(Some(Path::new(&path)))?;
+    if let Err(e) = HostState::save_last_db_path(&handle.db_path) {
+        eprintln!("ablebase: failed to persist state.json: {e}");
+    }
     let info = json!({
         "db_path": handle.db_path.to_string_lossy(),
         "ok": true,
     });
     *state.inner.lock() = handle;
     Ok(info)
+}
+
+#[tauri::command]
+fn export_library_zip(
+    state: tauri::State<'_, Arc<AppState>>,
+    path: String,
+    include_jobs: Option<bool>,
+) -> Result<Value, String> {
+    with_app(&state, |h| {
+        export_zip(&h.app.db, Path::new(&path), include_jobs.unwrap_or(false))?;
+        Ok(json!({ "path": path }))
+    })
+}
+
+#[tauri::command]
+fn import_library_zip(
+    state: tauri::State<'_, Arc<AppState>>,
+    path: String,
+    mode: String,
+    include_settings: Option<bool>,
+) -> Result<Value, String> {
+    with_app(&state, |h| {
+        let parsed_mode = ImportMode::parse(&mode)?;
+        let upserted = import_zip(&h.app.db, Path::new(&path), parsed_mode, include_settings)?;
+        Ok(json!({ "upserted": upserted }))
+    })
 }
 
 #[tauri::command]
@@ -86,10 +110,12 @@ fn pack_job(
     selection_id: Option<String>,
 ) -> Result<Value, String> {
     with_app(&state, |h| {
-        let pages = page_target.unwrap_or(h.app.config.pack.page_target);
+        let pages = match page_target {
+            Some(p) => p,
+            None => h.app.db.get_settings()?.pack.page_target,
+        };
         let sid = selection_id.clone();
-        let out =
-            ablebase_optimize::pack_job(&h.app.db, &job_id, pages, sid.as_deref())?;
+        let out = ablebase_optimize::pack_job(&h.app.db, &job_id, pages, sid.as_deref())?;
         let selection_id = sid.unwrap_or_else(|| format!("selection/{job_id}"));
         Ok(json!({
             "selection_id": selection_id,
@@ -109,16 +135,8 @@ fn render_selection(
     selection_id: String,
 ) -> Result<Value, String> {
     with_app(&state, |h| {
-        let out_dir = render_out_dir(h);
-        let template = h.app.config.render.template.clone();
-        let prefs = h.app.config.render.presentation.clone();
-        let r = ablebase_render::render_selection(
-            &h.app.db,
-            &selection_id,
-            &out_dir,
-            &template,
-            &prefs,
-        )?;
+        let out_dir = app_local_output_dir();
+        let r = ablebase_render::render_selection(&h.app.db, &selection_id, &out_dir)?;
         Ok(json!({
             "render_id": r.render_id,
             "pdf_path": r.pdf_path,
@@ -158,16 +176,8 @@ fn resume_edit_and_render(
             command: "resume.edit".into(),
             params,
         })?;
-        let out_dir = render_out_dir(h);
-        let template = h.app.config.render.template.clone();
-        let prefs = h.app.config.render.presentation.clone();
-        let r = ablebase_render::render_selection(
-            &h.app.db,
-            &selection_id,
-            &out_dir,
-            &template,
-            &prefs,
-        )?;
+        let out_dir = app_local_output_dir();
+        let r = ablebase_render::render_selection(&h.app.db, &selection_id, &out_dir)?;
         Ok(json!({
             "edit": edited,
             "render_id": r.render_id,
@@ -185,9 +195,8 @@ fn resume_edit_and_render(
 pub fn run() {
     let handle = open_handle(None).unwrap_or_else(|e| {
         eprintln!("ablebase: falling back to app-data library ({e})");
-        let cfg = Config::default();
         let db_path = app_data_db_path();
-        let app = App::open(cfg, Some(&db_path)).expect("open app-data library");
+        let app = App::open(Some(&db_path)).expect("open app-data library");
         AppHandle { app, db_path }
     });
 
@@ -200,6 +209,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             library_info,
             open_db,
+            export_library_zip,
+            import_library_zip,
             api,
             pack_job,
             render_selection,

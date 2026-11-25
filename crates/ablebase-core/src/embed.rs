@@ -61,7 +61,7 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
 }
 
 fn cache_dir() -> PathBuf {
-    if let Ok(p) = std::env::var("ABLEBASE_MODEL_CACHE").or_else(|_| std::env::var("SKILLSBASE_MODEL_CACHE")) {
+    if let Ok(p) = std::env::var("ABLEBASE_MODEL_CACHE") {
         return PathBuf::from(p);
     }
     if let Ok(p) = std::env::var("FASTEMBED_CACHE_DIR") {
@@ -81,20 +81,11 @@ fn dirs_cache() -> Option<PathBuf> {
         .or_else(|| {
             std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache"))
         })?;
-    let ablebase_path = base.join("ablebase");
-    if ablebase_path.exists() {
-        return Some(ablebase_path);
-    }
-    let skillsbase_path = base.join("skillsbase");
-    if skillsbase_path.exists() {
-        return Some(skillsbase_path);
-    }
-    Some(ablebase_path)
+    Some(base.join("ablebase"))
 }
 
 fn lexical_only() -> bool {
-    let var = std::env::var("ABLEBASE_LEXICAL_ONLY")
-        .or_else(|_| std::env::var("SKILLSBASE_LEXICAL_ONLY"));
+    let var = std::env::var("ABLEBASE_LEXICAL_ONLY");
     matches!(
         var.as_deref(),
         Ok("1") | Ok("true") | Ok("TRUE") | Ok("yes")
@@ -129,7 +120,7 @@ fn ensure_ort_dylib() {
     if std::env::var_os("ORT_DYLIB_PATH").is_some() {
         return;
     }
-    if let Some(p) = option_env!("ABLEBASE_ORT_DLL").or(option_env!("SKILLSBASE_ORT_DLL")) {
+    if let Some(p) = option_env!("ABLEBASE_ORT_DLL") {
         if PathBuf::from(p).is_file() {
             std::env::set_var("ORT_DYLIB_PATH", p);
             return;

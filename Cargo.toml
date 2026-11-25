@@ -7,7 +7,6 @@ members = [
     "crates/ablebase-cli",
     "apps/desktop/src-tauri",
 ]
-exclude = ["prototypes/typst-spike"]
 
 [workspace.package]
 version = "0.1.0"
@@ -23,11 +22,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 rusqlite = { version = "0.32", features = ["bundled"] }
-toml = "0.8"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }
 dirs = "6"
 zip = { version = "2", default-features = false, features = ["deflate"] }
-serde_yaml = "0.9"
 # Windows: prefer load-dynamic — static ort binaries need very new MSVC (17.14+)
 fastembed = { version = "7", default-features = false, features = ["ort-load-dynamic", "hf-hub-native-tls", "onig"] }

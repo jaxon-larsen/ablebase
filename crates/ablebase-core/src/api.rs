@@ -7,7 +7,7 @@ use crate::error::{Error, Result};
 use crate::models::*;
 use crate::scoring;
 
-pub const SCHEMA_VERSION: i64 = 0;
+pub const SCHEMA_VERSION: i64 = 1;
 
 #[derive(Debug, Deserialize)]
 pub struct Request {
@@ -65,17 +65,16 @@ impl Response {
 }
 
 pub struct App {
-    pub config: Config,
     pub db: Db,
 }
 
 impl App {
-    pub fn open(config: Config, db_override: Option<&std::path::Path>) -> Result<Self> {
+    pub fn open(db_override: Option<&std::path::Path>) -> Result<Self> {
         let path = db_override
             .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| config.database_path());
+            .unwrap_or_else(|| Config::load().db_path);
         let db = Db::open(&path)?;
-        Ok(Self { config, db })
+        Ok(Self { db })
     }
 
     pub fn handle(&mut self, req: Request) -> Result<Value> {
@@ -87,6 +86,9 @@ impl App {
             "entity.list" => self.entity_list(&req.params),
             "entity.upsert" => self.entity_upsert(&req.params),
             "entity.delete" => self.entity_delete(&req.params),
+            "link.list" => self.link_list(&req.params),
+            "link.upsert" => self.link_upsert(&req.params),
+            "link.delete" => self.link_delete(&req.params),
             "job.upsert" => self.job_upsert(&req.params),
             "job.get" => self.job_get(&req.params),
             "job.list" => self.job_list(),
@@ -95,8 +97,30 @@ impl App {
             "selection.list" => self.selection_list(),
             "selection.patch" => self.selection_patch(&req.params),
             "resume.edit" => self.resume_edit(&req.params),
+            "settings.get" => self.settings_get(),
+            "settings.set" => self.settings_set(&req.params),
+            "settings.preset" => self.settings_preset(&req.params),
             other => Err(Error::UnknownCommand(other.into())),
         }
+    }
+
+    fn settings_get(&self) -> Result<Value> {
+        Ok(serde_json::to_value(self.db.get_settings()?)?)
+    }
+
+    fn settings_set(&self, params: &Value) -> Result<Value> {
+        let raw = params.get("settings").unwrap_or(params);
+        let parsed: LibrarySettings = serde_json::from_value(raw.clone())
+            .map_err(|e| Error::InvalidParams(e.to_string()))?;
+        let saved = self.db.upsert_settings(&parsed)?;
+        Ok(serde_json::to_value(saved)?)
+    }
+
+    fn settings_preset(&self, params: &Value) -> Result<Value> {
+        let name = param_str(params, "preset")?;
+        let preset = LibrarySettings::preset(name)?;
+        let saved = self.db.upsert_settings(&preset)?;
+        Ok(serde_json::to_value(saved)?)
     }
 
     fn job_list(&self) -> Result<Value> {
@@ -105,6 +129,35 @@ impl App {
 
     fn selection_list(&self) -> Result<Value> {
         Ok(json!({ "items": self.db.list_selections()? }))
+    }
+
+    fn link_list(&self, params: &Value) -> Result<Value> {
+        let entity_id = params.get("entity_id").and_then(|v| v.as_str());
+        Ok(json!({ "items": self.db.list_entity_links(entity_id)? }))
+    }
+
+    fn link_upsert(&self, params: &Value) -> Result<Value> {
+        let from_id = param_str(params, "from_id")?.to_string();
+        let to_id = param_str(params, "to_id")?.to_string();
+        let rel = params
+            .get("rel")
+            .and_then(|v| v.as_str())
+            .unwrap_or("related")
+            .to_string();
+        self.db.upsert_entity_link(EntityLink {
+            from_id,
+            to_id,
+            rel,
+        })?;
+        Ok(json!({ "ok": true }))
+    }
+
+    fn link_delete(&self, params: &Value) -> Result<Value> {
+        let from_id = param_str(params, "from_id")?;
+        let to_id = param_str(params, "to_id")?;
+        let rel = params.get("rel").and_then(|v| v.as_str());
+        let deleted = self.db.delete_entity_link(from_id, to_id, rel)?;
+        Ok(json!({ "deleted": deleted }))
     }
 
     fn entity_get(&self, params: &Value) -> Result<Value> {
@@ -118,6 +171,8 @@ impl App {
             EntityKind::Skill => serde_json::to_value(self.db.get_skill(id)?)?,
             EntityKind::Award => serde_json::to_value(self.db.get_award(id)?)?,
             EntityKind::Certification => serde_json::to_value(self.db.get_certification(id)?)?,
+            EntityKind::Class => serde_json::to_value(self.db.get_class(id)?)?,
+            EntityKind::Publication => serde_json::to_value(self.db.get_publication(id)?)?,
             EntityKind::Bullet => serde_json::to_value(self.db.get_bullet(id)?)?,
         };
         Ok(v)
@@ -136,6 +191,8 @@ impl App {
             EntityKind::Skill => serde_json::to_value(self.db.list_skills()?)?,
             EntityKind::Award => serde_json::to_value(self.db.list_awards()?)?,
             EntityKind::Certification => serde_json::to_value(self.db.list_certifications()?)?,
+            EntityKind::Class => serde_json::to_value(self.db.list_classes()?)?,
+            EntityKind::Publication => serde_json::to_value(self.db.list_publications()?)?,
             EntityKind::Bullet => {
                 let eid = params.get("entity_id").and_then(|v| v.as_str());
                 serde_json::to_value(self.db.list_bullets(eid)?)?
@@ -184,6 +241,16 @@ impl App {
                 let e: Certification = serde_json::from_value(entity.clone())
                     .map_err(|e| Error::InvalidParams(e.to_string()))?;
                 self.db.upsert_certification(e)?
+            }
+            EntityKind::Class => {
+                let e: Class = serde_json::from_value(entity.clone())
+                    .map_err(|e| Error::InvalidParams(e.to_string()))?;
+                self.db.upsert_class(e)?
+            }
+            EntityKind::Publication => {
+                let e: Publication = serde_json::from_value(entity.clone())
+                    .map_err(|e| Error::InvalidParams(e.to_string()))?;
+                self.db.upsert_publication(e)?
             }
             EntityKind::Bullet => {
                 let e: Bullet = serde_json::from_value(entity.clone())
@@ -288,7 +355,7 @@ impl App {
 
         match scope {
             "once" => {
-                apply_once_edit(&mut sel, target, field, text.as_deref(), params)?;
+                apply_once_edit(&self.db, &mut sel, target, field, text.as_deref(), params)?;
                 self.db.upsert_selection(sel.clone())?;
             }
             "library" => {
@@ -333,6 +400,7 @@ fn infer_edit_field(target: &str) -> &'static str {
 }
 
 fn apply_once_edit(
+    db: &crate::Db,
     sel: &mut Selection,
     target: &str,
     field: &str,
@@ -351,13 +419,11 @@ fn apply_once_edit(
             let skill_id = target
                 .strip_prefix("skill_category:")
                 .unwrap_or(target);
-            if !crate::presentation::SKILL_HEADINGS
-                .iter()
-                .any(|h| *h == heading)
-            {
+            let allowed = db.get_settings()?.presentation.skill_headings;
+            if !allowed.iter().any(|h| h == heading) {
                 return Err(Error::InvalidParams(format!(
                     "skill_category must be one of {:?}",
-                    crate::presentation::SKILL_HEADINGS
+                    allowed
                 )));
             }
             sel.presentation
@@ -464,6 +530,18 @@ fn apply_library_edit(db: &crate::Db, target: &str, field: &str, new_text: &str)
         db.upsert_certification(c)?;
         return Ok(());
     }
+    if target.starts_with("classes/") || target.starts_with("class/") {
+        let mut c = db.get_class(target)?;
+        c.name = new_text.to_string();
+        db.upsert_class(c)?;
+        return Ok(());
+    }
+    if target.starts_with("publications/") || target.starts_with("publication/") {
+        let mut p = db.get_publication(target)?;
+        p.title = new_text.to_string();
+        db.upsert_publication(p)?;
+        return Ok(());
+    }
     if target == "profile" || target.starts_with("profile.") {
         let mut p = db.get_profile().unwrap_or(Profile {
             id: "profile".into(),
@@ -519,7 +597,6 @@ mod tests {
     #[test]
     fn upsert_cert_omits_timestamps() {
         let mut app = App {
-            config: Config::default(),
             db: Db::open_in_memory().unwrap(),
         };
         let upserted = app
@@ -553,5 +630,87 @@ mod tests {
         assert_eq!(items[0]["id"], "certifications/aws-saa");
         assert!(!items[0]["created_at"].as_str().unwrap().is_empty());
         assert!(!items[0]["updated_at"].as_str().unwrap().is_empty());
+    }
+
+    #[test]
+    fn settings_api_and_dynamic_skill_category_edit() {
+        let mut app = App {
+            db: Db::open_in_memory().unwrap(),
+        };
+        let initial = app
+            .handle(Request {
+                schema_version: SCHEMA_VERSION,
+                id: None,
+                command: "settings.get".into(),
+                params: json!({}),
+            })
+            .unwrap();
+        assert_eq!(initial["scoring"]["downrank_soft_roles"], false);
+
+        let preset = app
+            .handle(Request {
+                schema_version: SCHEMA_VERSION,
+                id: None,
+                command: "settings.preset".into(),
+                params: json!({ "preset": "tech-starter" }),
+            })
+            .unwrap();
+        assert_eq!(preset["scoring"]["downrank_soft_roles"], true);
+
+        let mut custom: LibrarySettings = serde_json::from_value(preset).unwrap();
+        custom.presentation.skill_headings = vec!["Core".into(), "Other".into()];
+        let updated = app
+            .handle(Request {
+                schema_version: SCHEMA_VERSION,
+                id: None,
+                command: "settings.set".into(),
+                params: json!({ "settings": custom }),
+            })
+            .unwrap();
+        assert_eq!(updated["presentation"]["skill_headings"], json!(["Core", "Other"]));
+
+        app.db
+            .upsert_job(Job {
+                id: "job/demo".into(),
+                title: None,
+                company: None,
+                source_url: None,
+                jd_text: String::new(),
+                mode: "job".into(),
+                created_at: String::new(),
+                updated_at: String::new(),
+            })
+            .unwrap();
+        app.db
+            .upsert_selection(Selection {
+                id: "selection/demo".into(),
+                job_id: "job/demo".into(),
+                label: None,
+                page_target: 1.0,
+                included: Included::default(),
+                score_snapshot: None,
+                presentation: PresentationOverrides::default(),
+                created_at: String::new(),
+                updated_at: String::new(),
+            })
+            .unwrap();
+
+        let edited = app
+            .handle(Request {
+                schema_version: SCHEMA_VERSION,
+                id: None,
+                command: "resume.edit".into(),
+                params: json!({
+                    "selection_id": "selection/demo",
+                    "target": "skill_category:skills/python",
+                    "scope": "once",
+                    "text": "Core"
+                }),
+            })
+            .unwrap();
+        assert_eq!(
+            edited["selection"]["presentation"]["skill_categories"]["skills/python"],
+            "Core"
+        );
     }
 }

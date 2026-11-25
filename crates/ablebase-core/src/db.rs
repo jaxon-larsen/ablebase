@@ -5,9 +5,6 @@ use rusqlite::{Connection, OptionalExtension};
 use crate::error::{Error, Result};
 
 const MIGRATION_001: &str = include_str!("../migrations/001_init.sql");
-const MIGRATION_002: &str = include_str!("../migrations/002_certification.sql");
-const MIGRATION_003: &str = include_str!("../migrations/003_presentation.sql");
-const MIGRATION_004: &str = include_str!("../migrations/004_award_issuer.sql");
 
 pub struct Db {
     conn: Connection,
@@ -24,7 +21,7 @@ impl Db {
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "busy_timeout", 5000i64)?;
-        // WAL when multi-process later; fine for CLI dogfood now
+        // WAL when multi-process; safe default for CLI + desktop access
         let _ = conn.pragma_update(None, "journal_mode", "WAL");
         let db = Self { conn };
         db.migrate()?;
@@ -73,29 +70,9 @@ impl Db {
 
         match version.as_deref() {
             None => {
-                // Fresh: 001 already includes award.issuer; bump meta to 4 without
-                // re-running ALTER from 004 (would fail: column already exists).
                 self.conn.execute_batch(MIGRATION_001)?;
-                self.conn.execute_batch(MIGRATION_002)?;
-                self.conn.execute_batch(MIGRATION_003)?;
-                self.conn.execute(
-                    "UPDATE meta SET value = '4' WHERE key = 'schema_version'",
-                    [],
-                )?;
             }
-            Some("1") => {
-                self.conn.execute_batch(MIGRATION_002)?;
-                self.conn.execute_batch(MIGRATION_003)?;
-                self.conn.execute_batch(MIGRATION_004)?;
-            }
-            Some("2") => {
-                self.conn.execute_batch(MIGRATION_003)?;
-                self.conn.execute_batch(MIGRATION_004)?;
-            }
-            Some("3") => {
-                self.conn.execute_batch(MIGRATION_004)?;
-            }
-            Some("4") => {}
+            Some("5") => {}
             Some(other) => {
                 return Err(Error::Internal(format!(
                     "unsupported db schema_version: {other}"
@@ -122,6 +99,6 @@ mod tests {
     #[test]
     fn migrate_fresh_in_memory() {
         let db = Db::open_in_memory().unwrap();
-        assert_eq!(db.schema_version().unwrap(), "4");
+        assert_eq!(db.schema_version().unwrap(), "5");
     }
 }

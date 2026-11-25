@@ -1,11 +1,11 @@
 //! Greedy packer — docs/packer.md
 
 use serde::{Deserialize, Serialize};
-use ablebase_core::models::{Included, ScoreResult};
+use ablebase_core::models::{Density, Included, PaperSize, ScoreResult};
 use ablebase_core::{Db, Error, Result};
 use thiserror::Error;
 
-pub const CALIBRATION_VERSION: &str = "2026-11-23-skill-reserve";
+pub const CALIBRATION_VERSION: &str = "2026-11-24-layout-presets";
 pub const UNITS_PER_PAGE: f32 = 100.0;
 
 pub const COST_HEADER: f32 = 8.0;
@@ -16,6 +16,8 @@ pub const COST_SKILLS: f32 = 6.0;
 pub const COST_SKILL_CHIP: f32 = 2.0;
 pub const COST_CERTIFICATION: f32 = 3.0;
 pub const COST_AWARD: f32 = 3.0;
+pub const COST_PUBLICATION: f32 = 3.0;
+pub const COST_CLASS: f32 = 2.0;
 
 /// How many skill chips to reserve room for (section + block + chips).
 pub const SKILL_RESERVE_COUNT: usize = 6;
@@ -43,6 +45,21 @@ pub struct PackInput {
     /// Force-include bullet refs / entity ids / skill ids
     pub pinned: Vec<String>,
     pub bullet_lengths: std::collections::HashMap<String, usize>,
+    pub layout_scale: f32,
+    pub section_order: Vec<String>,
+}
+
+pub fn layout_budget_scale(density: Density, paper_size: PaperSize) -> f32 {
+    let density_factor = match density {
+        Density::Compact => 1.15,
+        Density::Standard => 1.0,
+        Density::Spacious => 0.85,
+    };
+    let paper_factor = match paper_size {
+        PaperSize::UsLetter => 1.0,
+        PaperSize::A4 => 1.03,
+    };
+    density_factor * paper_factor
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,14 +91,12 @@ fn pack_scored_entities(
     matches: impl Fn(&str) -> bool,
     line_cost: f32,
     used: &mut f32,
-    budget: f32,
-    included: &mut Included,
-    dropped: &mut Vec<DroppedItem>,
+    out: &mut PackOutput,
 ) {
     let mut items: Vec<(String, f32)> = scores
         .entity_scores
         .iter()
-        .filter(|(id, _)| matches(id))
+        .filter(|(id, _)| matches(id) && !out.included.entities.iter().any(|existing| existing == *id))
         .map(|(id, s)| (id.clone(), *s))
         .collect();
     items.sort_by(|a, b| {
@@ -94,7 +109,7 @@ fn pack_scored_entities(
     for (id, score) in items {
         let is_pinned = pinned.iter().any(|p| p == &id);
         if score <= 0.0 && !is_pinned {
-            dropped.push(DroppedItem {
+            out.dropped.push(DroppedItem {
                 id,
                 reason: "zero_score".into(),
             });
@@ -104,15 +119,15 @@ fn pack_scored_entities(
         if !section_opened {
             cost += COST_SECTION;
         }
-        if *used + cost <= budget || is_pinned {
+        if *used + cost <= out.budget_units || is_pinned {
             if !section_opened {
                 section_opened = true;
                 *used += COST_SECTION;
             }
             *used += line_cost;
-            included.entities.push(id);
+            out.included.entities.push(id);
         } else {
-            dropped.push(DroppedItem {
+            out.dropped.push(DroppedItem {
                 id,
                 reason: "over_budget".into(),
             });
@@ -121,17 +136,20 @@ fn pack_scored_entities(
 }
 
 pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
-    let budget = input.page_target * UNITS_PER_PAGE;
+    let scale = if input.layout_scale > 0.0 && input.layout_scale.is_finite() {
+        input.layout_scale
+    } else {
+        1.0
+    };
+    let budget = input.page_target * UNITS_PER_PAGE * scale;
     let mut used = COST_HEADER;
+    let section_order = if input.section_order.is_empty() {
+        ablebase_core::presentation::default_section_order()
+    } else {
+        input.section_order
+    };
     let mut included = Included {
-        section_order: vec![
-            "education".into(),
-            "skills".into(),
-            "experience".into(),
-            "projects".into(),
-            "certifications".into(),
-            "awards".into(),
-        ],
+        section_order,
         entities: vec![],
         bullets: vec![],
         skills: vec![],
@@ -214,6 +232,8 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
             "experience"
         } else if entity_id.starts_with("projects/") || entity_id.starts_with("project/") {
             "projects"
+        } else if entity_id.starts_with("publications/") || entity_id.starts_with("publication/") {
+            "publications"
         } else if entity_id.starts_with("education/") {
             "education"
         } else {
@@ -297,16 +317,37 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
         }
     }
 
-    // Certifications, then awards, with leftover budget
+    // Publications, classes, certifications, then awards, with leftover budget (docs/packer.md)
+    let mut out = PackOutput {
+        included,
+        used_units: used,
+        budget_units: budget,
+        dropped,
+        calibration_version: CALIBRATION_VERSION.into(),
+    };
+    pack_scored_entities(
+        &input.scores,
+        &input.pinned,
+        |id| id.starts_with("publications/") || id.starts_with("publication/"),
+        COST_PUBLICATION,
+        &mut used,
+        &mut out,
+    );
+    pack_scored_entities(
+        &input.scores,
+        &input.pinned,
+        |id| id.starts_with("classes/") || id.starts_with("class/"),
+        COST_CLASS,
+        &mut used,
+        &mut out,
+    );
     pack_scored_entities(
         &input.scores,
         &input.pinned,
         |id| id.starts_with("certifications/") || id.starts_with("certification/"),
         COST_CERTIFICATION,
         &mut used,
-        budget,
-        &mut included,
-        &mut dropped,
+        &mut out,
     );
     pack_scored_entities(
         &input.scores,
@@ -314,23 +355,16 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
         |id| id.starts_with("awards/") || id.starts_with("award/"),
         COST_AWARD,
         &mut used,
-        budget,
-        &mut included,
-        &mut dropped,
+        &mut out,
     );
-
-    Ok(PackOutput {
-        included,
-        used_units: used,
-        budget_units: budget,
-        dropped,
-        calibration_version: CALIBRATION_VERSION.into(),
-    })
+    out.used_units = used;
+    Ok(out)
 }
 
 /// Convenience: score + pack + persist selection for a job.
 /// Preserves existing `presentation` overrides when overwriting the same selection id.
 pub fn pack_job(db: &Db, job_id: &str, page_target: f32, selection_id: Option<&str>) -> Result<PackOutput> {
+    let settings = db.get_settings()?;
     let scores = ablebase_core::scoring::score_job(db, job_id)?;
     let mut bullet_lengths = std::collections::HashMap::new();
     if let Ok(all_bullets) = db.list_bullets(None) {
@@ -343,6 +377,8 @@ pub fn pack_job(db: &Db, job_id: &str, page_target: f32, selection_id: Option<&s
         scores: scores.clone(),
         pinned: vec![],
         bullet_lengths,
+        layout_scale: layout_budget_scale(settings.render.density, settings.render.paper_size),
+        section_order: settings.presentation.section_order,
     })?;
 
     let id = selection_id
@@ -389,7 +425,7 @@ mod tests {
             page_target: 1.0,
             scores: ScoreResult {
                 engine: "test".into(),
-                schema_version: 0,
+                schema_version: 1,
                 bullet_scores,
                 entity_scores: BTreeMap::new(),
                 skill_scores: BTreeMap::new(),
@@ -399,6 +435,8 @@ mod tests {
             },
             pinned: vec![],
             bullet_lengths: std::collections::HashMap::new(),
+            layout_scale: 1.0,
+            section_order: vec![],
         };
         let out = pack_greedy(input).unwrap();
         assert!(out.used_units <= out.budget_units + 0.01);
@@ -420,7 +458,7 @@ mod tests {
             page_target: 1.0,
             scores: ScoreResult {
                 engine: "test".into(),
-                schema_version: 0,
+                schema_version: 1,
                 bullet_scores,
                 entity_scores: BTreeMap::new(),
                 skill_scores,
@@ -430,6 +468,8 @@ mod tests {
             },
             pinned: vec![],
             bullet_lengths: std::collections::HashMap::new(),
+            layout_scale: 1.0,
+            section_order: vec![],
         })
         .unwrap();
         assert!(
@@ -453,7 +493,7 @@ mod tests {
             page_target: 1.0,
             scores: ScoreResult {
                 engine: "test".into(),
-                schema_version: 0,
+                schema_version: 1,
                 bullet_scores,
                 entity_scores: BTreeMap::new(),
                 skill_scores: BTreeMap::new(),
@@ -463,10 +503,21 @@ mod tests {
             },
             pinned: vec![],
             bullet_lengths,
+            layout_scale: 1.0,
+            section_order: vec![],
         })
         .unwrap();
 
         // Header: 8, Section: 4, Entity header: 5, Bullets: 10 + 4 = 14 => 31 units
         assert_eq!(out.used_units, COST_HEADER + COST_SECTION + COST_ENTITY_HEADER + 10.0 + 4.0);
+    }
+
+    #[test]
+    fn layout_scale_adjusts_budget_units() {
+        let compact_a4 = layout_budget_scale(Density::Compact, PaperSize::A4);
+        let standard_us = layout_budget_scale(Density::Standard, PaperSize::UsLetter);
+        let spacious_us = layout_budget_scale(Density::Spacious, PaperSize::UsLetter);
+        assert!(compact_a4 > standard_us);
+        assert!(standard_us > spacious_us);
     }
 }

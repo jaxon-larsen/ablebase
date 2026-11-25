@@ -18,6 +18,42 @@ fn parse_value(s: &str) -> Value {
     serde_json::from_str(s).unwrap_or(json!({}))
 }
 
+fn row_to_class(r: &rusqlite::Row<'_>) -> rusqlite::Result<Class> {
+    Ok(Class {
+        id: r.get(0)?,
+        code: r.get(1)?,
+        name: r.get(2)?,
+        semester: r.get(3)?,
+        institution: r.get(4)?,
+        notes: r.get(5)?,
+        keywords: parse_list(&r.get::<_, String>(6)?),
+        tags: parse_list(&r.get::<_, String>(7)?),
+        exclude: r.get::<_, i64>(8)? != 0,
+        sort_hint: r.get(9)?,
+        created_at: r.get(10)?,
+        updated_at: r.get(11)?,
+    })
+}
+
+fn row_to_publication(r: &rusqlite::Row<'_>) -> rusqlite::Result<Publication> {
+    Ok(Publication {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        pub_type: r.get(2)?,
+        venue: r.get(3)?,
+        date: r.get(4)?,
+        url: r.get(5)?,
+        coauthors: parse_list(&r.get::<_, String>(6)?),
+        notes: r.get(7)?,
+        keywords: parse_list(&r.get::<_, String>(8)?),
+        tags: parse_list(&r.get::<_, String>(9)?),
+        exclude: r.get::<_, i64>(10)? != 0,
+        sort_hint: r.get(11)?,
+        created_at: r.get(12)?,
+        updated_at: r.get(13)?,
+    })
+}
+
 impl Db {
     pub fn upsert_profile(&self, mut p: Profile) -> Result<String> {
         p.id = "profile".into();
@@ -75,13 +111,13 @@ impl Db {
         e.updated_at = now;
         self.conn().execute(
             "INSERT INTO experience (id, title, organization, location, start_date, end_date, employment_type,
-             keywords_json, tags_json, exclude, sort_hint, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+             notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
              ON CONFLICT(id) DO UPDATE SET
                title=excluded.title, organization=excluded.organization, location=excluded.location,
                start_date=excluded.start_date, end_date=excluded.end_date, employment_type=excluded.employment_type,
-               keywords_json=excluded.keywords_json, tags_json=excluded.tags_json, exclude=excluded.exclude,
-               sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
+               notes=excluded.notes, keywords_json=excluded.keywords_json, tags_json=excluded.tags_json,
+               exclude=excluded.exclude, sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
             params![
                 e.id,
                 e.title,
@@ -90,6 +126,7 @@ impl Db {
                 e.start_date,
                 e.end_date,
                 e.employment_type,
+                e.notes,
                 json_list(&e.keywords),
                 json_list(&e.tags),
                 e.exclude as i64,
@@ -105,7 +142,7 @@ impl Db {
         self.conn()
             .query_row(
                 "SELECT id, title, organization, location, start_date, end_date, employment_type,
-                 keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+                 notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
                  FROM experience WHERE id=?1",
                 params![id],
                 |r| {
@@ -117,12 +154,13 @@ impl Db {
                         start_date: r.get(4)?,
                         end_date: r.get(5)?,
                         employment_type: r.get(6)?,
-                        keywords: parse_list(&r.get::<_, String>(7)?),
-                        tags: parse_list(&r.get::<_, String>(8)?),
-                        exclude: r.get::<_, i64>(9)? != 0,
-                        sort_hint: r.get(10)?,
-                        created_at: r.get(11)?,
-                        updated_at: r.get(12)?,
+                        notes: r.get(7)?,
+                        keywords: parse_list(&r.get::<_, String>(8)?),
+                        tags: parse_list(&r.get::<_, String>(9)?),
+                        exclude: r.get::<_, i64>(10)? != 0,
+                        sort_hint: r.get(11)?,
+                        created_at: r.get(12)?,
+                        updated_at: r.get(13)?,
                     })
                 },
             )
@@ -133,7 +171,7 @@ impl Db {
     pub fn list_experience(&self) -> Result<Vec<Experience>> {
         let mut stmt = self.conn().prepare(
             "SELECT id, title, organization, location, start_date, end_date, employment_type,
-             keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+             notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
              FROM experience ORDER BY sort_hint, id",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -145,12 +183,13 @@ impl Db {
                 start_date: r.get(4)?,
                 end_date: r.get(5)?,
                 employment_type: r.get(6)?,
-                keywords: parse_list(&r.get::<_, String>(7)?),
-                tags: parse_list(&r.get::<_, String>(8)?),
-                exclude: r.get::<_, i64>(9)? != 0,
-                sort_hint: r.get(10)?,
-                created_at: r.get(11)?,
-                updated_at: r.get(12)?,
+                notes: r.get(7)?,
+                keywords: parse_list(&r.get::<_, String>(8)?),
+                tags: parse_list(&r.get::<_, String>(9)?),
+                exclude: r.get::<_, i64>(10)? != 0,
+                sort_hint: r.get(11)?,
+                created_at: r.get(12)?,
+                updated_at: r.get(13)?,
             })
         })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
@@ -165,13 +204,13 @@ impl Db {
         e.updated_at = now;
         self.conn().execute(
             "INSERT INTO education (id, institution, location, degree, minor, gpa, graduation, status,
-             keywords_json, tags_json, exclude, sort_hint, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+             notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
              ON CONFLICT(id) DO UPDATE SET
                institution=excluded.institution, location=excluded.location, degree=excluded.degree,
                minor=excluded.minor, gpa=excluded.gpa, graduation=excluded.graduation, status=excluded.status,
-               keywords_json=excluded.keywords_json, tags_json=excluded.tags_json, exclude=excluded.exclude,
-               sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
+               notes=excluded.notes, keywords_json=excluded.keywords_json, tags_json=excluded.tags_json,
+               exclude=excluded.exclude, sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
             params![
                 e.id,
                 e.institution,
@@ -181,6 +220,7 @@ impl Db {
                 e.gpa,
                 e.graduation,
                 e.status,
+                e.notes,
                 json_list(&e.keywords),
                 json_list(&e.tags),
                 e.exclude as i64,
@@ -196,7 +236,7 @@ impl Db {
         self.conn()
             .query_row(
                 "SELECT id, institution, location, degree, minor, gpa, graduation, status,
-                 keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+                 notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
                  FROM education WHERE id=?1",
                 params![id],
                 |r| {
@@ -209,12 +249,13 @@ impl Db {
                         gpa: r.get(5)?,
                         graduation: r.get(6)?,
                         status: r.get(7)?,
-                        keywords: parse_list(&r.get::<_, String>(8)?),
-                        tags: parse_list(&r.get::<_, String>(9)?),
-                        exclude: r.get::<_, i64>(10)? != 0,
-                        sort_hint: r.get(11)?,
-                        created_at: r.get(12)?,
-                        updated_at: r.get(13)?,
+                        notes: r.get(8)?,
+                        keywords: parse_list(&r.get::<_, String>(9)?),
+                        tags: parse_list(&r.get::<_, String>(10)?),
+                        exclude: r.get::<_, i64>(11)? != 0,
+                        sort_hint: r.get(12)?,
+                        created_at: r.get(13)?,
+                        updated_at: r.get(14)?,
                     })
                 },
             )
@@ -225,7 +266,7 @@ impl Db {
     pub fn list_education(&self) -> Result<Vec<Education>> {
         let mut stmt = self.conn().prepare(
             "SELECT id, institution, location, degree, minor, gpa, graduation, status,
-             keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+             notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
              FROM education ORDER BY sort_hint, id",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -238,12 +279,13 @@ impl Db {
                 gpa: r.get(5)?,
                 graduation: r.get(6)?,
                 status: r.get(7)?,
-                keywords: parse_list(&r.get::<_, String>(8)?),
-                tags: parse_list(&r.get::<_, String>(9)?),
-                exclude: r.get::<_, i64>(10)? != 0,
-                sort_hint: r.get(11)?,
-                created_at: r.get(12)?,
-                updated_at: r.get(13)?,
+                notes: r.get(8)?,
+                keywords: parse_list(&r.get::<_, String>(9)?),
+                tags: parse_list(&r.get::<_, String>(10)?),
+                exclude: r.get::<_, i64>(11)? != 0,
+                sort_hint: r.get(12)?,
+                created_at: r.get(13)?,
+                updated_at: r.get(14)?,
             })
         })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
@@ -258,13 +300,13 @@ impl Db {
         p.updated_at = now;
         self.conn().execute(
             "INSERT INTO project (id, name, project_type, status, date, url, github,
-             keywords_json, tags_json, exclude, sort_hint, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+             notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
              ON CONFLICT(id) DO UPDATE SET
                name=excluded.name, project_type=excluded.project_type, status=excluded.status,
-               date=excluded.date, url=excluded.url, github=excluded.github,
-               keywords_json=excluded.keywords_json, tags_json=excluded.tags_json, exclude=excluded.exclude,
-               sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
+               date=excluded.date, url=excluded.url, github=excluded.github, notes=excluded.notes,
+               keywords_json=excluded.keywords_json, tags_json=excluded.tags_json,
+               exclude=excluded.exclude, sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
             params![
                 p.id,
                 p.name,
@@ -273,6 +315,7 @@ impl Db {
                 p.date,
                 p.url,
                 p.github,
+                p.notes,
                 json_list(&p.keywords),
                 json_list(&p.tags),
                 p.exclude as i64,
@@ -288,7 +331,7 @@ impl Db {
         self.conn()
             .query_row(
                 "SELECT id, name, project_type, status, date, url, github,
-                 keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+                 notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
                  FROM project WHERE id=?1",
                 params![id],
                 |r| {
@@ -300,12 +343,13 @@ impl Db {
                         date: r.get(4)?,
                         url: r.get(5)?,
                         github: r.get(6)?,
-                        keywords: parse_list(&r.get::<_, String>(7)?),
-                        tags: parse_list(&r.get::<_, String>(8)?),
-                        exclude: r.get::<_, i64>(9)? != 0,
-                        sort_hint: r.get(10)?,
-                        created_at: r.get(11)?,
-                        updated_at: r.get(12)?,
+                        notes: r.get(7)?,
+                        keywords: parse_list(&r.get::<_, String>(8)?),
+                        tags: parse_list(&r.get::<_, String>(9)?),
+                        exclude: r.get::<_, i64>(10)? != 0,
+                        sort_hint: r.get(11)?,
+                        created_at: r.get(12)?,
+                        updated_at: r.get(13)?,
                     })
                 },
             )
@@ -316,7 +360,7 @@ impl Db {
     pub fn list_projects(&self) -> Result<Vec<Project>> {
         let mut stmt = self.conn().prepare(
             "SELECT id, name, project_type, status, date, url, github,
-             keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+             notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
              FROM project ORDER BY sort_hint, id",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -328,12 +372,13 @@ impl Db {
                 date: r.get(4)?,
                 url: r.get(5)?,
                 github: r.get(6)?,
-                keywords: parse_list(&r.get::<_, String>(7)?),
-                tags: parse_list(&r.get::<_, String>(8)?),
-                exclude: r.get::<_, i64>(9)? != 0,
-                sort_hint: r.get(10)?,
-                created_at: r.get(11)?,
-                updated_at: r.get(12)?,
+                notes: r.get(7)?,
+                keywords: parse_list(&r.get::<_, String>(8)?),
+                tags: parse_list(&r.get::<_, String>(9)?),
+                exclude: r.get::<_, i64>(10)? != 0,
+                sort_hint: r.get(11)?,
+                created_at: r.get(12)?,
+                updated_at: r.get(13)?,
             })
         })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
@@ -356,8 +401,8 @@ impl Db {
              ON CONFLICT(id) DO UPDATE SET
                name=excluded.name, category=excluded.category, skill_kind=excluded.skill_kind,
                years=excluded.years, started=excluded.started, notes=excluded.notes,
-               keywords_json=excluded.keywords_json, tags_json=excluded.tags_json, exclude=excluded.exclude,
-               sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
+               keywords_json=excluded.keywords_json, tags_json=excluded.tags_json,
+               exclude=excluded.exclude, sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
             params![
                 s.id,
                 s.name,
@@ -440,10 +485,10 @@ impl Db {
         }
         a.updated_at = now;
         self.conn().execute(
-            "INSERT INTO award (id, name, issuer, date, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+            "INSERT INTO award (id, name, issuer, date, notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
              ON CONFLICT(id) DO UPDATE SET
-               name=excluded.name, issuer=excluded.issuer, date=excluded.date,
+               name=excluded.name, issuer=excluded.issuer, date=excluded.date, notes=excluded.notes,
                keywords_json=excluded.keywords_json, tags_json=excluded.tags_json,
                exclude=excluded.exclude, sort_hint=excluded.sort_hint,
                updated_at=excluded.updated_at",
@@ -452,6 +497,7 @@ impl Db {
                 a.name,
                 a.issuer,
                 a.date,
+                a.notes,
                 json_list(&a.keywords),
                 json_list(&a.tags),
                 a.exclude as i64,
@@ -466,7 +512,7 @@ impl Db {
     pub fn get_award(&self, id: &str) -> Result<Award> {
         self.conn()
             .query_row(
-                "SELECT id, name, issuer, date, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+                "SELECT id, name, issuer, date, notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
                  FROM award WHERE id=?1",
                 params![id],
                 |r| {
@@ -475,12 +521,13 @@ impl Db {
                         name: r.get(1)?,
                         issuer: r.get(2)?,
                         date: r.get(3)?,
-                        keywords: parse_list(&r.get::<_, String>(4)?),
-                        tags: parse_list(&r.get::<_, String>(5)?),
-                        exclude: r.get::<_, i64>(6)? != 0,
-                        sort_hint: r.get(7)?,
-                        created_at: r.get(8)?,
-                        updated_at: r.get(9)?,
+                        notes: r.get(4)?,
+                        keywords: parse_list(&r.get::<_, String>(5)?),
+                        tags: parse_list(&r.get::<_, String>(6)?),
+                        exclude: r.get::<_, i64>(7)? != 0,
+                        sort_hint: r.get(8)?,
+                        created_at: r.get(9)?,
+                        updated_at: r.get(10)?,
                     })
                 },
             )
@@ -490,7 +537,7 @@ impl Db {
 
     pub fn list_awards(&self) -> Result<Vec<Award>> {
         let mut stmt = self.conn().prepare(
-            "SELECT id, name, issuer, date, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+            "SELECT id, name, issuer, date, notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
              FROM award ORDER BY sort_hint, id",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -499,12 +546,13 @@ impl Db {
                 name: r.get(1)?,
                 issuer: r.get(2)?,
                 date: r.get(3)?,
-                keywords: parse_list(&r.get::<_, String>(4)?),
-                tags: parse_list(&r.get::<_, String>(5)?),
-                exclude: r.get::<_, i64>(6)? != 0,
-                sort_hint: r.get(7)?,
-                created_at: r.get(8)?,
-                updated_at: r.get(9)?,
+                notes: r.get(4)?,
+                keywords: parse_list(&r.get::<_, String>(5)?),
+                tags: parse_list(&r.get::<_, String>(6)?),
+                exclude: r.get::<_, i64>(7)? != 0,
+                sort_hint: r.get(8)?,
+                created_at: r.get(9)?,
+                updated_at: r.get(10)?,
             })
         })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
@@ -519,13 +567,13 @@ impl Db {
         c.updated_at = now;
         self.conn().execute(
             "INSERT INTO certification (
-               id, name, issuer, date, expires, credential_id, url,
+               id, name, issuer, date, expires, credential_id, url, notes,
                keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
-             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
              ON CONFLICT(id) DO UPDATE SET
                name=excluded.name, issuer=excluded.issuer, date=excluded.date,
                expires=excluded.expires, credential_id=excluded.credential_id, url=excluded.url,
-               keywords_json=excluded.keywords_json, tags_json=excluded.tags_json,
+               notes=excluded.notes, keywords_json=excluded.keywords_json, tags_json=excluded.tags_json,
                exclude=excluded.exclude, sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
             params![
                 c.id,
@@ -535,6 +583,7 @@ impl Db {
                 c.expires,
                 c.credential_id,
                 c.url,
+                c.notes,
                 json_list(&c.keywords),
                 json_list(&c.tags),
                 c.exclude as i64,
@@ -549,7 +598,7 @@ impl Db {
     pub fn get_certification(&self, id: &str) -> Result<Certification> {
         self.conn()
             .query_row(
-                "SELECT id, name, issuer, date, expires, credential_id, url,
+                "SELECT id, name, issuer, date, expires, credential_id, url, notes,
                         keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
                  FROM certification WHERE id=?1",
                 params![id],
@@ -562,12 +611,13 @@ impl Db {
                         expires: r.get(4)?,
                         credential_id: r.get(5)?,
                         url: r.get(6)?,
-                        keywords: parse_list(&r.get::<_, String>(7)?),
-                        tags: parse_list(&r.get::<_, String>(8)?),
-                        exclude: r.get::<_, i64>(9)? != 0,
-                        sort_hint: r.get(10)?,
-                        created_at: r.get(11)?,
-                        updated_at: r.get(12)?,
+                        notes: r.get(7)?,
+                        keywords: parse_list(&r.get::<_, String>(8)?),
+                        tags: parse_list(&r.get::<_, String>(9)?),
+                        exclude: r.get::<_, i64>(10)? != 0,
+                        sort_hint: r.get(11)?,
+                        created_at: r.get(12)?,
+                        updated_at: r.get(13)?,
                     })
                 },
             )
@@ -577,7 +627,7 @@ impl Db {
 
     pub fn list_certifications(&self) -> Result<Vec<Certification>> {
         let mut stmt = self.conn().prepare(
-            "SELECT id, name, issuer, date, expires, credential_id, url,
+            "SELECT id, name, issuer, date, expires, credential_id, url, notes,
                     keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
              FROM certification ORDER BY sort_hint, id",
         )?;
@@ -590,14 +640,186 @@ impl Db {
                 expires: r.get(4)?,
                 credential_id: r.get(5)?,
                 url: r.get(6)?,
-                keywords: parse_list(&r.get::<_, String>(7)?),
-                tags: parse_list(&r.get::<_, String>(8)?),
-                exclude: r.get::<_, i64>(9)? != 0,
-                sort_hint: r.get(10)?,
-                created_at: r.get(11)?,
-                updated_at: r.get(12)?,
+                notes: r.get(7)?,
+                keywords: parse_list(&r.get::<_, String>(8)?),
+                tags: parse_list(&r.get::<_, String>(9)?),
+                exclude: r.get::<_, i64>(10)? != 0,
+                sort_hint: r.get(11)?,
+                created_at: r.get(12)?,
+                updated_at: r.get(13)?,
             })
         })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Error::from)
+    }
+
+    pub fn upsert_class(&self, mut c: Class) -> Result<String> {
+        let now = now_iso();
+        if c.created_at.is_empty() {
+            c.created_at = now.clone();
+        }
+        c.updated_at = now;
+        self.conn().execute(
+            "INSERT INTO class (
+               id, code, name, semester, institution, notes,
+               keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+             ON CONFLICT(id) DO UPDATE SET
+               code=excluded.code, name=excluded.name, semester=excluded.semester,
+               institution=excluded.institution, notes=excluded.notes,
+               keywords_json=excluded.keywords_json, tags_json=excluded.tags_json,
+               exclude=excluded.exclude, sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
+            params![
+                c.id,
+                c.code,
+                c.name,
+                c.semester,
+                c.institution,
+                c.notes,
+                json_list(&c.keywords),
+                json_list(&c.tags),
+                c.exclude as i64,
+                c.sort_hint,
+                c.created_at,
+                c.updated_at
+            ],
+        )?;
+        Ok(c.id)
+    }
+
+    pub fn get_class(&self, id: &str) -> Result<Class> {
+        self.conn()
+            .query_row(
+                "SELECT id, code, name, semester, institution, notes,
+                        keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+                 FROM class WHERE id=?1",
+                params![id],
+                row_to_class,
+            )
+            .optional()?
+            .ok_or_else(|| Error::NotFound(format!("class:{id}")))
+    }
+
+    pub fn list_classes(&self) -> Result<Vec<Class>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT id, code, name, semester, institution, notes,
+                    keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+             FROM class ORDER BY sort_hint, id",
+        )?;
+        let rows = stmt.query_map([], row_to_class)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Error::from)
+    }
+
+    pub fn upsert_publication(&self, mut p: Publication) -> Result<String> {
+        let now = now_iso();
+        if p.created_at.is_empty() {
+            p.created_at = now.clone();
+        }
+        p.updated_at = now;
+        self.conn().execute(
+            "INSERT INTO publication (
+               id, title, pub_type, venue, date, url, coauthors_json, notes,
+               keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+             ON CONFLICT(id) DO UPDATE SET
+               title=excluded.title, pub_type=excluded.pub_type, venue=excluded.venue,
+               date=excluded.date, url=excluded.url, coauthors_json=excluded.coauthors_json,
+               notes=excluded.notes, keywords_json=excluded.keywords_json, tags_json=excluded.tags_json,
+               exclude=excluded.exclude, sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
+            params![
+                p.id,
+                p.title,
+                p.pub_type,
+                p.venue,
+                p.date,
+                p.url,
+                json_list(&p.coauthors),
+                p.notes,
+                json_list(&p.keywords),
+                json_list(&p.tags),
+                p.exclude as i64,
+                p.sort_hint,
+                p.created_at,
+                p.updated_at
+            ],
+        )?;
+        Ok(p.id)
+    }
+
+    pub fn get_publication(&self, id: &str) -> Result<Publication> {
+        self.conn()
+            .query_row(
+                "SELECT id, title, pub_type, venue, date, url, coauthors_json, notes,
+                        keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+                 FROM publication WHERE id=?1",
+                params![id],
+                row_to_publication,
+            )
+            .optional()?
+            .ok_or_else(|| Error::NotFound(format!("publication:{id}")))
+    }
+
+    pub fn list_publications(&self) -> Result<Vec<Publication>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT id, title, pub_type, venue, date, url, coauthors_json, notes,
+                    keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+             FROM publication ORDER BY sort_hint, id",
+        )?;
+        let rows = stmt.query_map([], row_to_publication)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Error::from)
+    }
+
+    pub fn upsert_entity_link(&self, link: EntityLink) -> Result<()> {
+        let rel = if link.rel.is_empty() {
+            "related".to_string()
+        } else {
+            link.rel
+        };
+        self.conn().execute(
+            "INSERT OR IGNORE INTO entity_link (from_id, to_id, rel) VALUES (?1, ?2, ?3)",
+            params![link.from_id, link.to_id, rel],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_entity_link(&self, from_id: &str, to_id: &str, rel: Option<&str>) -> Result<usize> {
+        let n = if let Some(r) = rel {
+            self.conn().execute(
+                "DELETE FROM entity_link WHERE from_id=?1 AND to_id=?2 AND rel=?3",
+                params![from_id, to_id, r],
+            )?
+        } else {
+            self.conn().execute(
+                "DELETE FROM entity_link WHERE from_id=?1 AND to_id=?2",
+                params![from_id, to_id],
+            )?
+        };
+        Ok(n)
+    }
+
+    pub fn list_entity_links(&self, entity_id: Option<&str>) -> Result<Vec<EntityLink>> {
+        let row_to_link = |r: &rusqlite::Row<'_>| {
+            Ok(EntityLink {
+                from_id: r.get(0)?,
+                to_id: r.get(1)?,
+                rel: r.get(2)?,
+            })
+        };
+        if let Some(id) = entity_id {
+            let mut stmt = self.conn().prepare(
+                "SELECT from_id, to_id, rel FROM entity_link WHERE from_id=?1 OR to_id=?1 ORDER BY from_id, rel, to_id",
+            )?;
+            let rows = stmt.query_map(params![id], row_to_link)?;
+            return rows
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(Error::from);
+        }
+        let mut stmt = self.conn().prepare(
+            "SELECT from_id, to_id, rel FROM entity_link ORDER BY from_id, rel, to_id",
+        )?;
+        let rows = stmt.query_map([], row_to_link)?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(Error::from)
     }
@@ -692,6 +914,8 @@ impl Db {
             EntityKind::Skill => "skill",
             EntityKind::Award => "award",
             EntityKind::Certification => "certification",
+            EntityKind::Class => "class",
+            EntityKind::Publication => "publication",
             EntityKind::Bullet => "bullet",
         };
         let n = self
@@ -707,9 +931,17 @@ impl Db {
                 | EntityKind::Project
                 | EntityKind::Award
                 | EntityKind::Certification
+                | EntityKind::Class
+                | EntityKind::Publication
         ) {
             self.conn()
                 .execute("DELETE FROM bullet WHERE entity_id=?1", params![id])?;
+        }
+        if kind != EntityKind::Bullet {
+            self.conn().execute(
+                "DELETE FROM entity_link WHERE from_id=?1 OR to_id=?1",
+                params![id],
+            )?;
         }
         Ok(())
     }
@@ -827,6 +1059,54 @@ impl Db {
             .optional()?
             .ok_or_else(|| Error::NotFound(format!("selection:{id}")))
     }
+
+    pub fn has_settings(&self) -> Result<bool> {
+        let count: i64 = self.conn().query_row(
+            "SELECT COUNT(1) FROM meta WHERE key = 'library_settings'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
+    pub fn get_settings(&self) -> Result<LibrarySettings> {
+        let raw: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'library_settings'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match raw {
+            Some(s) => {
+                let mut settings: LibrarySettings = serde_json::from_str(&s)
+                    .map_err(|e| Error::Internal(format!("parse library_settings: {e}")))?;
+                settings.normalize_and_validate()?;
+                Ok(settings)
+            }
+            None => Ok(LibrarySettings::neutral_default()),
+        }
+    }
+
+    pub fn upsert_settings(&self, settings: &LibrarySettings) -> Result<LibrarySettings> {
+        let mut normalized = settings.clone();
+        normalized.normalize_and_validate()?;
+        let json = serde_json::to_string(&normalized)
+            .map_err(|e| Error::Internal(format!("serialize library_settings: {e}")))?;
+        self.conn().execute(
+            "INSERT INTO meta (key, value) VALUES ('library_settings', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![json],
+        )?;
+        Ok(normalized)
+    }
+
+    pub fn delete_settings(&self) -> Result<()> {
+        self.conn()
+            .execute("DELETE FROM meta WHERE key = 'library_settings'", [])?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -845,6 +1125,7 @@ mod tests {
             expires: None,
             credential_id: Some("ABC-123".into()),
             url: Some("https://example.com/verify".into()),
+            notes: None,
             keywords: vec!["demo".into()],
             tags: vec![],
             exclude: false,
@@ -871,6 +1152,7 @@ mod tests {
             name: "Demo Award".into(),
             issuer: Some("IEEE / BYU".into()),
             date: Some("2026".into()),
+            notes: None,
             keywords: vec![],
             tags: vec![],
             exclude: false,
@@ -881,5 +1163,81 @@ mod tests {
         .unwrap();
         let a = db.get_award("awards/demo").unwrap();
         assert_eq!(a.issuer.as_deref(), Some("IEEE / BYU"));
+    }
+
+    #[test]
+    fn class_publication_and_links_roundtrip() {
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_class(Class {
+            id: "classes/cs3520".into(),
+            code: "CS 3520".into(),
+            name: "Database Theory".into(),
+            semester: Some("Spring 2026".into()),
+            institution: Some("Example University".into()),
+            notes: Some("BCNF and indexing".into()),
+            keywords: vec!["sql".into()],
+            tags: vec!["data".into()],
+            exclude: false,
+            sort_hint: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+        db.upsert_publication(Publication {
+            id: "publications/demo".into(),
+            title: "Demo Paper".into(),
+            pub_type: Some("conference-paper".into()),
+            venue: Some("IEEE".into()),
+            date: Some("2026".into()),
+            url: Some("https://ieeexplore.ieee.org/document/1".into()),
+            coauthors: vec!["Dr. Mentor".into()],
+            notes: None,
+            keywords: vec![],
+            tags: vec![],
+            exclude: false,
+            sort_hint: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+        db.upsert_entity_link(EntityLink {
+            from_id: "publications/demo".into(),
+            to_id: "classes/cs3520".into(),
+            rel: "classes".into(),
+        })
+        .unwrap();
+        assert_eq!(db.list_classes().unwrap().len(), 1);
+        assert_eq!(db.list_publications().unwrap().len(), 1);
+        assert_eq!(db.list_entity_links(None).unwrap().len(), 1);
+
+        db.delete_entity(EntityKind::Publication, "publications/demo")
+            .unwrap();
+        assert!(db.list_entity_links(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn settings_default_preset_and_validation() {
+        let db = Db::open_in_memory().unwrap();
+        assert!(!db.has_settings().unwrap());
+        let neutral = db.get_settings().unwrap();
+        assert!(!neutral.scoring.downrank_soft_roles);
+        assert!(neutral.presentation.category_map.is_empty());
+
+        let mut tech = LibrarySettings::preset("tech-starter").unwrap();
+        tech.render.paper_size = PaperSize::A4;
+        tech.render.accent_color = "#123ABC".into();
+        tech.scoring.aliases.insert(" Py ".into(), " Python ".into());
+        let saved = db.upsert_settings(&tech).unwrap();
+        assert!(db.has_settings().unwrap());
+        assert_eq!(saved.scoring.aliases.get("py").map(String::as_str), Some("python"));
+        assert_eq!(db.get_settings().unwrap(), saved);
+
+        let mut bad = saved.clone();
+        bad.render.accent_color = "red".into();
+        assert!(db.upsert_settings(&bad).is_err());
+
+        let mut empty_headings = saved;
+        empty_headings.presentation.skill_headings.clear();
+        assert!(db.upsert_settings(&empty_headings).is_err());
     }
 }

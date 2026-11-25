@@ -2,195 +2,142 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
-/// V1 keys only — docs/config.md
-#[derive(Debug, Clone, Deserialize)]
+/// Host-local state shared across Desktop and CLI (`%LOCALAPPDATA%\ablebase\state.json`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct HostState {
+    pub last_db_path: Option<String>,
+}
+
+impl HostState {
+    pub fn load_from(path: &Path) -> Self {
+        let Ok(raw) = fs::read_to_string(path) else {
+            return Self::default();
+        };
+        serde_json::from_str(raw.trim_start_matches('\u{FEFF}')).unwrap_or_default()
+    }
+
+    pub fn save_to(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| Error::Internal(format!("create state dir: {e}")))?;
+            }
+        }
+        let json =
+            serde_json::to_string_pretty(self).map_err(|e| Error::Internal(e.to_string()))?;
+        fs::write(path, json)
+            .map_err(|e| Error::Internal(format!("write {}: {e}", path.display())))?;
+        Ok(())
+    }
+
+    /// Return `last_db_path` only if it still exists on disk.
+    pub fn load_last_db_path() -> Option<PathBuf> {
+        Self::load_last_db_path_from(&app_state_path())
+    }
+
+    pub fn load_last_db_path_from(state_path: &Path) -> Option<PathBuf> {
+        let state = Self::load_from(state_path);
+        let raw = state.last_db_path?;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let p = expand_path(trimmed);
+        if p.is_file() {
+            Some(p)
+        } else {
+            None
+        }
+    }
+
+    pub fn save_last_db_path(db_path: &Path) -> Result<()> {
+        Self::save_last_db_path_to(&app_state_path(), db_path)
+    }
+
+    pub fn save_last_db_path_to(state_path: &Path, db_path: &Path) -> Result<()> {
+        let abs = absolutize_path(db_path);
+        let mut state = Self::load_from(state_path);
+        state.last_db_path = Some(abs.to_string_lossy().into_owned());
+        state.save_to(state_path)
+    }
+}
+
+/// Host database discovery for CLI and Desktop (`ABLEBASE_DB` -> `state.json` -> app-data DB).
+#[derive(Debug, Clone)]
 pub struct Config {
-    #[serde(default)]
-    pub database: DatabaseConfig,
-    #[serde(default)]
-    pub pack: PackConfig,
-    #[serde(default)]
-    pub render: RenderConfig,
-    /// Directory containing the loaded `skillsbase.toml`, if any.
-    #[serde(skip)]
-    pub config_dir: Option<PathBuf>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct DatabaseConfig {
-    #[serde(default = "default_db_path_placeholder")]
-    pub path: String,
-}
-
-/// Placeholder for serde; `Config::load` / `Default` replace with app-data when no file.
-fn default_db_path_placeholder() -> String {
-    "library.db".into()
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct PackConfig {
-    #[serde(default = "default_page_target")]
-    pub page_target: f32,
-}
-
-fn default_page_target() -> f32 {
-    1.0
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct RenderConfig {
-    #[serde(default = "default_template")]
-    pub template: String,
-    #[serde(default)]
-    pub presentation: PresentationConfig,
-}
-
-fn default_template() -> String {
-    "default".into()
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct PresentationConfig {
-    #[serde(default = "default_section_order")]
-    pub section_order: Vec<String>,
-    #[serde(default = "default_skill_headings")]
-    pub skill_headings: Vec<String>,
-    #[serde(default)]
-    pub show_project_type: bool,
-}
-
-fn default_section_order() -> Vec<String> {
-    crate::presentation::default_section_order()
-}
-
-fn default_skill_headings() -> Vec<String> {
-    crate::presentation::SKILL_HEADINGS
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect()
+    pub db_path: PathBuf,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
-            database: DatabaseConfig {
-                path: app_data_db_path().to_string_lossy().into_owned(),
-            },
-            pack: PackConfig {
-                page_target: default_page_target(),
-            },
-            render: RenderConfig::default(),
-            config_dir: None,
-        }
-    }
-}
-
-impl Default for DatabaseConfig {
-    fn default() -> Self {
-        Self {
-            path: app_data_db_path().to_string_lossy().into_owned(),
-        }
-    }
-}
-
-impl Default for PackConfig {
-    fn default() -> Self {
-        Self {
-            page_target: default_page_target(),
-        }
-    }
-}
-
-impl Default for RenderConfig {
-    fn default() -> Self {
-        Self {
-            template: default_template(),
-            presentation: PresentationConfig::default(),
-        }
-    }
-}
-
-impl Default for PresentationConfig {
-    fn default() -> Self {
-        Self {
-            section_order: default_section_order(),
-            skill_headings: default_skill_headings(),
-            show_project_type: false,
+            db_path: app_data_db_path(),
         }
     }
 }
 
 impl Config {
-    /// Discover config: `ABLEBASE_CONFIG` / `SKILLSBASE_CONFIG` → upward `ablebase.toml` / `skillsbase.toml` → app-data defaults.
-    /// `ABLEBASE_DB` / `SKILLSBASE_DB` overrides the database path when set.
-    pub fn load() -> Result<Self> {
-        let mut cfg = if let Ok(path) = env::var("ABLEBASE_CONFIG").or_else(|_| env::var("SKILLSBASE_CONFIG")) {
-            Self::from_file(Path::new(&path))?
-        } else {
-            let cwd = env::current_dir().map_err(|e| Error::Internal(e.to_string()))?;
-            if let Some(path) = find_upward(&cwd, "ablebase.toml").or_else(|| find_upward(&cwd, "skillsbase.toml")) {
-                Self::from_file(&path)?
-            } else {
-                Self::default()
-            }
-        };
-        if let Ok(db) = env::var("ABLEBASE_DB").or_else(|_| env::var("SKILLSBASE_DB")) {
-            cfg.database.path = db;
-            cfg.config_dir = None; // absolute/env path — don't join config dir
-        }
-        Ok(cfg)
-    }
-
-    pub fn from_file(path: &Path) -> Result<Self> {
-        let text = fs::read_to_string(path)
-            .map_err(|e| Error::Internal(format!("read config {}: {e}", path.display())))?;
-        let mut cfg: Config = toml::from_str(&text)
-            .map_err(|e| Error::Internal(format!("parse config {}: {e}", path.display())))?;
-        cfg.config_dir = path.parent().map(|p| p.to_path_buf());
-        Ok(cfg)
-    }
-
-    pub fn database_path(&self) -> PathBuf {
-        let raw = expand_path(&self.database.path);
-        if raw.is_absolute() {
-            raw
-        } else if let Some(dir) = &self.config_dir {
-            dir.join(raw)
-        } else {
-            raw
+    /// Discover host DB path: `ABLEBASE_DB` -> `state.json` (`last_db_path` if present) -> app-data default.
+    pub fn load() -> Self {
+        let env_db = env::var("ABLEBASE_DB").ok();
+        let last_db = HostState::load_last_db_path();
+        Self {
+            db_path: resolve_db_path(env_db.as_deref(), last_db.as_deref()),
         }
     }
+}
+
+pub fn resolve_db_path(env_db: Option<&str>, last_db: Option<&Path>) -> PathBuf {
+    if let Some(raw) = env_db.map(str::trim).filter(|s| !s.is_empty()) {
+        return expand_path(raw);
+    }
+    if let Some(p) = last_db {
+        if p.is_file() {
+            return p.to_path_buf();
+        }
+    }
+    app_data_db_path()
 }
 
 /// Platform app-data library path (e.g. `%APPDATA%\ablebase\library.db`).
 pub fn app_data_db_path() -> PathBuf {
-    let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
-    let ablebase_path = base.join("ablebase").join("library.db");
-    if ablebase_path.exists() {
-        return ablebase_path;
-    }
-    let skillsbase_path = base.join("skillsbase").join("library.db");
-    if skillsbase_path.exists() {
-        return skillsbase_path;
-    }
-    ablebase_path
+    dirs::data_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("ablebase")
+        .join("library.db")
 }
 
-fn find_upward(start: &Path, name: &str) -> Option<PathBuf> {
-    let mut dir = start.to_path_buf();
-    loop {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        if !dir.pop() {
-            return None;
-        }
+/// Platform local-app-data host state path (e.g. `%LOCALAPPDATA%\ablebase\state.json`).
+pub fn app_state_path() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("ablebase")
+        .join("state.json")
+}
+
+/// Platform local-app-data output directory (e.g. `%LOCALAPPDATA%\ablebase\output`).
+pub fn app_local_output_dir() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("ablebase")
+        .join("output")
+}
+
+fn absolutize_path(path: &Path) -> PathBuf {
+    if let Ok(canon) = fs::canonicalize(path) {
+        return canon;
     }
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    env::current_dir()
+        .map(|cwd| cwd.join(path))
+        .unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn expand_path(raw: &str) -> PathBuf {
@@ -211,32 +158,46 @@ fn home_dir() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn default_config_parses_empty_toml() {
-        let c: Config = toml::from_str("").unwrap();
-        assert_eq!(c.pack.page_target, 1.0);
-        assert_eq!(c.render.template, "default");
-        assert!(!c.render.presentation.show_project_type);
-        assert_eq!(c.render.presentation.skill_headings.len(), 5);
-    }
+    use tempfile::tempdir;
 
     #[test]
     fn default_uses_app_data_db() {
-        let c = Config::default();
-        let p = c.database_path();
-        assert!(
-            p.ends_with(Path::new("ablebase").join("library.db"))
-                || p.ends_with(Path::new("skillsbase").join("library.db"))
-        );
+        let p = Config::default().db_path;
+        assert!(p.ends_with(Path::new("ablebase").join("library.db")));
         assert!(p.is_absolute());
     }
 
     #[test]
-    fn relative_db_resolves_against_config_dir() {
-        let mut c = Config::default();
-        c.database.path = "dogfood.db".into();
-        c.config_dir = Some(PathBuf::from("C:/proj"));
-        assert_eq!(c.database_path(), PathBuf::from("C:/proj/dogfood.db"));
+    fn resolve_prefers_env_then_existing_state_then_default() {
+        let dir = tempdir().unwrap();
+        let existing = dir.path().join("custom.db");
+        fs::write(&existing, b"").unwrap();
+        let missing = dir.path().join("deleted.db");
+
+        assert_eq!(
+            resolve_db_path(Some("override.db"), Some(&existing)),
+            PathBuf::from("override.db")
+        );
+        assert_eq!(resolve_db_path(None, Some(&existing)), existing);
+        assert_eq!(resolve_db_path(None, Some(&missing)), app_data_db_path());
+        assert_eq!(resolve_db_path(None, None), app_data_db_path());
+    }
+
+    #[test]
+    fn host_state_roundtrip_and_ignores_missing_db() {
+        let dir = tempdir().unwrap();
+        let state_path = dir.path().join("state.json");
+        let db_path = dir.path().join("my.db");
+        fs::write(&db_path, b"").unwrap();
+
+        HostState::save_last_db_path_to(&state_path, &db_path).unwrap();
+        let loaded = HostState::load_last_db_path_from(&state_path).unwrap();
+        assert_eq!(
+            fs::canonicalize(&loaded).unwrap(),
+            fs::canonicalize(&db_path).unwrap()
+        );
+
+        fs::remove_file(&db_path).unwrap();
+        assert!(HostState::load_last_db_path_from(&state_path).is_none());
     }
 }

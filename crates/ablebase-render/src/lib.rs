@@ -1,19 +1,18 @@
 //! In-process Typst PDF rendering.
-//! Layout inspired by Documents/skillsbase `templates/resume-helpers.typ`.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ablebase_core::config::PresentationConfig;
 use ablebase_core::error::{Error, Result};
 use ablebase_core::models::{
-    Award, Certification, DocumentBlock, Education, Experience, Included, PresentationOverrides,
-    Profile, Project,
+    is_valid_hex_color, Award, Certification, Class, Density, DocumentBlock, Education,
+    Experience, FontPreset, Included, LibrarySettings, PaperSize, PresentationOverrides,
+    PresentationSettings, Profile, Project, Publication,
 };
 use ablebase_core::presentation::{
-    is_hidden, resolve_section_order, resolve_show_project_type, resolve_text, skill_heading,
-    SKILL_HEADINGS,
+    is_hidden, resolve_section_order, resolve_section_title, resolve_show_project_type,
+    resolve_skill_heading, resolve_text, SKILL_HEADINGS,
 };
 use ablebase_core::timeutil::now_iso;
 use ablebase_core::Db;
@@ -32,15 +31,74 @@ pub struct RenderOutput {
     pub svg: Option<String>,
 }
 
-/// Build Typst source from library + selection, compile PDF + document map.
-pub fn render_selection(
-    db: &Db,
-    selection_id: &str,
-    out_dir: &Path,
-    template_id: &str,
-    presentation_prefs: &PresentationConfig,
-) -> Result<RenderOutput> {
-    let _ = template_id; // only default for now
+/// Build Typst source from library + selection + DB settings, compile PDF + document map.
+pub fn render_selection(db: &Db, selection_id: &str, out_dir: &Path) -> Result<RenderOutput> {
+    let compiled = compile_selection(db, selection_id)?;
+
+    fs::create_dir_all(out_dir).map_err(|e| Error::Render(e.to_string()))?;
+    let pdf_path = out_dir.join(format!("{selection_id}.pdf").replace('/', "_"));
+    fs::write(&pdf_path, &compiled.pdf).map_err(|e| Error::Render(e.to_string()))?;
+
+    let document_map_path = out_dir.join(format!("{selection_id}.map.json").replace('/', "_"));
+    let map_json = serde_json::to_string_pretty(&compiled.document_map)
+        .map_err(|e| Error::Render(e.to_string()))?;
+    fs::write(&document_map_path, map_json).map_err(|e| Error::Render(e.to_string()))?;
+
+    let render_id = format!("render/{selection_id}");
+    let created = now_iso();
+    db.conn()
+        .execute(
+            "INSERT INTO render (id, selection_id, template_id, pdf_path, page_count, typst_hash, created_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)
+             ON CONFLICT(id) DO UPDATE SET
+               pdf_path=excluded.pdf_path, page_count=excluded.page_count, typst_hash=excluded.typst_hash,
+               created_at=excluded.created_at",
+            rusqlite::params![
+                render_id,
+                selection_id,
+                compiled.template_id,
+                pdf_path.to_string_lossy().to_string(),
+                compiled.page_count as i64,
+                format!("{}", compiled.pdf.len()),
+                created
+            ],
+        )
+        .map_err(Error::from)?;
+
+    Ok(RenderOutput {
+        render_id,
+        pdf_path,
+        page_count: compiled.page_count,
+        pdf_bytes: compiled.pdf.len(),
+        document_map: compiled.document_map,
+        document_map_path,
+        svg: compiled.svg,
+    })
+}
+
+/// Compile a selection to PDF and write directly to `dest_pdf` without polluting the `render` table.
+pub fn render_to_pdf_file(db: &Db, selection_id: &str, dest_pdf: &Path) -> Result<usize> {
+    let compiled = compile_selection(db, selection_id)?;
+    if let Some(parent) = dest_pdf.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| Error::Render(e.to_string()))?;
+        }
+    }
+    fs::write(dest_pdf, &compiled.pdf).map_err(|e| Error::Render(e.to_string()))?;
+    Ok(compiled.page_count)
+}
+
+struct CompiledSelection {
+    template_id: String,
+    page_count: usize,
+    pdf: Vec<u8>,
+    svg: Option<String>,
+    document_map: Vec<DocumentBlock>,
+}
+
+fn compile_selection(db: &Db, selection_id: &str) -> Result<CompiledSelection> {
+    let settings = db.get_settings()?;
+    let template_id = settings.render.template.clone();
     let sel = db.get_selection(selection_id)?;
     let profile = db.get_profile().unwrap_or(Profile {
         id: "profile".into(),
@@ -60,7 +118,7 @@ pub fn render_selection(
         &profile,
         &sel.included,
         &sel.presentation,
-        presentation_prefs,
+        &settings,
         &mut document_map,
     )?;
     let (mut page_count, mut pdf, mut svg) = compile_doc(&source)?;
@@ -82,7 +140,7 @@ pub fn render_selection(
                 &profile,
                 &trimmed_included,
                 &sel.presentation,
-                presentation_prefs,
+                &settings,
                 &mut test_map,
             ) {
                 if let Ok((test_pages, test_pdf, test_svg)) = compile_doc(&test_source) {
@@ -95,44 +153,12 @@ pub fn render_selection(
         }
     }
 
-    fs::create_dir_all(out_dir).map_err(|e| Error::Render(e.to_string()))?;
-    let pdf_path = out_dir.join(format!("{selection_id}.pdf").replace('/', "_"));
-    fs::write(&pdf_path, &pdf).map_err(|e| Error::Render(e.to_string()))?;
-
-    let document_map_path = out_dir.join(format!("{selection_id}.map.json").replace('/', "_"));
-    let map_json = serde_json::to_string_pretty(&document_map)
-        .map_err(|e| Error::Render(e.to_string()))?;
-    fs::write(&document_map_path, map_json).map_err(|e| Error::Render(e.to_string()))?;
-
-    let render_id = format!("render/{selection_id}");
-    let created = now_iso();
-    db.conn()
-        .execute(
-            "INSERT INTO render (id, selection_id, template_id, pdf_path, page_count, typst_hash, created_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7)
-             ON CONFLICT(id) DO UPDATE SET
-               pdf_path=excluded.pdf_path, page_count=excluded.page_count, typst_hash=excluded.typst_hash,
-               created_at=excluded.created_at",
-            rusqlite::params![
-                render_id,
-                selection_id,
-                template_id,
-                pdf_path.to_string_lossy().to_string(),
-                page_count as i64,
-                format!("{}", pdf.len()),
-                created
-            ],
-        )
-        .map_err(Error::from)?;
-
-    Ok(RenderOutput {
-        render_id,
-        pdf_path,
+    Ok(CompiledSelection {
+        template_id,
         page_count,
-        pdf_bytes: pdf.len(),
-        document_map,
-        document_map_path,
+        pdf,
         svg,
+        document_map,
     })
 }
 
@@ -178,6 +204,24 @@ fn escape_typst(s: &str) -> String {
         .replace('$', "\\$")
         .replace('[', "\\[")
         .replace(']', "\\]")
+        .replace('/', "\\/")
+        .replace('`', "\\`")
+        .replace('*', "\\*")
+        .replace('_', "\\_")
+        .replace('=', "\\=")
+        .replace('~', "\\~")
+}
+
+fn escape_typst_string(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn typst_link(url: &str, label: &str) -> String {
+    format!(
+        "#link(\"{}\")[{}]",
+        escape_typst_string(url),
+        escape_typst(label)
+    )
 }
 
 fn format_month_year(raw: &str) -> String {
@@ -211,14 +255,6 @@ fn format_range(start: &Option<String>, end: &Option<String>) -> String {
         (true, false) => e,
         (false, false) => format!("{s} – {e}"),
     }
-}
-
-fn typst_link(url: &str, label: &str) -> String {
-    format!(
-        "#link(\"{}\")[{}]",
-        escape_typst(url),
-        escape_typst(label)
-    )
 }
 
 fn contact_line(profile: &Profile) -> String {
@@ -258,7 +294,11 @@ fn links_line(profile: &Profile) -> String {
             }
             if let Some(url) = v.as_str() {
                 if !url.is_empty() {
-                    let label = k[0..1].to_uppercase() + &k[1..];
+                    let mut chars = k.chars();
+                    let Some(first) = chars.next() else {
+                        continue;
+                    };
+                    let label = format!("{}{}", first.to_uppercase(), chars.as_str());
                     parts.push(typst_link(url, &label));
                 }
             }
@@ -304,7 +344,11 @@ fn bullets_for(
                 section: section.into(),
                 text: text.clone(),
             });
-            Some(format!("#block-link(\"{bref}\", [{}])", escape_typst(&text)))
+            Some(format!(
+                "#block-link(\"{}\", [{}])",
+                escape_typst_string(&bref),
+                escape_typst(&text)
+            ))
         })
         .collect()
 }
@@ -331,22 +375,46 @@ fn build_typst(
     profile: &Profile,
     included: &Included,
     presentation: &PresentationOverrides,
-    prefs: &PresentationConfig,
+    settings: &LibrarySettings,
     map: &mut Vec<DocumentBlock>,
 ) -> Result<String> {
-    let mut out = String::new();
-    out.push_str(
-        r##"// Default layout — mirrors legacy resume-helpers.typ
-#let body-size = 10.5pt
-#let name-size = 20pt
+    let prefs = &settings.presentation;
+    let render = &settings.render;
 
-#set page(paper: "us-letter", margin: (x: 0.6in, top: 0.5in, bottom: 0.5in))
-#set text(font: ("Liberation Sans", "Arial"), size: body-size, fill: rgb("#111111"), lang: "en")
+    let paper = match render.paper_size {
+        PaperSize::UsLetter => "us-letter",
+        PaperSize::A4 => "a4",
+    };
+    let (body_size, name_size, margin_x, margin_y) = match render.density {
+        Density::Compact => ("9.5pt", "18.5pt", "0.45in", "0.42in"),
+        Density::Standard => ("10.5pt", "20pt", "0.6in", "0.5in"),
+        Density::Spacious => ("11pt", "21pt", "0.75in", "0.65in"),
+    };
+    let font_stack = match render.font_preset {
+        FontPreset::Sans => r#"("Liberation Sans", "Arial")"#,
+        FontPreset::Serif => r#"("Libertinus Serif", "Georgia", "Times New Roman")"#,
+    };
+    let accent = if is_valid_hex_color(render.accent_color.trim()) {
+        render.accent_color.trim()
+    } else {
+        "#0B57D0"
+    };
+
+    let mut out = format!(
+        r##"// Default resume layout
+#let body-size = {body_size}
+#let name-size = {name_size}
+
+#set page(paper: "{paper}", margin: (x: {margin_x}, top: {margin_y}, bottom: {margin_y}))
+#set text(font: {font_stack}, size: body-size, fill: rgb("#111111"), lang: "en")
 #set par(leading: 0.42em, spacing: 0.48em, justify: false)
 #set list(indent: 0.9em, body-indent: 0.45em, tight: false, spacing: 0.72em)
 
-#let link-blue = rgb("#0B57D0")
-#show link: it => {
+#let link-blue = rgb("{accent}")
+"##
+    );
+    out.push_str(
+        r##"#show link: it => {
   if type(it.dest) == str and it.dest.starts-with("block:") {
     set text(fill: rgb("#111111"))
     it
@@ -437,21 +505,28 @@ fn build_typst(
 
     for section in &order {
         match section.as_str() {
-            "education" => write_education_section(db, included, &mut out, map)?,
+            "education" => write_education_section(db, included, presentation, prefs, &mut out, map)?,
             "skills" => write_skills_section(db, included, presentation, prefs, &mut out, map)?,
             "experience" => {
-                write_experience_section(db, included, presentation, &mut out, map)?
+                write_experience_section(db, included, presentation, prefs, &mut out, map)?
             }
             "projects" => write_projects_section(
                 db,
                 included,
                 presentation,
+                prefs,
                 show_project_type,
                 &mut out,
                 map,
             )?,
-            "certifications" => write_certs_section(db, included, presentation, &mut out, map)?,
-            "awards" => write_awards_section(db, included, presentation, &mut out, map)?,
+            "publications" => {
+                write_publications_section(db, included, presentation, prefs, &mut out, map)?
+            }
+            "certifications" => {
+                write_certs_section(db, included, presentation, prefs, &mut out, map)?
+            }
+            "awards" => write_awards_section(db, included, presentation, prefs, &mut out, map)?,
+            "classes" => write_classes_section(db, included, presentation, prefs, &mut out, map)?,
             _ => {}
         }
     }
@@ -459,9 +534,31 @@ fn build_typst(
     Ok(out)
 }
 
+fn emit_section_heading(
+    section: &str,
+    prefs: &PresentationSettings,
+    out: &mut String,
+    map: &mut Vec<DocumentBlock>,
+) {
+    let title = resolve_section_title(section, prefs);
+    out.push_str(&format!(
+        "#section-heading(\"{}\")\n\n",
+        escape_typst_string(&title)
+    ));
+    push_block(
+        map,
+        &format!("section/{section}"),
+        "section",
+        section,
+        &title,
+    );
+}
+
 fn write_education_section(
     db: &Db,
     included: &Included,
+    presentation: &PresentationOverrides,
+    prefs: &PresentationSettings,
     out: &mut String,
     map: &mut Vec<DocumentBlock>,
 ) -> Result<()> {
@@ -469,44 +566,97 @@ fn write_education_section(
         .entities
         .iter()
         .filter(|id| id.starts_with("education/"))
+        .filter(|id| !is_hidden(presentation, id))
         .filter_map(|id| db.get_education(id).ok())
         .collect();
     if edu.is_empty() {
         return Ok(());
     }
-    out.push_str("#section-heading(\"Education\")\n\n");
-    push_block(map, "section/education", "section", "education", "Education");
+    emit_section_heading("education", prefs, out, map);
     for e in &edu {
+        let inst = resolve_text(presentation, &e.id, &e.institution);
         let line = format!(
             "{} — {}",
-            e.institution,
+            inst,
             e.degree.clone().unwrap_or_default()
         );
         push_block(map, &e.id, "entity", "education", &line);
-        write_education(out, e);
+        write_education(out, e, inst);
     }
     Ok(())
+}
+
+fn emit_skills_row(out: &mut String, heading: &str, names: &[(String, String)]) {
+    let joined = names
+        .iter()
+        .map(|(sid, n)| {
+            format!(
+                "#block-link(\"{}\", [{}])",
+                escape_typst_string(sid),
+                escape_typst(n)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    out.push_str(&format!(
+        "#skills-row(\"{}\", [{joined}])\n",
+        escape_typst_string(heading)
+    ));
+}
+
+fn collect_section_ids(
+    included: &Included,
+    prefixes: &[&str],
+    presentation: &PresentationOverrides,
+) -> Vec<String> {
+    let mut ids: Vec<String> = included
+        .bullets
+        .iter()
+        .filter_map(|b| b.split(':').next().map(str::to_string))
+        .chain(included.entities.iter().cloned())
+        .filter(|id| prefixes.iter().any(|p| id.starts_with(p)))
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids.into_iter()
+        .filter(|id| !is_hidden(presentation, id))
+        .collect()
+}
+
+fn write_credential_line(
+    out: &mut String,
+    id: &str,
+    name: &str,
+    issuer: Option<&str>,
+    date: Option<&str>,
+) {
+    let mut line = format!(
+        "#block-link(\"{}\", [{}])",
+        escape_typst_string(id),
+        escape_typst(name)
+    );
+    if let Some(iss) = issuer {
+        line.push_str(" — ");
+        line.push_str(&escape_typst(iss));
+    }
+    if let Some(d) = date {
+        line.push_str(&format!(" ({})", escape_typst(&format_month_year(d))));
+    }
+    out.push_str(&format!("#text(size: 10pt)[{line}]\\\n"));
 }
 
 fn write_skills_section(
     db: &Db,
     included: &Included,
     presentation: &PresentationOverrides,
-    prefs: &PresentationConfig,
+    prefs: &PresentationSettings,
     out: &mut String,
     map: &mut Vec<DocumentBlock>,
 ) -> Result<()> {
     if included.skills.is_empty() {
         return Ok(());
     }
-    out.push_str("#section-heading(\"Technical Skills\")\n\n");
-    push_block(
-        map,
-        "section/skills",
-        "section",
-        "skills",
-        "Technical Skills",
-    );
+    emit_section_heading("skills", prefs, out, map);
 
     let allowed: Vec<String> = if prefs.skill_headings.is_empty() {
         SKILL_HEADINGS.iter().map(|s| (*s).to_string()).collect()
@@ -520,7 +670,7 @@ fn write_skills_section(
             continue;
         }
         if let Ok(s) = db.get_skill(sid) {
-            let heading = skill_heading(&s, presentation);
+            let heading = resolve_skill_heading(&s, presentation, prefs);
             let display = resolve_text(presentation, sid, &s.name).to_string();
             map.push(DocumentBlock {
                 id: sid.clone(),
@@ -536,34 +686,13 @@ fn write_skills_section(
     }
 
     // Emit in canonical heading order, then any extras.
-    let mut emitted = std::collections::HashSet::new();
     for cat in &allowed {
-        if let Some(names) = by_cat.get(cat) {
-            emitted.insert(cat.clone());
-            let joined = names
-                .iter()
-                .map(|(sid, n)| format!("#block-link(\"{}\", [{}])", escape_typst(sid), escape_typst(n)))
-                .collect::<Vec<_>>()
-                .join(", ");
-            out.push_str(&format!(
-                "#skills-row(\"{}\", [{joined}])\n",
-                escape_typst(cat)
-            ));
+        if let Some(names) = by_cat.remove(cat) {
+            emit_skills_row(out, cat, &names);
         }
     }
     for (cat, names) in &by_cat {
-        if emitted.contains(cat) {
-            continue;
-        }
-        let joined = names
-            .iter()
-            .map(|(sid, n)| format!("#block-link(\"{}\", [{}])", escape_typst(sid), escape_typst(n)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        out.push_str(&format!(
-            "#skills-row(\"{}\", [{joined}])\n",
-            escape_typst(cat)
-        ));
+        emit_skills_row(out, cat, names);
     }
     out.push('\n');
     Ok(())
@@ -573,31 +702,14 @@ fn write_experience_section(
     db: &Db,
     included: &Included,
     presentation: &PresentationOverrides,
+    prefs: &PresentationSettings,
     out: &mut String,
     map: &mut Vec<DocumentBlock>,
 ) -> Result<()> {
-    let mut exp_ids: Vec<String> = included
-        .bullets
-        .iter()
-        .filter_map(|b| b.split(':').next().map(|s| s.to_string()))
-        .filter(|id| id.starts_with("experience/"))
-        .collect();
-    exp_ids.extend(
-        included
-            .entities
-            .iter()
-            .filter(|id| id.starts_with("experience/"))
-            .cloned(),
-    );
-    exp_ids.sort();
-    exp_ids.dedup();
-
+    let exp_ids = collect_section_ids(included, &["experience/"], presentation);
     let mut experiences: Vec<(Experience, Vec<String>)> = exp_ids
         .into_iter()
         .filter_map(|id| {
-            if is_hidden(presentation, &id) {
-                return None;
-            }
             let e = db.get_experience(&id).ok()?;
             let bullets = bullets_for(included, &id, db, presentation, map, "experience");
             if bullets.is_empty() {
@@ -615,14 +727,7 @@ fn write_experience_section(
     if experiences.is_empty() {
         return Ok(());
     }
-    out.push_str("#section-heading(\"Work Experience\")\n\n");
-    push_block(
-        map,
-        "section/experience",
-        "section",
-        "experience",
-        "Work Experience",
-    );
+    emit_section_heading("experience", prefs, out, map);
     for (e, bullets) in &experiences {
         let title = resolve_text(presentation, &e.id, &e.title).to_string();
         push_block(map, &e.id, "entity", "experience", &title);
@@ -635,32 +740,15 @@ fn write_projects_section(
     db: &Db,
     included: &Included,
     presentation: &PresentationOverrides,
+    prefs: &PresentationSettings,
     show_project_type: bool,
     out: &mut String,
     map: &mut Vec<DocumentBlock>,
 ) -> Result<()> {
-    let mut proj_ids: Vec<String> = included
-        .bullets
-        .iter()
-        .filter_map(|b| b.split(':').next().map(|s| s.to_string()))
-        .filter(|id| id.starts_with("projects/") || id.starts_with("project/"))
-        .collect();
-    proj_ids.extend(
-        included
-            .entities
-            .iter()
-            .filter(|id| id.starts_with("projects/") || id.starts_with("project/"))
-            .cloned(),
-    );
-    proj_ids.sort();
-    proj_ids.dedup();
-
+    let proj_ids = collect_section_ids(included, &["projects/", "project/"], presentation);
     let mut projects: Vec<(Project, Vec<String>)> = proj_ids
         .into_iter()
         .filter_map(|id| {
-            if is_hidden(presentation, &id) {
-                return None;
-            }
             let p = db.get_project(&id).ok()?;
             let bullets = bullets_for(included, &id, db, presentation, map, "projects");
             if bullets.is_empty() {
@@ -674,14 +762,7 @@ fn write_projects_section(
     if projects.is_empty() {
         return Ok(());
     }
-    out.push_str("#section-heading(\"Selected Projects\")\n\n");
-    push_block(
-        map,
-        "section/projects",
-        "section",
-        "projects",
-        "Selected Projects",
-    );
+    emit_section_heading("projects", prefs, out, map);
     for (p, bullets) in &projects {
         let name = resolve_text(presentation, &p.id, &p.name).to_string();
         push_block(map, &p.id, "entity", "projects", &name);
@@ -694,6 +775,7 @@ fn write_certs_section(
     db: &Db,
     included: &Included,
     presentation: &PresentationOverrides,
+    prefs: &PresentationSettings,
     out: &mut String,
     map: &mut Vec<DocumentBlock>,
 ) -> Result<()> {
@@ -707,28 +789,141 @@ fn write_certs_section(
     if certs.is_empty() {
         return Ok(());
     }
-    out.push_str("#section-heading(\"Certifications\")\n\n");
-    push_block(
-        map,
-        "section/certifications",
-        "section",
-        "certifications",
-        "Certifications",
-    );
+    emit_section_heading("certifications", prefs, out, map);
     for c in &certs {
         let name = resolve_text(presentation, &c.id, &c.name).to_string();
         push_block(map, &c.id, "entity", "certifications", &name);
-        let mut line = format!("#block-link(\"{}\", [{}])", escape_typst(&c.id), escape_typst(&name));
-        if let Some(issuer) = &c.issuer {
-            line.push_str(" — ");
-            line.push_str(&escape_typst(issuer));
-        }
-        if let Some(date) = &c.date {
-            line.push_str(&format!(" ({})", escape_typst(&format_month_year(date))));
-        }
-        out.push_str(&format!("#text(size: 10pt)[{line}]\\\n"));
+        write_credential_line(out, &c.id, &name, c.issuer.as_deref(), c.date.as_deref());
     }
     out.push('\n');
+    Ok(())
+}
+
+fn write_publications_section(
+    db: &Db,
+    included: &Included,
+    presentation: &PresentationOverrides,
+    prefs: &PresentationSettings,
+    out: &mut String,
+    map: &mut Vec<DocumentBlock>,
+) -> Result<()> {
+    let pub_ids = collect_section_ids(included, &["publications/", "publication/"], presentation);
+    let mut pubs: Vec<(Publication, Vec<String>)> = pub_ids
+        .into_iter()
+        .filter_map(|id| {
+            let p = db.get_publication(&id).ok()?;
+            let bullets = bullets_for(included, &id, db, presentation, map, "publications");
+            Some((p, bullets))
+        })
+        .collect();
+    pubs.sort_by(|a, b| b.0.date.cmp(&a.0.date));
+
+    if pubs.is_empty() {
+        return Ok(());
+    }
+    emit_section_heading("publications", prefs, out, map);
+    for (p, bullets) in &pubs {
+        let title = resolve_text(presentation, &p.id, &p.title).to_string();
+        push_block(map, &p.id, "entity", "publications", &title);
+        if !bullets.is_empty() {
+            let mut stack_parts = Vec::new();
+            if let Some(venue) = &p.venue {
+                if !venue.trim().is_empty() {
+                    stack_parts.push(venue.clone());
+                }
+            }
+            if !p.coauthors.is_empty() {
+                stack_parts.push(format!("With {}", p.coauthors.join(", ")));
+            }
+            let stack = stack_parts.join(" · ");
+            let dates = p
+                .date
+                .as_deref()
+                .map(format_month_year)
+                .unwrap_or_default();
+            let links = p
+                .url
+                .as_deref()
+                .filter(|u| !u.trim().is_empty())
+                .map(|u| typst_link(u, "Paper"))
+                .unwrap_or_default();
+            let bullet_args = bullets
+                .iter()
+                .map(|t| format!("[{t}]"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push_str(&format!(
+                "#project-item(\n  \"{}\",\n  \"{}\",\n  \"{}\",\n  ({bullet_args},),\n  [{}],\n  id: \"{}\",\n)\n\n",
+                escape_typst_string(&title),
+                escape_typst_string(&stack),
+                escape_typst_string(&dates),
+                links,
+                escape_typst_string(&p.id),
+            ));
+        } else {
+            let mut line = format!(
+                "#block-link(\"{}\", [{}])",
+                escape_typst_string(&p.id),
+                escape_typst(&title)
+            );
+            if let Some(venue) = &p.venue {
+                if !venue.trim().is_empty() {
+                    line.push_str(" — ");
+                    line.push_str(&escape_typst(venue));
+                }
+            }
+            if let Some(date) = &p.date {
+                line.push_str(&format!(" ({})", escape_typst(&format_month_year(date))));
+            }
+            if let Some(u) = p.url.as_deref().filter(|u| !u.trim().is_empty()) {
+                line.push_str(" · ");
+                line.push_str(&typst_link(u, "Paper"));
+            }
+            out.push_str(&format!("#text(size: 10pt)[{line}]\\\n"));
+        }
+    }
+    out.push('\n');
+    Ok(())
+}
+
+fn write_classes_section(
+    db: &Db,
+    included: &Included,
+    presentation: &PresentationOverrides,
+    prefs: &PresentationSettings,
+    out: &mut String,
+    map: &mut Vec<DocumentBlock>,
+) -> Result<()> {
+    let mut classes: Vec<Class> = included
+        .entities
+        .iter()
+        .filter(|id| id.starts_with("classes/") || id.starts_with("class/"))
+        .filter(|id| !is_hidden(presentation, id))
+        .filter_map(|id| db.get_class(id).ok())
+        .collect();
+    classes.sort_by(|a, b| a.code.cmp(&b.code));
+    if classes.is_empty() {
+        return Ok(());
+    }
+    emit_section_heading("classes", prefs, out, map);
+    let items: Vec<String> = classes
+        .iter()
+        .map(|cls| {
+            let name = resolve_text(presentation, &cls.id, &cls.name).to_string();
+            let label = if cls.code.trim().is_empty() {
+                name.clone()
+            } else {
+                format!("{}: {name}", cls.code)
+            };
+            push_block(map, &cls.id, "entity", "classes", &name);
+            format!(
+                "#block-link(\"{}\", [{}])",
+                escape_typst_string(&cls.id),
+                escape_typst(&label)
+            )
+        })
+        .collect();
+    out.push_str(&format!("#text(size: 10pt)[{}]\n\n", items.join(", ")));
     Ok(())
 }
 
@@ -736,6 +931,7 @@ fn write_awards_section(
     db: &Db,
     included: &Included,
     presentation: &PresentationOverrides,
+    prefs: &PresentationSettings,
     out: &mut String,
     map: &mut Vec<DocumentBlock>,
 ) -> Result<()> {
@@ -749,26 +945,17 @@ fn write_awards_section(
     if awards.is_empty() {
         return Ok(());
     }
-    out.push_str("#section-heading(\"Awards\")\n\n");
-    push_block(map, "section/awards", "section", "awards", "Awards");
+    emit_section_heading("awards", prefs, out, map);
     for a in &awards {
         let name = resolve_text(presentation, &a.id, &a.name).to_string();
         push_block(map, &a.id, "entity", "awards", &name);
-        let mut line = format!("#block-link(\"{}\", [{}])", escape_typst(&a.id), escape_typst(&name));
-        if let Some(issuer) = &a.issuer {
-            line.push_str(" — ");
-            line.push_str(&escape_typst(issuer));
-        }
-        if let Some(date) = &a.date {
-            line.push_str(&format!(" ({})", escape_typst(&format_month_year(date))));
-        }
-        out.push_str(&format!("#text(size: 10pt)[{line}]\\\n"));
+        write_credential_line(out, &a.id, &name, a.issuer.as_deref(), a.date.as_deref());
     }
     Ok(())
 }
 
-fn write_education(out: &mut String, e: &Education) {
-    let institution = escape_typst(&e.institution);
+fn write_education(out: &mut String, e: &Education, inst_text: &str) {
+    let institution = escape_typst(inst_text);
     let loc = e
         .location
         .as_deref()
@@ -780,11 +967,7 @@ fn write_education(out: &mut String, e: &Education) {
         degree_line.push_str(", Minor in ");
         degree_line.push_str(&escape_typst(minor));
     }
-    let grad = e
-        .graduation
-        .as_deref()
-        .map(|g| escape_typst(g))
-        .unwrap_or_default();
+    let grad = e.graduation.as_deref().map(escape_typst).unwrap_or_default();
     let gpa = e
         .gpa
         .as_ref()
@@ -800,9 +983,18 @@ fn write_education(out: &mut String, e: &Education) {
     };
 
     let left_org = if loc.is_empty() {
-        format!("#block-link(\"{}\", [*{}*])", escape_typst(&e.id), institution)
+        format!(
+            "#block-link(\"{}\", [*{}*])",
+            escape_typst_string(&e.id),
+            institution
+        )
     } else {
-        format!("#block-link(\"{}\", [*{}*]) · {}", escape_typst(&e.id), institution, loc)
+        format!(
+            "#block-link(\"{}\", [*{}*]) · {}",
+            escape_typst_string(&e.id),
+            institution,
+            loc
+        )
     };
 
     out.push_str(&format!(
@@ -820,11 +1012,11 @@ fn write_experience(out: &mut String, e: &Experience, title: &str, bullets: &[St
         .join(", ");
     out.push_str(&format!(
         "#role-item(\n  \"{}\",\n  \"{}\",\n  \"{}\",\n  \"{}\",\n  ({bullet_args},),\n  id: \"{}\",\n)\n\n",
-        escape_typst(title),
-        escape_typst(&e.organization),
-        escape_typst(&loc),
-        escape_typst(&dates),
-        escape_typst(&e.id),
+        escape_typst_string(title),
+        escape_typst_string(&e.organization),
+        escape_typst_string(&loc),
+        escape_typst_string(&dates),
+        escape_typst_string(&e.id),
     ));
 }
 
@@ -864,11 +1056,11 @@ fn write_project(
         .join(", ");
     out.push_str(&format!(
         "#project-item(\n  \"{}\",\n  \"{}\",\n  \"{}\",\n  ({bullet_args},),\n  [{}],\n  id: \"{}\",\n)\n\n",
-        escape_typst(name),
-        escape_typst(&stack),
-        escape_typst(&dates),
+        escape_typst_string(name),
+        escape_typst_string(&stack),
+        escape_typst_string(&dates),
         links,
-        escape_typst(&p.id),
+        escape_typst_string(&p.id),
     ));
 }
 
@@ -911,6 +1103,7 @@ mod tests {
             start_date: None,
             end_date: None,
             employment_type: None,
+            notes: None,
             keywords: vec![],
             tags: vec![],
             exclude: false,
@@ -947,7 +1140,7 @@ mod tests {
         .unwrap();
 
         let tmp = std::env::temp_dir().join("ablebase_render_test");
-        let out = render_selection(&db, "selection/test", &tmp, "default", &Default::default()).unwrap();
+        let out = render_selection(&db, "selection/test", &tmp).unwrap();
         assert_eq!(out.page_count, 1);
         assert!(out.svg.is_some());
         let svg = out.svg.unwrap();
@@ -959,5 +1152,212 @@ mod tests {
             svg.contains("block:experience/demo"),
             "SVG must contain interactive block link for role"
         );
+    }
+
+    #[test]
+    fn renders_presets_custom_titles_and_escaped_quotes() {
+        let db = Db::open_in_memory().unwrap();
+        let mut settings = LibrarySettings::neutral_default();
+        settings.render.paper_size = PaperSize::A4;
+        settings.render.density = Density::Compact;
+        settings.render.font_preset = FontPreset::Serif;
+        settings.render.accent_color = "#1A73E8".into();
+        settings
+            .presentation
+            .section_titles
+            .insert("experience".into(), r#"Core "Field" Experience"#.into());
+        db.upsert_settings(&settings).unwrap();
+
+        db.upsert_job(Job {
+            id: "job/test".into(),
+            title: Some("Role".into()),
+            company: None,
+            source_url: None,
+            jd_text: String::new(),
+            mode: "job".into(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+        db.upsert_profile(Profile {
+            id: "profile".into(),
+            full_name: "Alex Morgan".into(),
+            headline: None,
+            email: None,
+            phone: None,
+            location: None,
+            links: serde_json::json!({"website": "https://example.com"}),
+            summary: None,
+            updated_at: String::new(),
+        })
+        .unwrap();
+        db.upsert_experience(Experience {
+            id: "experience/field".into(),
+            title: r#"Lead "Ops" Specialist"#.into(),
+            organization: "Acme".into(),
+            location: None,
+            start_date: None,
+            end_date: None,
+            employment_type: None,
+            notes: None,
+            keywords: vec![],
+            tags: vec![],
+            exclude: false,
+            sort_hint: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+        db.upsert_bullet(Bullet {
+            id: "experience/field:0".into(),
+            entity_id: "experience/field".into(),
+            entity_kind: "experience".into(),
+            position: 0,
+            text: "Managed $100K budgets & #1 client accounts".into(),
+            exclude: false,
+        })
+        .unwrap();
+        db.upsert_selection(ablebase_core::Selection {
+            id: "selection/custom".into(),
+            job_id: "job/test".into(),
+            label: None,
+            page_target: 1.0,
+            included: Included {
+                section_order: vec!["experience".into()],
+                entities: vec!["experience/field".into()],
+                bullets: vec!["experience/field:0".into()],
+                skills: vec![],
+            },
+            score_snapshot: None,
+            presentation: Default::default(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+
+        let tmp = std::env::temp_dir().join("ablebase_render_custom_test");
+        let out = render_selection(&db, "selection/custom", &tmp).unwrap();
+        assert_eq!(out.page_count, 1);
+        assert!(out.pdf_bytes > 500);
+        assert!(out
+            .document_map
+            .iter()
+            .any(|b| b.id == "section/experience" && b.text == r#"Core "Field" Experience"#));
+    }
+
+    #[test]
+    fn renders_safe_utf8_links_escaped_comments_and_education_overrides() {
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_job(Job {
+            id: "job/edge".into(),
+            title: Some("Role".into()),
+            company: None,
+            source_url: None,
+            jd_text: String::new(),
+            mode: "job".into(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+        db.upsert_profile(Profile {
+            id: "profile".into(),
+            full_name: "Ada // Lovelace".into(),
+            headline: None,
+            email: None,
+            phone: None,
+            location: None,
+            links: serde_json::json!({"": "https://skip.example", "résumé": "https://example.com/cv", "🔗": "https://example.com/emoji"}),
+            summary: None,
+            updated_at: String::new(),
+        })
+        .unwrap();
+        db.upsert_education(Education {
+            id: "education/visible".into(),
+            institution: "State University".into(),
+            location: None,
+            degree: Some("B.S.".into()),
+            minor: None,
+            gpa: None,
+            graduation: None,
+            status: None,
+            notes: None,
+            keywords: vec![],
+            tags: vec![],
+            exclude: false,
+            sort_hint: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+        db.upsert_education(Education {
+            id: "education/hidden".into(),
+            institution: "Hidden College".into(),
+            location: None,
+            degree: None,
+            minor: None,
+            gpa: None,
+            graduation: None,
+            status: None,
+            notes: None,
+            keywords: vec![],
+            tags: vec![],
+            exclude: false,
+            sort_hint: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+        db.upsert_experience(Experience {
+            id: "experience/edge".into(),
+            title: "Engineer".into(),
+            organization: "Acme".into(),
+            location: None,
+            start_date: None,
+            end_date: None,
+            employment_type: None,
+            notes: None,
+            keywords: vec![],
+            tags: vec![],
+            exclude: false,
+            sort_hint: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+        db.upsert_bullet(Bullet {
+            id: "experience/edge:0".into(),
+            entity_id: "experience/edge".into(),
+            entity_kind: "experience".into(),
+            position: 0,
+            text: "Built C++ // Rust /* parser */ with `backticks` and a_b*c=d~e".into(),
+            exclude: false,
+        })
+        .unwrap();
+        let mut pres = PresentationOverrides::default();
+        pres.hidden.push("education/hidden".into());
+        pres.text.insert("education/visible".into(), "State U (Edited)".into());
+        db.upsert_selection(ablebase_core::Selection {
+            id: "selection/edge".into(),
+            job_id: "job/edge".into(),
+            label: None,
+            page_target: 1.0,
+            included: Included {
+                section_order: vec!["education".into(), "experience".into()],
+                entities: vec!["education/visible".into(), "education/hidden".into(), "experience/edge".into()],
+                bullets: vec!["experience/edge:0".into()],
+                skills: vec![],
+            },
+            score_snapshot: None,
+            presentation: pres,
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+
+        let tmp = std::env::temp_dir().join("ablebase_render_edge_test");
+        let out = render_selection(&db, "selection/edge", &tmp).unwrap();
+        assert_eq!(out.page_count, 1);
+        assert!(out.document_map.iter().any(|b| b.id == "education/visible" && b.text.starts_with("State U (Edited)")));
+        assert!(!out.document_map.iter().any(|b| b.id == "education/hidden"));
     }
 }

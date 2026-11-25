@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use ablebase_core::{App, Config, Db, Request};
+use ablebase_core::{App, Db, Request};
 use tempfile::tempdir;
 
 fn workspace_root() -> std::path::PathBuf {
@@ -19,7 +19,6 @@ fn update_library_then_rebuild_resume() {
     std::env::set_var("ABLEBASE_LEXICAL_ONLY", "1");
 
     let mut app = App {
-        config: Config::default(),
         db: Db::open_in_memory().expect("db"),
     };
 
@@ -35,7 +34,7 @@ fn update_library_then_rebuild_resume() {
     // Update library: add a skill an agent would upsert mid-loop.
     handle(
         &mut app,
-        r#"{"schema_version":0,"command":"entity.upsert","params":{"kind":"skill","entity":{"id":"skills/languages/sql","name":"SQL","category":"languages","keywords":["sql","postgresql"],"tags":[]}}}"#,
+        r#"{"schema_version":1,"command":"entity.upsert","params":{"kind":"skill","entity":{"id":"skills/languages/sql","name":"SQL","category":"languages","keywords":["sql","postgresql"],"tags":[]}}}"#,
     );
 
     let pack = ablebase_optimize::pack_job(&app.db, "job/demo-data-engineer", 1.0, None)
@@ -46,15 +45,9 @@ fn update_library_then_rebuild_resume() {
     );
 
     let out = tempdir().expect("tempdir");
-    let prefs = app.config.render.presentation.clone();
-    let rendered = ablebase_render::render_selection(
-        &app.db,
-        "selection/job/demo-data-engineer",
-        out.path(),
-        "default",
-        &prefs,
-    )
-    .expect("render after update");
+    let rendered =
+        ablebase_render::render_selection(&app.db, "selection/job/demo-data-engineer", out.path())
+            .expect("render after update");
 
     assert_eq!(rendered.page_count, 1);
     assert!(rendered.pdf_path.is_file(), "pdf_path must exist on disk");
@@ -69,7 +62,7 @@ fn update_library_then_rebuild_resume() {
 
     let listed = app
         .handle(Request {
-            schema_version: 0,
+            schema_version: 1,
             id: None,
             command: "entity.get".into(),
             params: serde_json::json!({

@@ -1,5 +1,5 @@
 //! On Windows, download Microsoft's onnxruntime.dll for ort `load-dynamic`.
-//! Cached under LOCALAPPDATA/skillsbase/onnxruntime/<ver>/.
+//! Cached under LOCALAPPDATA/ablebase/onnxruntime/<ver>/.
 
 use std::env;
 use std::fs;
@@ -41,17 +41,12 @@ fn main() {
     }
 
     println!("cargo:rustc-env=ABLEBASE_ORT_DLL={}", dll_cached.display());
-    println!("cargo:rustc-env=SKILLSBASE_ORT_DLL={}", dll_cached.display());
 }
 
 fn cache_dir() -> PathBuf {
     let base = env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(".ablebase"));
-    let old = base.join("skillsbase").join("onnxruntime").join(ORT_VERSION);
-    if old.join("onnxruntime.dll").is_file() {
-        return old;
-    }
     base.join("ablebase")
         .join("onnxruntime")
         .join(ORT_VERSION)

@@ -13,7 +13,6 @@ use crate::error::{Error, Result};
 use crate::models::*;
 
 const MANIFEST: &str = "ablebase-library.json";
-const LEGACY_MANIFEST: &str = "skillsbase-library.json";
 const FORMAT_VERSION: i64 = 1;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -34,11 +33,19 @@ pub struct LibraryBundle {
     #[serde(default)]
     pub certifications: Vec<Certification>,
     #[serde(default)]
+    pub classes: Vec<Class>,
+    #[serde(default)]
+    pub publications: Vec<Publication>,
+    #[serde(default)]
     pub bullets: Vec<Bullet>,
+    #[serde(default)]
+    pub links: Vec<EntityLink>,
     #[serde(default)]
     pub jobs: Vec<Job>,
     #[serde(default)]
     pub selections: Vec<Selection>,
+    #[serde(default)]
+    pub settings: Option<LibrarySettings>,
 }
 
 impl Db {
@@ -52,7 +59,10 @@ impl Db {
             skills: self.list_skills()?,
             awards: self.list_awards()?,
             certifications: self.list_certifications()?,
+            classes: self.list_classes()?,
+            publications: self.list_publications()?,
             bullets: self.list_bullets(None)?,
+            links: self.list_entity_links(None)?,
             jobs: if include_jobs {
                 self.list_jobs()?
             } else {
@@ -63,61 +73,130 @@ impl Db {
             } else {
                 vec![]
             },
+            settings: Some(self.get_settings()?),
         })
     }
 
-    pub fn import_library_bundle(&self, bundle: &LibraryBundle, mode: ImportMode) -> Result<usize> {
+    pub fn import_library_bundle(
+        &self,
+        bundle: &LibraryBundle,
+        mode: ImportMode,
+        include_settings: Option<bool>,
+    ) -> Result<usize> {
         if bundle.format_version != FORMAT_VERSION {
             return Err(Error::InvalidParams(format!(
                 "unsupported library format_version: {}",
                 bundle.format_version
             )));
         }
-        if mode == ImportMode::Replace {
-            self.clear_library()?;
+        let validated_settings = match &bundle.settings {
+            Some(s) => {
+                let mut cloned = s.clone();
+                cloned.normalize_and_validate()?;
+                Some(cloned)
+            }
+            None => None,
+        };
+
+        self.with_savepoint("ablebase_import", || {
+            if mode == ImportMode::Replace {
+                self.clear_library()?;
+                match &validated_settings {
+                    Some(s) => {
+                        self.upsert_settings(s)?;
+                    }
+                    None => {
+                        self.delete_settings()?;
+                    }
+                }
+            } else if let Some(s) = &validated_settings {
+                let should_apply = match include_settings {
+                    Some(flag) => flag,
+                    None => !self.has_settings()?,
+                };
+                if should_apply {
+                    self.upsert_settings(s)?;
+                }
+            }
+
+            let mut n = 0usize;
+            if let Some(p) = &bundle.profile {
+                self.upsert_profile(p.clone())?;
+                n += 1;
+            }
+            for e in &bundle.experience {
+                self.upsert_experience(e.clone())?;
+                n += 1;
+            }
+            for e in &bundle.education {
+                self.upsert_education(e.clone())?;
+                n += 1;
+            }
+            for e in &bundle.projects {
+                self.upsert_project(e.clone())?;
+                n += 1;
+            }
+            for e in &bundle.skills {
+                self.upsert_skill(e.clone())?;
+                n += 1;
+            }
+            for e in &bundle.awards {
+                self.upsert_award(e.clone())?;
+                n += 1;
+            }
+            for e in &bundle.certifications {
+                self.upsert_certification(e.clone())?;
+                n += 1;
+            }
+            for e in &bundle.classes {
+                self.upsert_class(e.clone())?;
+                n += 1;
+            }
+            for e in &bundle.publications {
+                self.upsert_publication(e.clone())?;
+                n += 1;
+            }
+            for e in &bundle.bullets {
+                self.upsert_bullet(e.clone())?;
+                n += 1;
+            }
+            for l in &bundle.links {
+                self.upsert_entity_link(l.clone())?;
+                n += 1;
+            }
+            for e in &bundle.jobs {
+                self.upsert_job(e.clone())?;
+                n += 1;
+            }
+            for e in &bundle.selections {
+                self.upsert_selection(e.clone())?;
+                n += 1;
+            }
+            Ok(n)
+        })
+    }
+
+    fn with_savepoint<T>(&self, name: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.conn()
+            .execute_batch(&format!("SAVEPOINT {name};"))
+            .map_err(Error::from)?;
+        match f() {
+            Ok(val) => match self.conn().execute_batch(&format!("RELEASE SAVEPOINT {name};")) {
+                Ok(()) => Ok(val),
+                Err(e) => {
+                    let _ = self.conn().execute_batch(&format!(
+                        "ROLLBACK TO SAVEPOINT {name}; RELEASE SAVEPOINT {name};"
+                    ));
+                    Err(Error::from(e))
+                }
+            },
+            Err(err) => {
+                let _ = self.conn().execute_batch(&format!(
+                    "ROLLBACK TO SAVEPOINT {name}; RELEASE SAVEPOINT {name};"
+                ));
+                Err(err)
+            }
         }
-        let mut n = 0usize;
-        if let Some(p) = &bundle.profile {
-            self.upsert_profile(p.clone())?;
-            n += 1;
-        }
-        for e in &bundle.experience {
-            self.upsert_experience(e.clone())?;
-            n += 1;
-        }
-        for e in &bundle.education {
-            self.upsert_education(e.clone())?;
-            n += 1;
-        }
-        for e in &bundle.projects {
-            self.upsert_project(e.clone())?;
-            n += 1;
-        }
-        for e in &bundle.skills {
-            self.upsert_skill(e.clone())?;
-            n += 1;
-        }
-        for e in &bundle.awards {
-            self.upsert_award(e.clone())?;
-            n += 1;
-        }
-        for e in &bundle.certifications {
-            self.upsert_certification(e.clone())?;
-            n += 1;
-        }
-        for e in &bundle.bullets {
-            self.upsert_bullet(e.clone())?;
-            n += 1;
-        }
-        for e in &bundle.jobs {
-            self.upsert_job(e.clone())?;
-            n += 1;
-        }
-        for e in &bundle.selections {
-            self.upsert_selection(e.clone())?;
-            n += 1;
-        }
-        Ok(n)
     }
 
     fn clear_library(&self) -> Result<()> {
@@ -127,6 +206,8 @@ impl Db {
             "job",
             "entity_link",
             "bullet",
+            "publication",
+            "class",
             "certification",
             "award",
             "skill",
@@ -227,28 +308,24 @@ pub fn export_zip(db: &Db, path: &Path, include_jobs: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn import_zip(db: &Db, path: &Path, mode: ImportMode) -> Result<usize> {
+pub fn import_zip(
+    db: &Db,
+    path: &Path,
+    mode: ImportMode,
+    include_settings: Option<bool>,
+) -> Result<usize> {
     let file = File::open(path).map_err(|e| Error::Internal(e.to_string()))?;
     let mut zip = ZipArchive::new(file).map_err(|e| Error::Internal(e.to_string()))?;
-    let manifest_name = if zip.by_name(MANIFEST).is_ok() {
-        MANIFEST
-    } else if zip.by_name(LEGACY_MANIFEST).is_ok() {
-        LEGACY_MANIFEST
-    } else {
-        return Err(Error::InvalidParams(format!(
-            "zip missing {MANIFEST} or {LEGACY_MANIFEST}"
-        )));
-    };
     let mut entry = zip
-        .by_name(manifest_name)
-        .map_err(|e| Error::InvalidParams(format!("zip missing {manifest_name}: {e}")))?;
+        .by_name(MANIFEST)
+        .map_err(|e| Error::InvalidParams(format!("zip missing {MANIFEST}: {e}")))?;
     let mut buf = String::new();
     entry
         .read_to_string(&mut buf)
         .map_err(|e| Error::Internal(e.to_string()))?;
     let bundle: LibraryBundle =
         serde_json::from_str(&buf).map_err(|e| Error::InvalidParams(e.to_string()))?;
-    db.import_library_bundle(&bundle, mode)
+    db.import_library_bundle(&bundle, mode, include_settings)
 }
 
 #[cfg(test)]
@@ -295,6 +372,7 @@ mod tests {
             expires: Some("2028-03".into()),
             credential_id: Some("AWS-CCP-DEMO-0001".into()),
             url: None,
+            notes: None,
             keywords: vec!["aws".into()],
             tags: vec![],
             exclude: false,
@@ -303,14 +381,20 @@ mod tests {
             updated_at: String::new(),
         })
         .unwrap();
+        db.upsert_entity_link(EntityLink {
+            from_id: "certifications/aws-cloud-practitioner".into(),
+            to_id: "skills/languages/python".into(),
+            rel: "skills".into(),
+        })
+        .unwrap();
 
         let dir = tempdir().unwrap();
         let path = dir.path().join("lib.zip");
         export_zip(&db, &path, false).unwrap();
 
         let db2 = Db::open_in_memory().unwrap();
-        let n = import_zip(&db2, &path, ImportMode::Replace).unwrap();
-        assert!(n >= 3);
+        let n = import_zip(&db2, &path, ImportMode::Replace, None).unwrap();
+        assert!(n >= 4);
         assert_eq!(db2.get_profile().unwrap().full_name, "Alex");
         assert_eq!(
             db2.get_skill("skills/languages/python").unwrap().name,
@@ -323,5 +407,37 @@ mod tests {
                 .as_deref(),
             Some("Amazon Web Services")
         );
+        assert_eq!(db2.list_entity_links(None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn zip_preserves_and_merges_settings() {
+        let db = Db::open_in_memory().unwrap();
+        let mut settings = LibrarySettings::preset("tech-starter").unwrap();
+        settings.render.paper_size = PaperSize::A4;
+        settings.render.accent_color = "#224466".into();
+        db.upsert_settings(&settings).unwrap();
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("with_settings.zip");
+        export_zip(&db, &path, false).unwrap();
+
+        // Replace into fresh DB imports settings
+        let db_replace = Db::open_in_memory().unwrap();
+        import_zip(&db_replace, &path, ImportMode::Replace, None).unwrap();
+        assert_eq!(db_replace.get_settings().unwrap(), settings);
+
+        // Merge into DB with existing settings preserves existing unless include_settings=true
+        let db_merge = Db::open_in_memory().unwrap();
+        let mut existing = LibrarySettings::neutral_default();
+        existing.render.font_preset = FontPreset::Serif;
+        db_merge.upsert_settings(&existing).unwrap();
+
+        import_zip(&db_merge, &path, ImportMode::Merge, None).unwrap();
+        assert_eq!(db_merge.get_settings().unwrap().render.font_preset, FontPreset::Serif);
+        assert_eq!(db_merge.get_settings().unwrap().render.paper_size, PaperSize::UsLetter);
+
+        import_zip(&db_merge, &path, ImportMode::Merge, Some(true)).unwrap();
+        assert_eq!(db_merge.get_settings().unwrap(), settings);
     }
 }
