@@ -1,4 +1,4 @@
-//! JSON zip library import/export — docs/technical.md / docs/cli.md
+//! JSON zip library import/export — docs/cli.md / docs/schema.md
 
 use std::fs::File;
 use std::io::{Read, Write};

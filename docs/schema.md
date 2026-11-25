@@ -1,59 +1,45 @@
-# SQLite Schema Sketch (V1)
+# SQLite Schema
 
-Single SQLite file as source of truth: library + jobs + selections + renders. Primary keys are **stable string slugs** (paths like `experience/acme-intern`).
+Single SQLite file (`library.db`) storing library evidence, settings, jobs, selections, and render records. Primary keys are stable string slugs (e.g. `experience/acme-intern`). Schema initializes directly at `meta.schema_version = '5'` via `crates/ablebase-core/migrations/001_init.sql`, with WAL mode and `busy_timeout` enabled.
 
 ## Conventions
 
-| Rule | Detail |
-|---|---|
-| PK | `TEXT` slug, unique globally across entity kinds |
-| Soft flags | `exclude` INTEGER 0/1 — never invent; user may hide from packer |
-| Timestamps | ISO-8601 UTC text (`created_at`, `updated_at`) |
-| JSON columns | Only for open lists that stay small (keywords, links, contact URLs) — prefer child tables when queried |
-| Schema | `001_init.sql` initializes SQLite at `meta.schema_version = '5'` |
-| WAL | Enable when desktop + CLI share the file; `busy_timeout` set |
+- **Primary keys:** globally unique `TEXT` slugs.
+- **Visibility:** `exclude INTEGER NOT NULL DEFAULT 0` hides an item from both resume scoring/packing and `export-site` (unless `--include-excluded`).
+- **Timestamps:** ISO-8601 UTC text (`created_at`, `updated_at`); omitted on API upserts are auto-populated.
+- **API vs SQL fields:** CLI/API JSON uses friendly field names (`keywords`, `tags`, `links`, `coauthors`) rather than SQL `*_json` column names.
 
-Domain V1 entities: **Profile**, **Experience**, **Education**, **Projects**, **Skills**, **Awards**, **Certifications**, **Classes**, **Publications**.
+## Core Tables
 
-## Meta
+### `meta` & Settings
 
 ```sql
 CREATE TABLE meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
--- Schema initializes directly at schema_version = '5'.
+-- schema_version = '5'; optional key 'library_settings' holds serialized LibrarySettings JSON.
 ```
 
-## Profile (singleton)
+### `profile` (singleton)
 
 ```sql
 CREATE TABLE profile (
-  id           TEXT PRIMARY KEY CHECK (id = 'profile'),
-  full_name    TEXT NOT NULL,
-  headline     TEXT,
-  email        TEXT,
-  phone        TEXT,
-  location     TEXT,
-  links_json   TEXT NOT NULL DEFAULT '{}',  -- {github, linkedin, website, ...}
-  summary      TEXT,
-  updated_at   TEXT NOT NULL
+  id         TEXT PRIMARY KEY CHECK (id = 'profile'),
+  full_name  TEXT NOT NULL,
+  headline   TEXT,
+  email      TEXT,
+  phone      TEXT,
+  location   TEXT,
+  links_json TEXT NOT NULL DEFAULT '{}',
+  summary    TEXT,
+  updated_at TEXT NOT NULL
 );
 ```
 
-## Shared entity columns
+### Evidence Tables
 
-Experience, education, projects, skills, awards, certifications, classes, and publications share:
-
-- `id TEXT PRIMARY KEY` — slug
-- `name` / role title fields (kind-specific)
-- `keywords_json TEXT` — JSON array of strings
-- `tags_json TEXT` — JSON array (editorial; not required for scoring)
-- `exclude INTEGER NOT NULL DEFAULT 0` — hide from both **resume scoring/packing** and **site export** (unless `--include-excluded` is passed)
-- optional `notes TEXT` — prose for wiki/export (and keyword matching); not resume bullets (schema 5+)
-- `created_at`, `updated_at`
-
-### Experience
+All evidence entities share `keywords_json`, `tags_json`, `exclude`, optional `notes`, `sort_hint`, `created_at`, and `updated_at`.
 
 ```sql
 CREATE TABLE experience (
@@ -72,20 +58,16 @@ CREATE TABLE experience (
   created_at      TEXT NOT NULL,
   updated_at      TEXT NOT NULL
 );
-```
 
-### Education
-
-```sql
 CREATE TABLE education (
-  id             TEXT PRIMARY KEY,  -- education/...
+  id             TEXT PRIMARY KEY,   -- education/...
   institution    TEXT NOT NULL,
   location       TEXT,
   degree         TEXT,
   minor          TEXT,
   gpa            TEXT,
-  graduation     TEXT,              -- expected or conferred year/month
-  status         TEXT,              -- in-progress, conferred, ...
+  graduation     TEXT,
+  status         TEXT,
   notes          TEXT,
   keywords_json  TEXT NOT NULL DEFAULT '[]',
   tags_json      TEXT NOT NULL DEFAULT '[]',
@@ -94,15 +76,11 @@ CREATE TABLE education (
   created_at     TEXT NOT NULL,
   updated_at     TEXT NOT NULL
 );
-```
 
-### Projects
-
-```sql
 CREATE TABLE project (
-  id             TEXT PRIMARY KEY,  -- projects/...
+  id             TEXT PRIMARY KEY,   -- projects/...
   name           TEXT NOT NULL,
-  project_type   TEXT,              -- personal, academic, professional
+  project_type   TEXT,               -- personal, academic, professional
   status         TEXT,
   date           TEXT,
   url            TEXT,
@@ -115,17 +93,11 @@ CREATE TABLE project (
   created_at     TEXT NOT NULL,
   updated_at     TEXT NOT NULL
 );
-```
 
-### Skills (tools merged)
-
-Skills and tools share the `skill` table with optional `category` and `skill_kind` (`skill` | `tool`).
-
-```sql
 CREATE TABLE skill (
-  id             TEXT PRIMARY KEY,  -- skills/... or migrated tools/...
+  id             TEXT PRIMARY KEY,   -- skills/... or tools/...
   name           TEXT NOT NULL,
-  category       TEXT,              -- languages, devops, databases, ...
+  category       TEXT,               -- languages, devops, databases, ...
   skill_kind     TEXT NOT NULL DEFAULT 'skill',  -- skill | tool
   years          REAL,
   started        TEXT,
@@ -137,15 +109,9 @@ CREATE TABLE skill (
   created_at     TEXT NOT NULL,
   updated_at     TEXT NOT NULL
 );
-```
 
-### Awards
-
-Honors, competitions, and scholarships (`awards/*`), with optional `issuer`.
-
-```sql
 CREATE TABLE award (
-  id             TEXT PRIMARY KEY,  -- awards/...
+  id             TEXT PRIMARY KEY,   -- awards/...
   name           TEXT NOT NULL,
   issuer         TEXT,
   date           TEXT,
@@ -157,21 +123,15 @@ CREATE TABLE award (
   created_at     TEXT NOT NULL,
   updated_at     TEXT NOT NULL
 );
-```
 
-### Certifications
-
-Own category — not awards. Slugs `certifications/...`.
-
-```sql
 CREATE TABLE certification (
-  id             TEXT PRIMARY KEY,  -- certifications/...
+  id             TEXT PRIMARY KEY,   -- certifications/...
   name           TEXT NOT NULL,
   issuer         TEXT,
-  date           TEXT,              -- earned / issued
-  expires        TEXT,              -- optional
-  credential_id  TEXT,              -- optional exam/credential number
-  url            TEXT,              -- verification / badge URL
+  date           TEXT,
+  expires        TEXT,
+  credential_id  TEXT,
+  url            TEXT,
   notes          TEXT,
   keywords_json  TEXT NOT NULL DEFAULT '[]',
   tags_json      TEXT NOT NULL DEFAULT '[]',
@@ -180,13 +140,9 @@ CREATE TABLE certification (
   created_at     TEXT NOT NULL,
   updated_at     TEXT NOT NULL
 );
-```
 
-### Classes
-
-```sql
 CREATE TABLE class (
-  id             TEXT PRIMARY KEY,  -- classes/...
+  id             TEXT PRIMARY KEY,   -- classes/...
   code           TEXT NOT NULL,
   name           TEXT NOT NULL,
   semester       TEXT,
@@ -199,13 +155,9 @@ CREATE TABLE class (
   created_at     TEXT NOT NULL,
   updated_at     TEXT NOT NULL
 );
-```
 
-### Publications
-
-```sql
 CREATE TABLE publication (
-  id             TEXT PRIMARY KEY,  -- publications/...
+  id             TEXT PRIMARY KEY,   -- publications/...
   title          TEXT NOT NULL,
   pub_type       TEXT,
   venue          TEXT,
@@ -222,41 +174,33 @@ CREATE TABLE publication (
 );
 ```
 
-## Bullets
+### `bullet` & `entity_link`
 
 ```sql
 CREATE TABLE bullet (
-  id           TEXT PRIMARY KEY,     -- stable slug or entity_id + index key
-  entity_id    TEXT NOT NULL,        -- experience|project|education|award|certification|publication
+  id           TEXT PRIMARY KEY,     -- entity_id:position or slug
+  entity_id    TEXT NOT NULL,
   entity_kind  TEXT NOT NULL,        -- experience | project | education | award | certification | publication
-  position     INTEGER NOT NULL,     -- 0-based order within entity
+  position     INTEGER NOT NULL,     -- 0-based order
   text         TEXT NOT NULL,
   exclude      INTEGER NOT NULL DEFAULT 0,
   UNIQUE (entity_id, position)
 );
 CREATE INDEX idx_bullet_entity ON bullet(entity_id);
-```
 
-Scoring refs use `entity_id:position`.
-
-## Entity links
-
-Directed links between library entities (experience → skills, project → skills, …).
-
-```sql
 CREATE TABLE entity_link (
   from_id   TEXT NOT NULL,
   to_id     TEXT NOT NULL,
-  rel       TEXT NOT NULL DEFAULT 'related',  -- related | skill | ...
+  rel       TEXT NOT NULL DEFAULT 'related',
   PRIMARY KEY (from_id, to_id, rel)
 );
 ```
 
-## Jobs / selections / renders
+### Jobs, Selections, & Renders
 
 ```sql
 CREATE TABLE job (
-  id           TEXT PRIMARY KEY,     -- job slug
+  id           TEXT PRIMARY KEY,
   title        TEXT,
   company      TEXT,
   source_url   TEXT,
@@ -267,18 +211,15 @@ CREATE TABLE job (
 );
 
 CREATE TABLE selection (
-  id              TEXT PRIMARY KEY,
-  job_id          TEXT NOT NULL REFERENCES job(id) ON DELETE CASCADE,
-  label           TEXT,
-  page_target     REAL NOT NULL DEFAULT 1.0,
-  -- frozen packer output
-  included_json   TEXT NOT NULL DEFAULT '{}',
-  -- { entities: [...], bullets: [...], skills: [...], section_order: [...] }
-  score_snapshot  TEXT,              -- optional JSON ScoreResult for audit
-  -- one-resume presentation overrides (resume.edit scope=once); see PresentationOverrides
+  id                TEXT PRIMARY KEY,
+  job_id            TEXT NOT NULL REFERENCES job(id) ON DELETE CASCADE,
+  label             TEXT,
+  page_target       REAL NOT NULL DEFAULT 1.0,
+  included_json     TEXT NOT NULL DEFAULT '{}',
+  score_snapshot    TEXT,
   presentation_json TEXT NOT NULL DEFAULT '{}',
-  created_at      TEXT NOT NULL,
-  updated_at      TEXT NOT NULL
+  created_at        TEXT NOT NULL,
+  updated_at        TEXT NOT NULL
 );
 CREATE INDEX idx_selection_job ON selection(job_id);
 
@@ -286,23 +227,15 @@ CREATE TABLE render (
   id            TEXT PRIMARY KEY,
   selection_id  TEXT NOT NULL REFERENCES selection(id) ON DELETE CASCADE,
   template_id   TEXT NOT NULL DEFAULT 'default',
-  pdf_path      TEXT,                -- under app data dir
+  pdf_path      TEXT,
   page_count    INTEGER,
-  typst_hash    TEXT,                -- input fingerprint for reproducibility
+  typst_hash    TEXT,
   created_at    TEXT NOT NULL
 );
 CREATE INDEX idx_render_selection ON render(selection_id);
 ```
 
-## Interchange note
-
-JSON zip export (`format_version: 1`, manifest `ablebase-library.json`) mirrors library tables including `entity_link` and `settings`; optional `include_jobs` adds jobs/selections. Import upserts by slug (`merge` | `replace`). On `replace`, tables are cleared then re-imported from the zip atomically. JSON Resume ingress is deferred.
-
-## API JSON vs SQL columns
-
-CLI/API entity objects use friendly field names (`keywords`, `tags`, `links`) while SQLite stores `keywords_json` / `tags_json` / `links_json`. Prefer the friendly names in docs and fixtures.
-
-### PresentationOverrides (`presentation_json`)
+### `PresentationOverrides` (`presentation_json`)
 
 ```json
 {
@@ -314,19 +247,6 @@ CLI/API entity objects use friendly field names (`keywords`, `tags`, `links`) wh
 }
 ```
 
-Resolve order for display: selection override → library `settings` (`meta` key `'library_settings'`) → built-in defaults → library text.
+## Zip Interchange
 
-## Surface coverage (schema 5+)
-
-| Kind / field | Library API | Desktop UI | Resume score/pack/render | Site export |
-|---|---|---|---|---|
-| Experience…certification | yes | yes | yes | yes (`!exclude`) |
-| Class / publication | yes | yes | yes | yes (`!exclude`) |
-| `notes` / `exclude` | yes | yes | `exclude` filters | yes (`exclude` filters unless `--include-excluded`) |
-| `settings` (`meta`) | yes (`settings.*`) | yes (**Settings** tab) | yes (via library defaults) | n/a |
-
-## Out of schema (V1)
-
-- Free-text `bounds.strict`
-- Multi-user / cloud sync
-- Arbitrary user-authored Typst templates inside SQLite
+`library.export` / `library.import` read and write zip archives (`format_version: 1`, manifest `ablebase-library.json`) containing all library entities, `bullets`, `links`, optional `settings`, and optional `jobs` + `selections`. Imports validate the full bundle upfront and execute inside a SQLite savepoint (`merge` upserts by slug; `replace` clears and repopulates tables atomically).

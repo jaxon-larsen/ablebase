@@ -1,29 +1,26 @@
-# System Architecture: Ablebase
+# System Architecture & Configuration
 
-> Living architecture. Update when boundaries change. Cite source when code exists.
+Ablebase is a **local evidence library** and **tailored resume builder**:
 
-## High-level overview
-
-Ablebase is a **local evidence library** that can **build a job-tailored resume**:
-
-- **Library first** — profile, experience, education, projects, skills, awards, certifications, classes, and publications
-- **Build resume** — layout (+ file kind later) + job description → score → pack (page budget) → Typst PDF
-- **Edit resume** — SVG/PDF preview + document map; edit a block with scope `once` (selection presentation) or `library`; recompile
-- **CLI / JSON API** — same capabilities for humans, scripts, and future LLM agents (see [cli.md](cli.md))
-- **Desktop** — Tauri 2 + SvelteKit (`apps/desktop`): library UI + Build resume + click-to-edit
-- **Site export** — public graph JSON (+ optional resume PDFs) for portfolio sites
-- **No in-app LLM** — local deterministic + optional embedding ranking only
+- **Library (`ablebase-core`):** SQLite-backed evidence store (`profile`, `experience`, `education`, `project`, `skill`, `award`, `certification`, `class`, `publication`, `bullet`, `entity_link`), zip interchange (`library.export` / `library.import`), and public portfolio snapshot export (`site.export`).
+- **Scoring (`ablebase-core`):** Hybrid lexical + `all-MiniLM-L6-v2` relevance ranking against job descriptions ([scoring.md](scoring.md)).
+- **Packer (`ablebase-optimize`):** Calibrated greedy page-budget selection emitting `selection` rows ([packer.md](packer.md)).
+- **Render (`ablebase-render`):** In-process Typst 0.15 compiler producing PDF + document map + SVG preview; `render` rows track output paths and input hashes.
+- **Automation (`ablebase-cli`):** JSON stdin/stdout API plus thin subcommand wrappers ([cli.md](cli.md)).
+- **Desktop (`apps/desktop`):** Tauri 2 + SvelteKit shell calling the same engine.
 
 ```mermaid
 flowchart TB
-  Desktop[Tauri Svelte UI]
+  Desktop[Tauri + SvelteKit UI]
   CLI[ablebase-cli]
   Core[ablebase-core]
   Opt[ablebase-optimize]
   Rend[ablebase-render]
-  DB[(SQLite library)]
+  DB[(SQLite library.db)]
 
   Desktop --> Core
+  Desktop --> Opt
+  Desktop --> Rend
   CLI --> Core
   CLI --> Opt
   CLI --> Rend
@@ -32,22 +29,60 @@ flowchart TB
   Rend --> Core
 ```
 
-## Domain boundaries
+## Resume Data Flow
 
-- **Library (`ablebase-core`):** durable evidence + `exclude`; slug PKs — see [schema.md](schema.md)
-- **Score / pack (`ablebase-optimize` + core scoring):** JD relevance → greedy selection under page budget
-- **Selection:** which entities/bullets/skills appear for a job + optional `presentation` overrides (same SQLite file)
-- **Render (`ablebase-render`):** Typst in-process → PDF + document map under `--out` / `out_dir`; `render` rows store paths
-- **Config:** Per-library `settings` inside `library.db` (presentation, layout presets, skill categories, scoring rules); host `state.json` for `last_db_path` — see [config.md](config.md)
+1. Provide a JD (or `general` mode) via Desktop or CLI.
+2. `score` ranks bullets, entities, and skills (hybrid MiniLM when available, otherwise lexical fallback).
+3. `pack` fills the calibrated block budget into a `selection` ([packer.md](packer.md)).
+4. Optional curation updates inclusion (`selection.patch`) or wording/headings (`resume.edit` with scope `once` or `library`).
+5. `render` compiles Typst into a PDF and `*.map.json` document map.
 
-## Data flow (create / edit resume)
+<a id="host-db-discovery"></a>
+## Configuration & Host Discovery
 
-1. User/agent provides JD text (or general/portfolio mode).
-2. `score` ranks bullets/entities/skills via hybrid MiniLM when available, else local-heuristic (see [scoring.md](scoring.md)).
-3. `pack` greedily fills calibrated block budget → `Selection` ([packer.md](packer.md)).
-4. User may toggle inclusion (`selection.patch`) or edit text/presentation (`resume.edit` with `once` \| `library`).
-5. `render` compiles Typst → PDF and emits a **document map** for outline / future PDF hit-testing.
+There is no `ablebase.toml` file. Library preferences travel inside the SQLite database (`meta['library_settings']`), while the host remembers the last active database path.
 
-Presentation resolve: selection override (`presentation_json`) → library `settings` (`library.db`) → built-in defaults → library text.
+### Active DB Resolution Order
 
-Desktop Phase 4: SVG/PDF preview + outline (from document map) → edit pane → `resume.edit` → re-render.
+Both Desktop and CLI resolve the active database in this order:
+
+1. Explicit override: `--db <path>` (CLI) or **Open…** / **New…** (Desktop)
+2. `ABLEBASE_DB` environment variable
+3. Host pointer `%LOCALAPPDATA%\ablebase\state.json` (`last_db_path`, if the file exists)
+4. Platform app-data default (`%APPDATA%\ablebase\library.db` on Windows)
+
+Opening or creating a library in Desktop updates `state.json`.
+
+### Preference Precedence
+
+Settings resolve **later wins**:
+
+1. **Neutral built-in defaults** (fresh databases without `library_settings`)
+2. **Per-library `LibrarySettings`** inside `library.db` (`settings.get` / `settings.set` / `settings.preset` / Desktop **Settings**)
+3. **Per-selection `presentation_json`** (`resume.edit` scope `once`) + explicit pack flags (`--pages`)
+
+### `LibrarySettings` Reference (`meta['library_settings']`)
+
+| Group | Key | Type / Values | Neutral Default | Notes |
+|---|---|---|---|---|
+| `pack` | `page_target` | float (`0.5..=10.0`) | `1.0` | Soft target pages |
+| `render` | `template` | `"default"` | `"default"` | Built-in calibrated Typst template |
+| `render` | `paper_size` | `"us-letter"` \| `"a4"` | `"us-letter"` | Page dimensions |
+| `render` | `density` | `"compact"` \| `"standard"` \| `"spacious"` | `"standard"` | Margin and spacing preset |
+| `render` | `font_preset` | `"sans"` \| `"serif"` | `"sans"` | Built-in Typst font stack |
+| `render` | `accent_color` | hex `#RRGGBB` | `"#0B57D0"` | Link highlight color |
+| `presentation` | `section_order` | string[] | education → skills → experience → projects → publications → classes → certifications → awards | Section order |
+| `presentation` | `section_titles` | map<section, string> | `{}` | Custom section heading overrides |
+| `presentation` | `skill_headings` | string[] | `["Languages", "Libraries", "Tools", "Platforms", "Other"]` | Allowed resume skill headings |
+| `presentation` | `category_map` | map<category, heading> | `{}` | Maps `skill.category` → heading (else case-insensitive match or `"Other"`) |
+| `presentation` | `skill_heading_overrides` | map<skill_id, heading> | `{}` | Permanent per-skill heading overrides |
+| `presentation` | `show_project_type` | bool | `false` | Show `project_type` under project title |
+| `scoring` | `aliases` | map<string, string> | `{}` | Canonical synonym map |
+| `scoring` | `downrank_soft_roles` | bool | `false` | Dampen tagged/soft items on technical JDs |
+| `scoring` | `downranked_tags` | string[] | `[]` | Tags dampened when enabled |
+| `scoring` | `soft_markers` | string[] | `[]` | Title/name/bullet markers dampened when enabled |
+| `scoring` | `technical_jd_markers` | string[] | `[]` | JD cues enabling soft-role dampening |
+| `scoring` | `common_missing_terms` | string[] | `[]` | Diagnostic watchlist for `missing_critical_terms` |
+| `scoring` | `boost_rules` | string[] | `[]` | Optional lexical boosts (e.g. `"automation"`) |
+
+`settings.preset` (and Desktop **Settings**) supports `"neutral"` and `"tech-starter"`. Both `.zip` exports and imports can include `settings`.

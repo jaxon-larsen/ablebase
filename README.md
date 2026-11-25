@@ -1,12 +1,12 @@
 # Ablebase
 
-Local tool to **record** your skills, projects, credentials, and what you’ve done — then **build a resume** tailored to a job from that library only.
+Local tool to **record** your skills, projects, credentials, and experience — then **build a resume** tailored to a job from verified library evidence only.
 
-Library first. Build resume: choose a layout, paste a job description, get a one-page PDF (no invented claims). No in-app LLM; CLI/JSON grows so scripts can drive the same flows. Data stays in local SQLite.
+No in-app LLM; deterministic lexical + local `all-MiniLM-L6-v2` hybrid ranking with offline fallback, calibrated greedy page packing, in-process Typst PDF rendering, and JSON/CLI automation over local SQLite.
 
 ## Install (end users)
 
-Download an unsigned installer from [GitHub Releases](https://github.com/jaxon-larsen/ablebase/releases) for your OS:
+Download an unsigned installer from [GitHub Releases](https://github.com/jaxon-larsen/ablebase/releases):
 
 | Platform | Artifact |
 |---|---|
@@ -14,9 +14,9 @@ Download an unsigned installer from [GitHub Releases](https://github.com/jaxon-l
 | macOS | `.dmg` |
 | Linux | `.AppImage` or `.deb` |
 
-Install, then open **Ablebase**. On first run, the app creates a library under platform app data (`%APPDATA%\ablebase\library.db` on Windows). Use **Open…** / **New…** in the header to switch databases (your choice is remembered across Desktop and CLI in `%LOCALAPPDATA%\ablebase\state.json`), and configure resume layout, skill categories, scoring rules, and `.zip` backups in **Settings**.
+On first run, **Ablebase** creates a library under platform app data (`%APPDATA%\ablebase\library.db` on Windows). Use **Open…** / **New…** in the header to switch databases (persisted for Desktop and CLI in `%LOCALAPPDATA%\ablebase\state.json`), and configure layout presets, skill categories, scoring rules, and `.zip` backups in **Settings**.
 
-> Builds are unsigned for v0.1 — Windows SmartScreen / macOS Gatekeeper may warn. Prefer installing from a Release you trust.
+> Builds are unsigned for v0.1 — Windows SmartScreen / macOS Gatekeeper may warn.
 
 ## Develop
 
@@ -24,19 +24,17 @@ Install, then open **Ablebase**. On first run, the app creates a library under p
 # CLI
 cargo build -p ablebase-cli
 
-# Desktop (Tauri window — not a browser tab)
+# Desktop (opens the Tauri window — not a browser tab)
 cd apps/desktop
 npm install
 npm start          # same as: npm run tauri dev
 ```
 
-Use the **Ablebase** window that opens. `npm run dev` only starts Vite; Tauri APIs fail there.
-
-Pass `--db <path>` or set `ABLEBASE_DB` to target a specific database file in CLI or Desktop.
+Use the **Ablebase** window that opens (`npm run dev` starts Vite without Tauri IPC). Target a specific database via `--db <path>` or `ABLEBASE_DB`.
 
 ### Demo → PDF (CLI)
 
-```bash
+```powershell
 cargo build -p ablebase-cli
 # seed fictional persona (PowerShell)
 Get-Content fixtures/demo/seed.jsonl | ForEach-Object {
@@ -46,29 +44,22 @@ cargo run -q -p ablebase-cli -- pack --job job/demo-data-engineer --db library.d
 cargo run -q -p ablebase-cli -- render --selection selection/job/demo-data-engineer --out output --db library.db
 ```
 
-PDF lands at `output/selection_job_demo-data-engineer.pdf`.
+The rendered PDF lands at `output/selection_job_demo-data-engineer.pdf`. Export a portfolio snapshot with `ablebase export-site --out <site-root>` (optional `--resume <selection_id>=<pdf_path>`).
 
-JSON automation loop: [docs/cli.md](docs/cli.md#automation-loop-phase-3).
-
-### Package desktop locally
+### Tests & checks
 
 ```bash
+cargo test --workspace --all-features
+cargo clippy --workspace --all-features --all-targets -- -D warnings
+
 cd apps/desktop
-npm run tauri build
+npm run check && npm run build
 ```
 
-## Stack
+Set `ABLEBASE_LEXICAL_ONLY=1` to skip loading the ONNX embedding model in offline/CI runs. On Windows builds, `crates/ablebase-core/build.rs` caches `onnxruntime.dll` under `%LOCALAPPDATA%\ablebase\onnxruntime\<ver>\` (`ORT_DYLIB_PATH` overrides).
 
-Rust workspace · SQLite · Typst in-process · JSON CLI · Tauri 2 + SvelteKit
+## Stack & Docs
 
-Crates: `ablebase-core`, `ablebase-optimize`, `ablebase-render`, `ablebase-cli`, `ablebase-desktop` (`apps/desktop`)
+Rust workspace (`ablebase-core`, `ablebase-optimize`, `ablebase-render`, `ablebase-cli`, `apps/desktop`) · SQLite · Typst 0.15 · Tauri 2 + SvelteKit
 
-Version: **0.1.0** (workspace + `tauri.conf.json` + `package.json`).
-
-Related publish path: `ablebase export-site --out <portfolio-repo>` writes `src/data/ablebase.json` (and optional resume PDFs under paths you pass with `--resume`). Your local database stays private; the site only receives the exported snapshot.
-
-## Docs
-
-[V1 plan](docs/v1-plan.md) · [Architecture](docs/architecture.md) · [Scoring](docs/scoring.md) · [Selection model](docs/selection-model.md) · [Schema](docs/schema.md) · [CLI](docs/cli.md) · [Packer](docs/packer.md) · [Config](docs/config.md) · [Testing](docs/testing.md)
-
-Local agent notes (gitignored): `.agents/`
+[Architecture & config](docs/architecture.md) · [Schema](docs/schema.md) · [Scoring](docs/scoring.md) · [Packer](docs/packer.md) · [CLI & JSON API](docs/cli.md)

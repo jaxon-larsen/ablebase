@@ -1,5 +1,5 @@
 //! Local MiniLM embeddings for hybrid selection scoring.
-//! See docs/selection-model.md.
+//! See docs/scoring.md.
 
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};

@@ -21,6 +21,14 @@
   let pdfUrl = $state("");
   let showModal = $state(false);
   let viewMode = $state<"svg" | "pdf">("svg");
+  let previewViewport = $state<HTMLDivElement | null>(null);
+
+  $effect(() => {
+    const el = previewViewport;
+    if (!el) return;
+    el.addEventListener("click", handlePreviewClick);
+    return () => el.removeEventListener("click", handlePreviewClick);
+  });
 
   function isStructuralBlock(block: DocumentBlock | null): boolean {
     return block?.kind === "section" || block?.kind === "header";
@@ -276,11 +284,7 @@
           class="svg-viewport"
           role="region"
           aria-label="Interactive resume preview"
-          tabindex="0"
-          onclick={handlePreviewClick}
-          onkeydown={(e) => {
-            if (e.key === "Enter") handlePreviewClick(e as unknown as MouseEvent);
-          }}
+          bind:this={previewViewport}
         >
           {@html safeSvg}
         </div>
