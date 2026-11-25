@@ -1,5 +1,11 @@
 <script lang="ts">
-  import { api, type EntityKind } from "$lib/api";
+  import {
+    api,
+    getSettings,
+    saveSettings,
+    type EntityKind,
+    type LibrarySettings,
+  } from "$lib/api";
   import { csvToList, listToCsv, newEntityId } from "$lib/slug";
 
   let {
@@ -22,6 +28,14 @@
   let busy = $state(false);
   let error = $state("");
   let showJson = $state(false);
+  let skillHeadings = $state<string[]>([
+    "Languages",
+    "Libraries",
+    "Tools",
+    "Platforms",
+    "Other",
+  ]);
+  let headingOverride = $state("");
 
   function syncFromEntity() {
     const e = entity ?? {};
@@ -53,6 +67,7 @@
         start_date: String(e.start_date ?? ""),
         end_date: String(e.end_date ?? ""),
         employment_type: String(e.employment_type ?? ""),
+        notes: String(e.notes ?? ""),
       });
     } else if (kind === "education") {
       Object.assign(base, {
@@ -63,6 +78,7 @@
         gpa: String(e.gpa ?? ""),
         graduation: String(e.graduation ?? ""),
         status: String(e.status ?? ""),
+        notes: String(e.notes ?? ""),
       });
     } else if (kind === "project") {
       Object.assign(base, {
@@ -72,6 +88,7 @@
         date: String(e.date ?? ""),
         url: String(e.url ?? ""),
         github: String(e.github ?? ""),
+        notes: String(e.notes ?? ""),
       });
     } else if (kind === "skill") {
       Object.assign(base, {
@@ -87,6 +104,7 @@
         name: String(e.name ?? ""),
         issuer: String(e.issuer ?? ""),
         date: String(e.date ?? ""),
+        notes: String(e.notes ?? ""),
       });
     } else if (kind === "certification") {
       Object.assign(base, {
@@ -96,9 +114,44 @@
         expires: String(e.expires ?? ""),
         credential_id: String(e.credential_id ?? ""),
         url: String(e.url ?? ""),
+        notes: String(e.notes ?? ""),
+      });
+    } else if (kind === "class") {
+      Object.assign(base, {
+        code: String(e.code ?? ""),
+        name: String(e.name ?? ""),
+        semester: String(e.semester ?? ""),
+        institution: String(e.institution ?? ""),
+        notes: String(e.notes ?? ""),
+      });
+    } else if (kind === "publication") {
+      Object.assign(base, {
+        title: String(e.title ?? ""),
+        pub_type: String(e.pub_type ?? ""),
+        venue: String(e.venue ?? ""),
+        date: String(e.date ?? ""),
+        url: String(e.url ?? ""),
+        coauthors: listToCsv(e.coauthors),
+        notes: String(e.notes ?? ""),
       });
     }
     form = base;
+  }
+
+  async function loadSkillOverride(skillId: string) {
+    if (kind !== "skill") return;
+    try {
+      const settings = await getSettings();
+      const currentId = isNew ? "" : String(entity?.id ?? "");
+      if (kind !== "skill" || currentId !== skillId) return;
+      skillHeadings = settings.presentation.skill_headings;
+      headingOverride = skillId ? (settings.presentation.skill_heading_overrides[skillId] ?? "") : "";
+    } catch {
+      const currentId = isNew ? "" : String(entity?.id ?? "");
+      if (kind === "skill" && currentId === skillId) {
+        headingOverride = "";
+      }
+    }
   }
 
   let lastKey = $state("");
@@ -107,6 +160,11 @@
     if (key !== lastKey) {
       lastKey = key;
       syncFromEntity();
+      if (kind === "skill") {
+        void loadSkillOverride(isNew ? "" : String(entity?.id ?? ""));
+      } else {
+        headingOverride = "";
+      }
     }
   });
 
@@ -141,6 +199,7 @@
     let id = form.id.trim();
     if (isNew || !id) {
       const label =
+        form.code ||
         form.title ||
         form.name ||
         form.institution ||
@@ -161,6 +220,7 @@
         start_date: opt(form.start_date),
         end_date: opt(form.end_date),
         employment_type: opt(form.employment_type),
+        notes: opt(form.notes),
       };
     }
     if (kind === "education") {
@@ -173,6 +233,7 @@
         gpa: opt(form.gpa),
         graduation: opt(form.graduation),
         status: opt(form.status),
+        notes: opt(form.notes),
       };
     }
     if (kind === "project") {
@@ -184,6 +245,7 @@
         date: opt(form.date),
         url: opt(form.url),
         github: opt(form.github),
+        notes: opt(form.notes),
       };
     }
     if (kind === "skill") {
@@ -203,6 +265,29 @@
         name: form.name.trim() || "Award",
         issuer: opt(form.issuer),
         date: opt(form.date),
+        notes: opt(form.notes),
+      };
+    }
+    if (kind === "class") {
+      return {
+        ...common,
+        code: form.code.trim() || "CS 1000",
+        name: form.name.trim() || "Course",
+        semester: opt(form.semester),
+        institution: opt(form.institution),
+        notes: opt(form.notes),
+      };
+    }
+    if (kind === "publication") {
+      return {
+        ...common,
+        title: form.title.trim() || "Publication",
+        pub_type: opt(form.pub_type),
+        venue: opt(form.venue),
+        date: opt(form.date),
+        url: opt(form.url),
+        coauthors: csvToList(form.coauthors ?? ""),
+        notes: opt(form.notes),
       };
     }
     return {
@@ -213,6 +298,7 @@
       expires: opt(form.expires),
       credential_id: opt(form.credential_id),
       url: opt(form.url),
+      notes: opt(form.notes),
     };
   }
 
@@ -222,9 +308,22 @@
     try {
       const payload = buildPayload();
       await api("entity.upsert", { kind, entity: payload });
+      const savedId = String(payload.id);
+      if (kind === "skill") {
+        const settings: LibrarySettings = await getSettings();
+        const existing = settings.presentation.skill_heading_overrides[savedId] ?? "";
+        if (headingOverride !== existing) {
+          if (headingOverride) {
+            settings.presentation.skill_heading_overrides[savedId] = headingOverride;
+          } else {
+            delete settings.presentation.skill_heading_overrides[savedId];
+          }
+          await saveSettings(settings);
+        }
+      }
       const got = await api<Record<string, unknown>>("entity.get", {
         kind,
-        id: String(payload.id),
+        id: savedId,
       });
       onsaved(got);
     } catch (e) {
@@ -246,6 +345,17 @@
     error = "";
     try {
       await api("entity.delete", { kind, id });
+      if (kind === "skill") {
+        try {
+          const settings = await getSettings();
+          if (id in settings.presentation.skill_heading_overrides) {
+            delete settings.presentation.skill_heading_overrides[id];
+            await saveSettings(settings);
+          }
+        } catch {
+          // Non-fatal cleanup
+        }
+      }
       ondeleted?.();
     } catch (e) {
       error = String(e);
@@ -280,6 +390,7 @@
         field("start_date", "Start (YYYY-MM)"),
         field("end_date", "End (YYYY-MM or present)"),
         field("employment_type", "Employment type"),
+        field("notes", "Notes", { multiline: true }),
       ];
     }
     if (kind === "education") {
@@ -291,6 +402,7 @@
         field("graduation", "Graduation"),
         field("status", "Status"),
         field("location", "Location"),
+        field("notes", "Notes", { multiline: true }),
       ];
     }
     if (kind === "project") {
@@ -301,6 +413,7 @@
         field("date", "Date"),
         field("url", "URL"),
         field("github", "GitHub"),
+        field("notes", "Notes", { multiline: true }),
       ];
     }
     if (kind === "skill") {
@@ -314,7 +427,32 @@
       ];
     }
     if (kind === "award") {
-      return [field("name", "Name"), field("issuer", "Issuer"), field("date", "Date")];
+      return [
+        field("name", "Name"),
+        field("issuer", "Issuer"),
+        field("date", "Date"),
+        field("notes", "Notes", { multiline: true }),
+      ];
+    }
+    if (kind === "class") {
+      return [
+        field("code", "Course code (e.g. CS 3520)"),
+        field("name", "Name"),
+        field("semester", "Semester"),
+        field("institution", "Institution"),
+        field("notes", "Notes", { multiline: true }),
+      ];
+    }
+    if (kind === "publication") {
+      return [
+        field("title", "Title"),
+        field("pub_type", "Type (e.g. conference-paper)"),
+        field("venue", "Venue"),
+        field("date", "Date"),
+        field("url", "URL"),
+        field("coauthors", "Coauthors (comma-separated)"),
+        field("notes", "Notes", { multiline: true }),
+      ];
     }
     return [
       field("name", "Name"),
@@ -323,6 +461,7 @@
       field("expires", "Expires"),
       field("credential_id", "Credential ID"),
       field("url", "URL"),
+      field("notes", "Notes", { multiline: true }),
     ];
   });
 </script>
@@ -350,6 +489,21 @@
     </label>
   {/each}
 
+  {#if kind === "skill"}
+    <label for="skill-heading-override">
+      <span>Resume heading override</span>
+      <select id="skill-heading-override" name="skill_heading_override" bind:value={headingOverride}>
+        <option value="">Auto (by category)</option>
+        {#each skillHeadings as heading}
+          <option value={heading}>{heading}</option>
+        {/each}
+        {#if headingOverride && !skillHeadings.includes(headingOverride)}
+          <option value={headingOverride}>{headingOverride}</option>
+        {/if}
+      </select>
+    </label>
+  {/if}
+
   {#if kind !== "profile"}
     <label>
       <span>Keywords (comma-separated)</span>
@@ -367,7 +521,7 @@
           form.exclude = e.currentTarget.checked ? "true" : "false";
         }}
       />
-      <span>Exclude from packing</span>
+      <span>Exclude from resume packing &amp; site export</span>
     </label>
   {/if}
 

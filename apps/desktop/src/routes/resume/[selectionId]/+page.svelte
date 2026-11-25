@@ -22,6 +22,84 @@
   let showModal = $state(false);
   let viewMode = $state<"svg" | "pdf">("svg");
 
+  function isStructuralBlock(block: DocumentBlock | null): boolean {
+    return block?.kind === "section" || block?.kind === "header";
+  }
+
+  function sanitizeSingleSvg(raw: string): string {
+    if (typeof DOMParser === "undefined") return "";
+    const doc = new DOMParser().parseFromString(raw, "image/svg+xml");
+    if (doc.querySelector("parsererror")) return "";
+    const root = doc.documentElement;
+    if (!root || root.tagName.toLowerCase() !== "svg") return "";
+
+    const blockedTags = new Set([
+      "script",
+      "foreignobject",
+      "iframe",
+      "object",
+      "embed",
+      "animate",
+      "animatemotion",
+      "animatetransform",
+      "set",
+    ]);
+
+    const walk = (el: Element) => {
+      for (const child of Array.from(el.children)) {
+        if (blockedTags.has(child.tagName.toLowerCase())) {
+          child.remove();
+          continue;
+        }
+        walk(child);
+      }
+      for (const attr of Array.from(el.attributes)) {
+        const name = attr.name.toLowerCase();
+        const val = attr.value.trim();
+        if (name.startsWith("on")) {
+          el.removeAttribute(attr.name);
+        } else if (name === "href" || name === "xlink:href") {
+          const safe =
+            val.startsWith("block:") ||
+            val.startsWith("#") ||
+            /^https?:\/\//i.test(val) ||
+            /^mailto:/i.test(val);
+          if (!safe) {
+            el.removeAttribute(attr.name);
+          }
+        } else if (name === "style" && /url\s*\(/i.test(val)) {
+          el.removeAttribute(attr.name);
+        }
+      }
+      if (el.tagName.toLowerCase() === "style" && el.textContent) {
+        el.textContent = el.textContent
+          .replace(/@import[^;]*;?/gi, "")
+          .replace(/url\s*\([^)]*\)/gi, "");
+      }
+      if (el.tagName.toLowerCase() === "use") {
+        const href = (el.getAttribute("href") || el.getAttribute("xlink:href") || "").trim();
+        if (href && !href.startsWith("#")) {
+          el.remove();
+        }
+      }
+    };
+
+    walk(root);
+    return new XMLSerializer().serializeToString(root);
+  }
+
+  function sanitizeSvg(raw: string): string {
+    return raw
+      .split("<!-- PAGE_BREAK -->")
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .map(sanitizeSingleSvg)
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  let safeSvg = $derived(result?.svg ? sanitizeSvg(result.svg) : "");
+
   async function load() {
     if (!selectionId) return;
     busy = true;
@@ -44,11 +122,6 @@
   }
 
   function pick(block: DocumentBlock) {
-    if (block.kind === "section" || block.kind === "header") {
-      selected = block;
-      draft = block.text;
-      return;
-    }
     selected = block;
     draft = block.text;
   }
@@ -65,14 +138,16 @@
       const found = result?.document_map.find((b) => b.id === blockId);
       if (found) {
         pick(found);
-        showModal = true;
+        if (!isStructuralBlock(found)) {
+          showModal = true;
+        }
       }
     }
   }
 
   async function save() {
     if (!selected || !selectionId) return;
-    if (selected.kind === "section" || selected.kind === "header") {
+    if (isStructuralBlock(selected)) {
       error = "Pick a bullet, skill, or entity block to edit.";
       return;
     }
@@ -108,6 +183,26 @@
 
   onMount(load);
 </script>
+
+{#snippet editForm(block: DocumentBlock, rows?: number)}
+  <label>
+    <span>Scope</span>
+    <select bind:value={scope}>
+      <option value="once">Once (this resume only)</option>
+      <option value="library">Library (update permanent evidence)</option>
+    </select>
+  </label>
+  {#if scope === "library" && block.kind === "entity"}
+    <p class="muted warn">
+      Library scope writes the primary field only (title / name / institution), not the full map
+      line.
+    </p>
+  {/if}
+  <label>
+    <span>Text</span>
+    <textarea {rows} bind:value={draft}></textarea>
+  </label>
+{/snippet}
 
 <section class="editor">
   <header class="head">
@@ -176,7 +271,7 @@
         {/if}
       </div>
 
-      {#if viewMode === "svg" && result?.svg}
+      {#if viewMode === "svg" && safeSvg}
         <div
           class="svg-viewport"
           role="region"
@@ -187,7 +282,7 @@
             if (e.key === "Enter") handlePreviewClick(e as unknown as MouseEvent);
           }}
         >
-          {@html result.svg}
+          {@html safeSvg}
         </div>
       {:else if pdfUrl}
         <iframe title="Resume PDF" src={pdfUrl}></iframe>
@@ -200,37 +295,21 @@
       <h2>Edit</h2>
       {#if !selected}
         <p class="muted">Select a block from the outline.</p>
-      {:else if selected.kind === "section" || selected.kind === "header"}
+      {:else if isStructuralBlock(selected)}
         <p class="target muted">{selected.id}</p>
         <p class="muted">Sections and headers are structural — pick a bullet, skill, or entity to edit.</p>
       {:else}
         <p class="target muted">{selected.id}</p>
-        <label>
-          <span>Scope</span>
-          <select bind:value={scope}>
-            <option value="once">Once (this resume only)</option>
-            <option value="library">Library (update evidence)</option>
-          </select>
-        </label>
-        {#if scope === "library" && selected.kind === "entity"}
-          <p class="muted warn">
-            Library scope writes the primary field only (title / name / institution), not the full
-            map line.
-          </p>
-        {/if}
-        <label>
-          <span>Text</span>
-          <textarea bind:value={draft}></textarea>
-        </label>
+        {@render editForm(selected)}
         <button class="primary" type="button" disabled={busy} onclick={save}>
-          Save & recompile
+          Save &amp; recompile
         </button>
       {/if}
     </aside>
   </div>
 </section>
 
-{#if showModal && selected}
+{#if showModal && selected && !isStructuralBlock(selected)}
   <div
     class="modal-backdrop"
     role="presentation"
@@ -252,22 +331,7 @@
         <button class="close" type="button" onclick={() => (showModal = false)}>✕</button>
       </div>
       <p class="target muted">{selected.id}</p>
-      <label>
-        <span>Scope</span>
-        <select bind:value={scope}>
-          <option value="once">Once (this resume only)</option>
-          <option value="library">Library (update permanent evidence)</option>
-        </select>
-      </label>
-      {#if scope === "library" && selected.kind === "entity"}
-        <p class="muted warn">
-          Library scope writes the primary field only (title / name / institution), not the full map line.
-        </p>
-      {/if}
-      <label>
-        <span>Text</span>
-        <textarea rows="4" bind:value={draft}></textarea>
-      </label>
+      {@render editForm(selected, 4)}
       <div class="modal-actions">
         <button type="button" onclick={() => (showModal = false)}>Cancel</button>
         <button class="primary" type="button" disabled={busy} onclick={saveModal}>

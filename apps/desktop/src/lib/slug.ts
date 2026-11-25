@@ -23,6 +23,10 @@ export function prefixForKind(kind: string): string {
       return "awards";
     case "certification":
       return "certifications";
+    case "class":
+      return "classes";
+    case "publication":
+      return "publications";
     case "profile":
       return "profile";
     default:

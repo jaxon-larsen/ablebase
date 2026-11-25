@@ -31,7 +31,9 @@
       kind === "education" ||
       kind === "project" ||
       kind === "award" ||
-      kind === "certification",
+      kind === "certification" ||
+      kind === "class" ||
+      kind === "publication",
   );
 
   async function loadKind(next: EntityKind, keepId?: string) {

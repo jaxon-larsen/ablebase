@@ -8,10 +8,44 @@ export type DocumentBlock = {
   text: string;
 };
 
+export type PaperSize = "us-letter" | "a4";
+export type Density = "compact" | "standard" | "spacious";
+export type FontPreset = "sans" | "serif";
+
+export type LibrarySettings = {
+  settings_version: number;
+  pack: {
+    page_target: number;
+  };
+  render: {
+    template: string;
+    paper_size: PaperSize;
+    density: Density;
+    font_preset: FontPreset;
+    accent_color: string;
+  };
+  presentation: {
+    section_order: string[];
+    section_titles: Record<string, string>;
+    skill_headings: string[];
+    category_map: Record<string, string>;
+    skill_heading_overrides: Record<string, string>;
+    show_project_type: boolean;
+  };
+  scoring: {
+    aliases: Record<string, string>;
+    downrank_soft_roles: boolean;
+    downranked_tags: string[];
+    soft_markers: string[];
+    technical_jd_markers: string[];
+    common_missing_terms: string[];
+    boost_rules: string[];
+  };
+};
+
 export type LibraryInfo = {
   db_path: string;
-  template: string;
-  page_target: number;
+  settings: LibrarySettings;
   layouts: string[];
   file_kinds: string[];
 };
@@ -47,11 +81,44 @@ export async function openDb(path: string): Promise<{ db_path: string; ok: boole
   return tauriInvoke("open_db", { path });
 }
 
+export async function exportLibraryZip(
+  path: string,
+  includeJobs = false,
+): Promise<{ path: string }> {
+  return tauriInvoke("export_library_zip", { path, includeJobs });
+}
+
+export async function importLibraryZip(
+  path: string,
+  mode: "merge" | "replace",
+  includeSettings?: boolean,
+): Promise<{ upserted: number }> {
+  return tauriInvoke("import_library_zip", {
+    path,
+    mode,
+    includeSettings: includeSettings ?? null,
+  });
+}
+
 export async function api<T = unknown>(
   command: string,
   params: Record<string, unknown> = {},
 ): Promise<T> {
   return tauriInvoke("api", { command, params });
+}
+
+export async function getSettings(): Promise<LibrarySettings> {
+  return api<LibrarySettings>("settings.get");
+}
+
+export async function saveSettings(settings: LibrarySettings): Promise<LibrarySettings> {
+  return api<LibrarySettings>("settings.set", { settings });
+}
+
+export async function applySettingsPreset(
+  preset: "neutral" | "tech-starter",
+): Promise<LibrarySettings> {
+  return api<LibrarySettings>("settings.preset", { preset });
 }
 
 export async function packJob(
@@ -113,6 +180,8 @@ export const ENTITY_KINDS = [
   "skill",
   "award",
   "certification",
+  "class",
+  "publication",
 ] as const;
 
 export type EntityKind = (typeof ENTITY_KINDS)[number];
@@ -133,6 +202,10 @@ export function labelForKind(kind: string): string {
       return "Awards";
     case "certification":
       return "Certifications";
+    case "class":
+      return "Classes";
+    case "publication":
+      return "Publications";
     default:
       return kind;
   }
@@ -145,6 +218,12 @@ export function entityTitle(kind: string, item: Record<string, unknown>): string
   }
   if (kind === "education") {
     return `${item.institution ?? "School"}${item.degree ? ` — ${item.degree}` : ""}`;
+  }
+  if (kind === "class") {
+    return `${item.code ?? ""} — ${item.name ?? item.id ?? "Class"}`.trim();
+  }
+  if (kind === "publication") {
+    return String(item.title ?? item.id ?? "Publication");
   }
   return String(item.name ?? item.id ?? "Item");
 }

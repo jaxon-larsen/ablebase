@@ -81,9 +81,10 @@
       <a href="/" class="name">Ablebase</a>
       <span class="tag muted">evidence → resume</span>
     </div>
-    <nav>
+    <nav aria-label="Primary">
       <a href="/" class:active={$page.url.pathname === "/"}>Library</a>
       <a href="/build" class:active={$page.url.pathname.startsWith("/build")}>Build resume</a>
+      <a href="/settings" class:active={$page.url.pathname.startsWith("/settings")}>Settings</a>
     </nav>
     <div class="right">
       <button type="button" disabled={busy} onclick={openLibrary}>Open…</button>

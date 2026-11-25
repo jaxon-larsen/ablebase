@@ -16,7 +16,7 @@
 
   onMount(async () => {
     info = await libraryInfo();
-    layout = info.layouts[0] ?? "default";
+    layout = info.settings.render.template ?? info.layouts[0] ?? "default";
     fileKind = info.file_kinds[0] ?? "pdf";
   });
 
@@ -45,8 +45,8 @@
           mode: "job",
         },
       });
-      status = "Packing under one-page budget…";
-      const packed = await packJob(id, info?.page_target);
+      status = "Packing under page budget…";
+      const packed = await packJob(id, info?.settings.pack.page_target);
       status = "Opening editor…";
       await goto(`/resume/${encodeSelectionId(packed.selection_id)}`);
     } catch (e) {
