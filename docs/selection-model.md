@@ -21,7 +21,7 @@ Goal: pick the right bullets/skills for a job description, **without inventing c
 
 1. **Always-on lexical/BM25 layer** (no extra deps) — aliases, section weights, tech priors.  
 2. **Bundled small embedding model** — quantized **`all-MiniLM-L6-v2`** (Apache-2.0) via ONNX Runtime (`ort` / `fastembed` in Rust).  
-3. **Blend** scores (e.g. `0.4 * lexical + 0.6 * cosine(JD, bullet)`), then pack as today.  
+3. **Blend** scores (`0.7 * lexical + 0.3 * cosine(JD, bullet)`), then pack as today.  
 4. **Fallback:** if the ONNX model fails to load, lexical-only (app still works).
 
 ### Why MiniLM, not an LLM
@@ -46,14 +46,14 @@ Goal: pick the right bullets/skills for a job description, **without inventing c
 ## Implementation status
 
 1. ~~Strengthen lexical layer (tech/soft role priors)~~ — done.  
-2. ~~Hybrid MiniLM via `fastembed` + dynamic ONNX Runtime~~ — done (`crates/skillsbase-core/src/embed.rs`).  
+2. ~~Hybrid MiniLM via `fastembed` + dynamic ONNX Runtime~~ — done (`crates/ablebase-core/src/embed.rs`).  
 3. ~~Packer unchanged (consumes scores only)~~ — done.  
-4. **In progress:** dogfood on real JDs; soft-skill dampening on tech JDs; tune blend weights in [scoring.md](scoring.md).
+4. **Done / tunable:** soft-skill dampening and scoring rules configurable via DB `settings.scoring` (see [scoring.md](scoring.md)).
 
 ### Runtime knobs
 
 | Env | Effect |
 |---|---|
-| `SKILLSBASE_LEXICAL_ONLY=1` | Skip embeddings; `engine: local-heuristic` |
+| `ABLEBASE_LEXICAL_ONLY=1` | Skip embeddings; `engine: local-heuristic` |
 | `ORT_DYLIB_PATH` | Path to `onnxruntime.dll` / shared lib (Windows build also auto-caches 1.24.x) |
-| `SKILLSBASE_MODEL_CACHE` | Override MiniLM download/cache directory |
+| `ABLEBASE_MODEL_CACHE` | Override MiniLM download/cache directory |

@@ -14,7 +14,7 @@ Download an unsigned installer from [GitHub Releases](https://github.com/jaxon-l
 | macOS | `.dmg` |
 | Linux | `.AppImage` or `.deb` |
 
-Install, then open **Ablebase**. On first run with no config file, the app creates a library under platform app data (`%APPDATA%\ablebase\library.db` on Windows). Use **Open library…** / **New library…** in the header to switch databases.
+Install, then open **Ablebase**. On first run, the app creates a library under platform app data (`%APPDATA%\ablebase\library.db` on Windows). Use **Open…** / **New…** in the header to switch databases (your choice is remembered across Desktop and CLI in `%LOCALAPPDATA%\ablebase\state.json`), and configure resume layout, skill categories, scoring rules, and `.zip` backups in **Settings**.
 
 > Builds are unsigned for v0.1 — Windows SmartScreen / macOS Gatekeeper may warn. Prefer installing from a Release you trust.
 
@@ -32,7 +32,7 @@ npm start          # same as: npm run tauri dev
 
 Use the **Ablebase** window that opens. `npm run dev` only starts Vite; Tauri APIs fail there.
 
-With a repo `ablebase.toml` (or `skillsbase.toml`), the DB path resolves next to that file (local dogfood). Override with `ABLEBASE_DB` (or `SKILLSBASE_DB`).
+Pass `--db <path>` or set `ABLEBASE_DB` to target a specific database file in CLI or Desktop.
 
 ### Demo → PDF (CLI)
 
@@ -50,12 +50,6 @@ PDF lands at `output/selection_job_demo-data-engineer.pdf`.
 
 JSON automation loop: [docs/cli.md](docs/cli.md#automation-loop-phase-3).
 
-Legacy YAML migrator (local only; do not commit personal data):
-
-```bash
-cargo run -q -p ablebase-cli -- migrate-legacy --from "<path-to-legacy-skillsbase>" --db library.db
-```
-
 ### Package desktop locally
 
 ```bash
@@ -71,7 +65,7 @@ Crates: `ablebase-core`, `ablebase-optimize`, `ablebase-render`, `ablebase-cli`,
 
 Version: **0.1.0** (workspace + `tauri.conf.json` + `package.json`).
 
-Related publish path (legacy Python today; not required for v0.1 desktop): export a public `graph.json` plus curated portfolio PDFs into the [portfolio site](https://jaxon-larsen.github.io) (`src/data/skillsbase/graph.json`, `assets/Resume-*.pdf`). Private library stays local; the site only gets the published snapshot.
+Related publish path: `ablebase export-site --out <portfolio-repo>` writes `src/data/ablebase.json` (and optional resume PDFs under paths you pass with `--resume`). Your local database stays private; the site only receives the exported snapshot.
 
 ## Docs
 

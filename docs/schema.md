@@ -1,6 +1,6 @@
 # SQLite Schema Sketch (V1)
 
-Single SQLite file as source of truth: library + jobs + selections + renders. Primary keys are **stable string slugs** (legacy-compatible paths like `experience/acme-intern`).
+Single SQLite file as source of truth: library + jobs + selections + renders. Primary keys are **stable string slugs** (paths like `experience/acme-intern`).
 
 ## Conventions
 
@@ -10,10 +10,10 @@ Single SQLite file as source of truth: library + jobs + selections + renders. Pr
 | Soft flags | `exclude` INTEGER 0/1 — never invent; user may hide from packer |
 | Timestamps | ISO-8601 UTC text (`created_at`, `updated_at`) |
 | JSON columns | Only for open lists that stay small (keywords, links, contact URLs) — prefer child tables when queried |
-| Migrations | Numbered SQL in-repo; bump `meta.schema_version` |
+| Schema | `001_init.sql` initializes SQLite at `meta.schema_version = '5'` |
 | WAL | Enable when desktop + CLI share the file; `busy_timeout` set |
 
-Domain V1 entities: **Profile**, **Experience**, **Education**, **Projects**, **Skills** (legacy tools merged into skills), **Awards**, **Certifications**. Classes/publications deferred.
+Domain V1 entities: **Profile**, **Experience**, **Education**, **Projects**, **Skills**, **Awards**, **Certifications**, **Classes**, **Publications**.
 
 ## Meta
 
@@ -22,8 +22,7 @@ CREATE TABLE meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
--- seed: schema_version = '1'; migration 002 → '2' (certification); 003 → '3' (presentation_json);
--- 004 → '4' (award.issuer). Fresh DBs land on '4' (001 includes issuer; meta bumped).
+-- Schema initializes directly at schema_version = '5'.
 ```
 
 ## Profile (singleton)
@@ -44,32 +43,34 @@ CREATE TABLE profile (
 
 ## Shared entity columns
 
-Experience, education, projects, skills, awards, certifications share:
+Experience, education, projects, skills, awards, certifications, classes, and publications share:
 
 - `id TEXT PRIMARY KEY` — slug
 - `name` / role title fields (kind-specific)
 - `keywords_json TEXT` — JSON array of strings
 - `tags_json TEXT` — JSON array (editorial; not required for scoring)
-- `exclude INTEGER NOT NULL DEFAULT 0`
+- `exclude INTEGER NOT NULL DEFAULT 0` — hide from both **resume scoring/packing** and **site export** (unless `--include-excluded` is passed)
+- optional `notes TEXT` — prose for wiki/export (and keyword matching); not resume bullets (schema 5+)
 - `created_at`, `updated_at`
 
 ### Experience
 
 ```sql
 CREATE TABLE experience (
-  id             TEXT PRIMARY KEY,  -- experience/...
-  title          TEXT NOT NULL,
-  organization   TEXT NOT NULL,
-  location       TEXT,
-  start_date     TEXT,              -- YYYY-MM or YYYY
-  end_date       TEXT,              -- YYYY-MM, YYYY, or 'present'
-  employment_type TEXT,             -- internship, full-time, part-time, ...
-  keywords_json  TEXT NOT NULL DEFAULT '[]',
-  tags_json      TEXT NOT NULL DEFAULT '[]',
-  exclude        INTEGER NOT NULL DEFAULT 0,
-  sort_hint      INTEGER NOT NULL DEFAULT 0,
-  created_at     TEXT NOT NULL,
-  updated_at     TEXT NOT NULL
+  id              TEXT PRIMARY KEY,  -- experience/...
+  title           TEXT NOT NULL,
+  organization    TEXT NOT NULL,
+  location        TEXT,
+  start_date      TEXT,              -- YYYY-MM or YYYY
+  end_date        TEXT,              -- YYYY-MM, YYYY, or 'present'
+  employment_type TEXT,              -- internship, full-time, part-time, ...
+  notes           TEXT,
+  keywords_json   TEXT NOT NULL DEFAULT '[]',
+  tags_json       TEXT NOT NULL DEFAULT '[]',
+  exclude         INTEGER NOT NULL DEFAULT 0,
+  sort_hint       INTEGER NOT NULL DEFAULT 0,
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL
 );
 ```
 
@@ -85,6 +86,7 @@ CREATE TABLE education (
   gpa            TEXT,
   graduation     TEXT,              -- expected or conferred year/month
   status         TEXT,              -- in-progress, conferred, ...
+  notes          TEXT,
   keywords_json  TEXT NOT NULL DEFAULT '[]',
   tags_json      TEXT NOT NULL DEFAULT '[]',
   exclude        INTEGER NOT NULL DEFAULT 0,
@@ -105,6 +107,7 @@ CREATE TABLE project (
   date           TEXT,
   url            TEXT,
   github         TEXT,
+  notes          TEXT,
   keywords_json  TEXT NOT NULL DEFAULT '[]',
   tags_json      TEXT NOT NULL DEFAULT '[]',
   exclude        INTEGER NOT NULL DEFAULT 0,
@@ -116,7 +119,7 @@ CREATE TABLE project (
 
 ### Skills (tools merged)
 
-Legacy `tools/*` migrate into `skill` with optional `category` and `skill_kind` (`skill` | `tool`).
+Skills and tools share the `skill` table with optional `category` and `skill_kind` (`skill` | `tool`).
 
 ```sql
 CREATE TABLE skill (
@@ -138,7 +141,7 @@ CREATE TABLE skill (
 
 ### Awards
 
-Honors, competitions, scholarships (legacy `awards/*`). Include `issuer` (legacy had it).
+Honors, competitions, and scholarships (`awards/*`), with optional `issuer`.
 
 ```sql
 CREATE TABLE award (
@@ -146,6 +149,7 @@ CREATE TABLE award (
   name           TEXT NOT NULL,
   issuer         TEXT,
   date           TEXT,
+  notes          TEXT,
   keywords_json  TEXT NOT NULL DEFAULT '[]',
   tags_json      TEXT NOT NULL DEFAULT '[]',
   exclude        INTEGER NOT NULL DEFAULT 0,
@@ -168,6 +172,47 @@ CREATE TABLE certification (
   expires        TEXT,              -- optional
   credential_id  TEXT,              -- optional exam/credential number
   url            TEXT,              -- verification / badge URL
+  notes          TEXT,
+  keywords_json  TEXT NOT NULL DEFAULT '[]',
+  tags_json      TEXT NOT NULL DEFAULT '[]',
+  exclude        INTEGER NOT NULL DEFAULT 0,
+  sort_hint      INTEGER NOT NULL DEFAULT 0,
+  created_at     TEXT NOT NULL,
+  updated_at     TEXT NOT NULL
+);
+```
+
+### Classes
+
+```sql
+CREATE TABLE class (
+  id             TEXT PRIMARY KEY,  -- classes/...
+  code           TEXT NOT NULL,
+  name           TEXT NOT NULL,
+  semester       TEXT,
+  institution    TEXT,
+  notes          TEXT,
+  keywords_json  TEXT NOT NULL DEFAULT '[]',
+  tags_json      TEXT NOT NULL DEFAULT '[]',
+  exclude        INTEGER NOT NULL DEFAULT 0,
+  sort_hint      INTEGER NOT NULL DEFAULT 0,
+  created_at     TEXT NOT NULL,
+  updated_at     TEXT NOT NULL
+);
+```
+
+### Publications
+
+```sql
+CREATE TABLE publication (
+  id             TEXT PRIMARY KEY,  -- publications/...
+  title          TEXT NOT NULL,
+  pub_type       TEXT,
+  venue          TEXT,
+  date           TEXT,
+  url            TEXT,
+  coauthors_json TEXT NOT NULL DEFAULT '[]',
+  notes          TEXT,
   keywords_json  TEXT NOT NULL DEFAULT '[]',
   tags_json      TEXT NOT NULL DEFAULT '[]',
   exclude        INTEGER NOT NULL DEFAULT 0,
@@ -182,8 +227,8 @@ CREATE TABLE certification (
 ```sql
 CREATE TABLE bullet (
   id           TEXT PRIMARY KEY,     -- stable slug or entity_id + index key
-  entity_id    TEXT NOT NULL,        -- experience|project|education|award|certification
-  entity_kind  TEXT NOT NULL,        -- experience | project | education | award | certification
+  entity_id    TEXT NOT NULL,        -- experience|project|education|award|certification|publication
+  entity_kind  TEXT NOT NULL,        -- experience | project | education | award | certification | publication
   position     INTEGER NOT NULL,     -- 0-based order within entity
   text         TEXT NOT NULL,
   exclude      INTEGER NOT NULL DEFAULT 0,
@@ -192,7 +237,7 @@ CREATE TABLE bullet (
 CREATE INDEX idx_bullet_entity ON bullet(entity_id);
 ```
 
-Scoring refs use `entity_id:position` (same as legacy).
+Scoring refs use `entity_id:position`.
 
 ## Entity links
 
@@ -237,8 +282,6 @@ CREATE TABLE selection (
 );
 CREATE INDEX idx_selection_job ON selection(job_id);
 
--- migration 003 → schema_version = '3'; migration 004 → '4' (award.issuer)
-
 CREATE TABLE render (
   id            TEXT PRIMARY KEY,
   selection_id  TEXT NOT NULL REFERENCES selection(id) ON DELETE CASCADE,
@@ -253,7 +296,7 @@ CREATE INDEX idx_render_selection ON render(selection_id);
 
 ## Interchange note
 
-JSON zip export (`format_version: 1`, manifest `skillsbase-library.json`) mirrors library tables; optional `include_jobs` adds jobs/selections. Import upserts by slug (`merge` | `replace`). `entity_link` is cleared on `replace` but not currently serialized in the zip bundle. JSON Resume ingress is deferred.
+JSON zip export (`format_version: 1`, manifest `ablebase-library.json`) mirrors library tables including `entity_link` and `settings`; optional `include_jobs` adds jobs/selections. Import upserts by slug (`merge` | `replace`). On `replace`, tables are cleared then re-imported from the zip atomically. JSON Resume ingress is deferred.
 
 ## API JSON vs SQL columns
 
@@ -263,19 +306,27 @@ CLI/API entity objects use friendly field names (`keywords`, `tags`, `links`) wh
 
 ```json
 {
-  "section_order": ["education", "skills", "experience", "projects", "certifications", "awards"],
+  "section_order": ["education", "skills", "experience", "projects", "publications", "classes", "certifications", "awards"],
   "skill_categories": { "skills/ai-ml/machine-learning": "Other" },
-  "text": { "experience/uvu-ra:2": "One-time bullet wording" },
-  "hidden": ["projects/skillsbase:0"],
+  "text": { "experience/northwind:2": "One-time bullet wording" },
+  "hidden": ["projects/ablebase:0"],
   "labels": { "show_project_type": false }
 }
 ```
 
-Resolve order for display: selection override → `skillsbase.toml` `[render.presentation]` → built-in defaults → library text.
+Resolve order for display: selection override → library `settings` (`meta` key `'library_settings'`) → built-in defaults → library text.
+
+## Surface coverage (schema 5+)
+
+| Kind / field | Library API | Desktop UI | Resume score/pack/render | Site export |
+|---|---|---|---|---|
+| Experience…certification | yes | yes | yes | yes (`!exclude`) |
+| Class / publication | yes | yes | yes | yes (`!exclude`) |
+| `notes` / `exclude` | yes | yes | `exclude` filters | yes (`exclude` filters unless `--include-excluded`) |
+| `settings` (`meta`) | yes (`settings.*`) | yes (**Settings** tab) | yes (via library defaults) | n/a |
 
 ## Out of schema (V1)
 
-- Class / publication modules
 - Free-text `bounds.strict`
-- Multi-user / sync
-- User prefs live in `skillsbase.toml` only (not a settings table)
+- Multi-user / cloud sync
+- Arbitrary user-authored Typst templates inside SQLite

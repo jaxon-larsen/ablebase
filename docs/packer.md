@@ -21,22 +21,22 @@ Greedy packer only. Trait reserved for a future HiGHS backend. Page truth comes 
 |---|---|
 | Ground truth | `page_count` from Typst PDF after `render` |
 | Pack units | **Block costs** (dimensionless); sum must stay ≤ `budget_units` |
-| `budget_units` | `page_target × units_per_page` (from calibration) |
+| `budget_units` | `page_target × units_per_page × layout_scale` (from calibration & DB layout preset) |
 | Calibration | Offline / spike-derived table mapping block kinds → cost; versioned in code |
 
 Block kinds (initial):
 
 - Section header
 - Experience/project header line
-- Bullet line (approx by wrapped line count using a simple width model, or fixed cost per bullet in v0 calibration)
+- Bullet line (fixed `COST_BULLET = 4`, plus long-bullet length penalty via `bullet_lengths`)
 - Education block
 - Skills row / chip line
 - Award line
 - Vertical gaps between sections
 
-**Spike (2026-11-23):** in-process Typst 0.15 works; demo persona `page_count=1`, dense overflow `page_count=2` — see `prototypes/typst-spike/SPIKE.md`.
+Typst 0.15 compiles in-process via `ablebase-render`; calibrated demo fixtures render with `page_count=1`.
 
-### Provisional calibration (default US-letter template, Libertinus, margins 0.6in/0.5in)
+### Provisional calibration (default US-letter template, Liberation Sans, margins 0.6in/0.5in)
 
 Use dimensionless units where **`units_per_page = 100`** and a full demo page ≈ 100:
 
@@ -50,22 +50,27 @@ Use dimensionless units where **`units_per_page = 100`** and a full demo page �
 | Extra skill chip (after block opened) | 2 |
 | Certification line | 3 |
 | Award line | 3 |
+| Publication header line | 3 |
+| Class line | 2 |
 | Section gap (included in section header) | 0 |
 
-Implemented as `CALIBRATION_VERSION = "2026-11-23-provisional"` in `skillsbase-optimize`. Bump on change; tighten against demo render `page_count`.
+Implemented as `CALIBRATION_VERSION = "2026-11-24-layout-presets"` in `ablebase-optimize`. Bump on change; tighten against demo render `page_count`.
 
 ## Trait
 
 ```rust
-// skillsbase-optimize
+// ablebase-optimize
 trait Packer {
     fn pack(&self, input: PackInput) -> Result<PackOutput>;
 }
 
 struct PackInput {
     page_target: f32,
-    scores: ScoreResult,       // exclude already applied at score time
-    pinned: Vec<String>,       // bullet refs / entity ids / skill ids
+    scores: ScoreResult,                    // exclude already applied at score time
+    pinned: Vec<String>,                    // bullet refs / entity ids / skill ids
+    bullet_lengths: HashMap<String, usize>, // character counts for wrap cost estimation
+    layout_scale: f32,                      // density * paper_size multiplier (1.0 default)
+    section_order: Vec<String>,             // from DB presentation.section_order
 }
 
 struct PackOutput {
@@ -77,26 +82,26 @@ struct PackOutput {
 }
 ```
 
-Default `section_order`: education → skills → experience → projects → certifications → awards (render matches legacy: Education, Technical Skills, Work Experience, Selected Projects).
+Default `section_order`: education → skills → experience → projects → publications → classes → certifications → awards.
 
 ## Greedy algorithm (V1)
 
-1. Drop zero-score items unless pinned (excluded entities/bullets are omitted from `ScoreResult`).
+1. Drop zero-score items unless pinned (excluded entities/bullets are omitted from `ScoreResult`). Under `general` mode, all non-excluded items receive uniform `0.5` scores and tie-break alphabetically by id — treat `--general` output as a starter draft for `selection.patch` / `resume.edit`.
 2. Skeleton: profile header cost always; include scored education entities under budget.
 3. Sort candidate bullets by score desc, stable tie-break by id.
 4. Add next bullet’s section header + entity header if needed + bullet if `used + cost ≤ budget` (pinned may exceed).
 5. Before packing bullets, **reserve** budget for up to `SKILL_RESERVE_COUNT` scored skills (section + skills block + chips) so bullets cannot empty the skills section.
 6. Fill skills by skill score under the remaining full-page budget (not filtered by `entity_link` yet).
-7. Optional certifications, then awards, if budget remains.
-7. Emit `Included` + `dropped`.
+7. Optional publications, classes, certifications, then awards, if budget remains.
+8. Emit `Included` + `dropped`.
 
-`selection.patch` mutates a stored selection after pack; force-include via pack `pinned` is supported in the trait but not yet exposed on the CLI pack path (v0 pack passes an empty pin list).
+`selection.patch` mutates a stored selection after pack; force-include via pack `pinned` is supported in the trait but not yet exposed on the CLI pack path (CLI pack passes an empty pin list).
 
 ## Calibration workflow
 
 1. Typst spike: compile representative docs; record `page_count` and structure.
 2. Fit block costs so greedy pack of demo fixtures → render → `page_count` matches target.
-3. Store costs + `units_per_page` + `calibration_version` in `skillsbase-optimize` (not TOML).
+3. Store costs + `units_per_page` + `calibration_version` in `ablebase-optimize` (not TOML).
 4. Regression: demo persona golden pack + render page_count.
 
 ## Interaction with CLI

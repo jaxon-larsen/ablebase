@@ -1,20 +1,10 @@
-# Skillsbase V1 — Execution Plan
+# Ablebase V1 — Execution Plan
 
-Canonical plan for agents and humans working in `C:\Users\Jaxon\coding\skillsbase`.
+Canonical plan for working in the Ablebase repository.
 
 ## What we’re building
 
 A **simple local tool** to record skills, projects, credentials, and descriptions of what you’ve done — and turn that library into a **job-tailored resume**. Library first; Build resume second (layout + paste JD). No invented claims. Grow a CLI/JSON surface for scripts/agents. Selection ranking is a **hybrid lexical + MiniLM** scorer (not a generative LLM); lexical-only remains the offline fallback.
-
-## Paths
-
-| Path | Role |
-|---|---|
-| `C:\Users\Jaxon\coding\skillsbase` | **This repo** — public product (for anyone building resumes) |
-| `C:\Users\Jaxon\Documents\skillsbase` | Legacy Python system — **leave running; do not gut** |
-| `skillsbase-workflow` (later) | Private multi-agent ops; CLI consumer only |
-
-No rename of Documents required. No dual-run sync bridge.
 
 ## Approved phases
 
@@ -22,9 +12,9 @@ No rename of Documents required. No dual-run sync bridge.
 
 2. **Build resume** — layout-first (file kind second, PDF now) → JD → one-page PDF you’d send  
 3. **Automation surface** — JSON/CLI for update library + generate/review/obtain resume (MCP only if needed)  
-4. **Desktop** — Tauri + Svelte: library first, Build resume button  
+4. **Desktop** — Tauri + Svelte: library first, Build resume, Settings tab (DB-native config & zip import/export)  
 
-Foundation already in-tree: Rust engine, SQLite, score/pack/Typst, minimal CLI, demo fixtures, migrator.
+Foundation in-tree: Rust engine, SQLite (`schema_version = '5'`), DB-native `LibrarySettings` + presets, score/pack/Typst, CLI/JSON API, Desktop shell (Library, Build resume, Settings), demo CI fixtures.
 
 ## Architecture
 

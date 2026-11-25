@@ -1,57 +1,48 @@
-# V1 Config — `skillsbase.toml`
+# V1 Config — Host Discovery & Database Settings
 
-Only keys for implemented (or immediately implementing) features. No placeholders for HiGHS, MCP, or workflow.
+Library and resume preferences live inside `library.db` (`meta['library_settings']`) so each library is self-contained, portable in `.zip` exports, and editable from Desktop and CLI. There is no `ablebase.toml` config file.
 
-## Discovery
+## 1. Host & CLI DB Discovery
 
-1. If `SKILLSBASE_CONFIG` is set → use that file path.
-2. Else walk upward from cwd for `skillsbase.toml`.
-3. If none found → built-in defaults (no file required for first run).
+Both Desktop (`apps/desktop`) and CLI (`ablebase`) resolve the active SQLite database in this order:
 
-Missing file is not an error; missing keys use defaults.
+1. Explicit override: `--db <path>` flag (CLI) or **Open…** / **New…** (Desktop)
+2. `ABLEBASE_DB` environment variable
+3. Host state pointer at `%LOCALAPPDATA%\ablebase\state.json` (`last_db_path`, if that file exists on disk)
+4. Platform app-data default (`%APPDATA%\ablebase\library.db`)
 
-## Presentation layering
+Desktop updates `state.json` whenever a database is opened or created via **Open…** / **New…**.
 
-Resume presentation resolves **later wins**:
+## 2. Presentation & Scoring Layering
 
-1. Built-in defaults (code)
-2. `[render.presentation]` in this file (user prefs for every resume)
-3. Per-selection `presentation_json` (one-resume overrides from `resume.edit` / UI)
+Preferences resolve **later wins**:
 
-Scoring weights stay code-owned — not in TOML.
+1. **Neutral built-in defaults** (for fresh DBs when `library_settings` is unset)
+2. **Per-library `settings` inside `library.db`** (`settings.get` / `settings.set` / `settings.preset` / Desktop **Settings** tab; bundled in `.zip` exports)
+3. **Per-selection `presentation_json`** (one-resume overrides from `resume.edit` / UI) + explicit CLI pack flags (e.g. `--pages`)
 
-## V1 keys
+## 3. Per-Library Settings (`library.db`)
 
-```toml
-[database]
-# Relative paths resolve against this file's directory.
-# When no skillsbase.toml is found: platform app-data (e.g. %APPDATA%\skillsbase\library.db).
-path = "dogfood.db"
-
-[pack]
-page_target = 1.0
-
-[render]
-template = "default"
-
-[render.presentation]
-section_order = ["education", "skills", "experience", "projects", "certifications", "awards"]
-skill_headings = ["Languages", "Libraries", "Tools", "Platforms", "Other"]
-show_project_type = false
-```
-
-| Section | Key | Type | Default | Notes |
+| Group | Key | Type / Shape | Neutral Default | Notes |
 |---|---|---|---|---|
-| `database` | `path` | string | platform app-data `…/skillsbase/library.db` when no config file | SQLite SoT; `~` expanded. Relative paths resolve against the config file’s directory. Override with `SKILLSBASE_DB`. |
-| `pack` | `page_target` | float | `1.0` | Soft target pages for greedy pack |
-| `render` | `template` | string | `"default"` | Bundled Typst template id |
-| `render.presentation` | `section_order` | string[] | education → skills → experience → projects → certifications → awards | Section render order |
-| `render.presentation` | `skill_headings` | string[] | Languages, Libraries, Tools, Platforms, Other | Allowed resume skill row labels (legacy v2) |
-| `render.presentation` | `show_project_type` | bool | `false` | When false, hide project_type (e.g. `personal`) under project titles |
+| `pack` | `page_target` | float (`0.5..=10.0`) | `1.0` | Default soft target pages |
+| `render` | `template` | `"default"` | `"default"` | Calibrated built-in Typst template |
+| `render` | `paper_size` | `"us-letter"` \| `"a4"` | `"us-letter"` | Page dimensions |
+| `render` | `density` | `"compact"` \| `"standard"` \| `"spacious"` | `"standard"` | Margin & typography spacing preset |
+| `render` | `font_preset` | `"sans"` \| `"serif"` | `"sans"` | Built-in Typst font stack |
+| `render` | `accent_color` | hex string (`#RRGGBB`) | `"#0B57D0"` | Link highlight color |
+| `presentation` | `section_order` | string[] | education → skills → experience → projects → publications → classes → certifications → awards | Section render order |
+| `presentation` | `section_titles` | map<section, string> | `{}` (uses built-in headings) | Custom section heading overrides |
+| `presentation` | `skill_headings` | string[] | `["Languages", "Libraries", "Tools", "Platforms", "Other"]` | Allowed resume skill row headings |
+| `presentation` | `category_map` | map<category, heading> | `{}` (case-insensitive match to `skill_headings` / `"Other"`) | Maps `skill.category` → row heading |
+| `presentation` | `skill_heading_overrides` | map<skill_id, heading> | `{}` | Permanent per-skill row heading overrides |
+| `presentation` | `show_project_type` | bool | `false` | Show `project_type` under project title |
+| `scoring` | `aliases` | map<string, string> | `{}` | Canonical synonym map |
+| `scoring` | `downrank_soft_roles` | bool | `false` | Optional dampening of tagged/soft items on technical JDs |
+| `scoring` | `downranked_tags` | string[] | `[]` | Tags dampened when `downrank_soft_roles` is enabled |
+| `scoring` | `soft_markers` | string[] | `[]` | Title/name/bullet markers dampened when enabled |
+| `scoring` | `technical_jd_markers` | string[] | `[]` | JD cues enabling soft-role dampening |
+| `scoring` | `common_missing_terms` | string[] | `[]` | Optional diagnostic watchlist for `missing_critical_terms` |
+| `scoring` | `boost_rules` | string[] | `[]` | Optional lexical boost rules (e.g. `"automation"`) |
 
-## Explicitly not in V1 TOML
-
-- Scoring weights / alias tables / MiniLM blend (code-owned)
-- Track recipes
-- DB settings overrides mirroring these keys
-- Logging, output dirs, network, LLM providers
+Starter presets (`"neutral"` and `"tech-starter"`) can be applied in Desktop **Settings** or via `settings.preset` without hardcoding domain heuristics in Rust.
