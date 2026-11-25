@@ -1,6 +1,5 @@
 /target/
 **/target/
-/prototypes/**/out/
 /node_modules/
 /dist/
 /output/
@@ -19,7 +18,7 @@ Thumbs.db
 .agents/
 
 # Embedding model caches (MiniLM / fastembed)
-.skillsbase/
+.ablebase/
 .fastembed_cache/
 
 # Icon source used to regenerate src-tauri/icons/ (committed icons only)
