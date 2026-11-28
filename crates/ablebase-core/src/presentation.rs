@@ -3,13 +3,7 @@
 
 use crate::models::{PresentationOverrides, PresentationSettings, Skill, KNOWN_SECTIONS};
 
-pub const SKILL_HEADINGS: &[&str] = &[
-    "Languages",
-    "Libraries",
-    "Tools",
-    "Platforms",
-    "Other",
-];
+pub const SKILL_HEADINGS: &[&str] = &["Languages", "Libraries", "Tools", "Platforms", "Other"];
 
 pub fn default_section_order() -> Vec<String> {
     KNOWN_SECTIONS.iter().map(|s| (*s).to_string()).collect()
@@ -114,7 +108,12 @@ pub fn resolve_skill_heading(
         }
     }
 
-    if let Some(cat) = skill.category.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(cat) = skill
+        .category
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         let low = cat.to_lowercase();
         if let Some(mapped) = prefs.category_map.get(&low) {
             let trimmed = mapped.trim();
@@ -133,7 +132,10 @@ pub fn resolve_skill_heading(
             }
         }
         if low.contains("librar") || low.contains("framework") {
-            if let Some(h) = find_heading(&headings, &["libraries", "frameworks & libraries", "frameworks"]) {
+            if let Some(h) = find_heading(
+                &headings,
+                &["libraries", "frameworks & libraries", "frameworks"],
+            ) {
                 return h;
             }
         }
@@ -159,11 +161,7 @@ pub fn resolve_skill_heading(
         return other;
     }
 
-    headings
-        .last()
-        .copied()
-        .unwrap_or("Other")
-        .to_string()
+    headings.last().copied().unwrap_or("Other").to_string()
 }
 
 fn find_heading(headings: &[&str], candidates: &[&str]) -> Option<String> {
@@ -220,7 +218,11 @@ mod tests {
 
         let pandas = sample_skill("tools/analytics/pandas", Some("analytics"), "tool");
         assert_eq!(
-            resolve_skill_heading(&pandas, &PresentationOverrides::default(), &settings.presentation),
+            resolve_skill_heading(
+                &pandas,
+                &PresentationOverrides::default(),
+                &settings.presentation
+            ),
             "Libraries"
         );
 
@@ -235,7 +237,11 @@ mod tests {
 
         let dbt = sample_skill("tools/analytics/dbt", Some("analytics"), "tool");
         assert_eq!(
-            resolve_skill_heading(&dbt, &PresentationOverrides::default(), &settings.presentation),
+            resolve_skill_heading(
+                &dbt,
+                &PresentationOverrides::default(),
+                &settings.presentation
+            ),
             "Tools"
         );
     }
@@ -256,7 +262,10 @@ mod tests {
     #[test]
     fn resolves_custom_section_titles() {
         let mut prefs = PresentationSettings::default();
-        assert_eq!(resolve_section_title("experience", &prefs), "Work Experience");
+        assert_eq!(
+            resolve_section_title("experience", &prefs),
+            "Work Experience"
+        );
         prefs
             .section_titles
             .insert("experience".into(), "Clinical Experience".into());

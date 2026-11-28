@@ -1,11 +1,11 @@
--- Ablebase SQLite schema (version 5) — see docs/schema.md
+-- Ablebase SQLite schema (version 6) — see docs/schema.md
 
 CREATE TABLE meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
 
-INSERT INTO meta (key, value) VALUES ('schema_version', '5');
+INSERT INTO meta (key, value) VALUES ('schema_version', '6');
 
 CREATE TABLE profile (
   id           TEXT PRIMARY KEY CHECK (id = 'profile'),
@@ -205,3 +205,17 @@ CREATE TABLE render (
 );
 
 CREATE INDEX idx_render_selection ON render(selection_id);
+
+CREATE TABLE library_revision (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  action      TEXT NOT NULL,
+  target_kind TEXT NOT NULL,
+  target_id   TEXT NOT NULL,
+  field       TEXT,
+  old_value   TEXT,
+  new_value   TEXT,
+  source      TEXT NOT NULL DEFAULT 'api',
+  created_at  TEXT NOT NULL
+);
+
+CREATE INDEX idx_library_revision_target ON library_revision(target_id);

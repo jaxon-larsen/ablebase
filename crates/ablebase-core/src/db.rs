@@ -6,6 +6,22 @@ use crate::error::{Error, Result};
 
 const MIGRATION_001: &str = include_str!("../migrations/001_init.sql");
 
+const MIGRATION_006: &str = "
+CREATE TABLE IF NOT EXISTS library_revision (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  action      TEXT NOT NULL,
+  target_kind TEXT NOT NULL,
+  target_id   TEXT NOT NULL,
+  field       TEXT,
+  old_value   TEXT,
+  new_value   TEXT,
+  source      TEXT NOT NULL DEFAULT 'api',
+  created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_library_revision_target ON library_revision(target_id);
+UPDATE meta SET value = '6' WHERE key = 'schema_version';
+";
+
 pub struct Db {
     conn: Connection,
 }
@@ -44,6 +60,19 @@ impl Db {
         &mut self.conn
     }
 
+    pub fn with_immediate_tx<F, T>(&self, f: F) -> Result<T>
+    where
+        F: FnOnce() -> Result<T>,
+    {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let out = f()?;
+        tx.commit()?;
+        Ok(out)
+    }
+
     fn migrate(&self) -> Result<()> {
         let version: Option<String> = self
             .conn
@@ -72,7 +101,10 @@ impl Db {
             None => {
                 self.conn.execute_batch(MIGRATION_001)?;
             }
-            Some("5") => {}
+            Some("5") => {
+                self.conn.execute_batch(MIGRATION_006)?;
+            }
+            Some("6") => {}
             Some(other) => {
                 return Err(Error::Internal(format!(
                     "unsupported db schema_version: {other}"
@@ -99,6 +131,31 @@ mod tests {
     #[test]
     fn migrate_fresh_in_memory() {
         let db = Db::open_in_memory().unwrap();
-        assert_eq!(db.schema_version().unwrap(), "5");
+        assert_eq!(db.schema_version().unwrap(), "6");
+    }
+
+    #[test]
+    fn migrates_v5_to_v6_idempotently() {
+        let conn = Connection::open_in_memory().unwrap();
+        let v5_sql = include_str!("../migrations/001_init.sql")
+            .replace("'6'", "'5'")
+            .split("CREATE TABLE library_revision")
+            .next()
+            .unwrap()
+            .to_string();
+        conn.execute_batch(&v5_sql).unwrap();
+        conn.execute(
+            "INSERT INTO skill (id, name, keywords_json, tags_json, created_at, updated_at)
+             VALUES ('skills/rust', 'Rust', '[]', '[]', '2026-01-01', '2026-01-01')",
+            [],
+        )
+        .unwrap();
+        let db = Db { conn };
+        db.migrate().unwrap();
+        assert_eq!(db.schema_version().unwrap(), "6");
+        assert_eq!(db.get_skill("skills/rust").unwrap().name, "Rust");
+        // Idempotent when opened again at v6
+        db.migrate().unwrap();
+        assert_eq!(db.schema_version().unwrap(), "6");
     }
 }

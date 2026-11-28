@@ -7,9 +7,11 @@ pub mod interchange;
 pub mod library;
 pub mod models;
 pub mod presentation;
+pub mod revision;
 pub mod scoring;
 pub mod site_export;
 pub mod timeutil;
+pub mod validate;
 
 pub use api::{App, Request, Response, SCHEMA_VERSION};
 pub use config::{app_data_db_path, app_local_output_dir, app_state_path, Config, HostState};

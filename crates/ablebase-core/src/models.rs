@@ -364,6 +364,10 @@ pub struct Included {
 /// One-resume presentation overrides (`selection.presentation_json`).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PresentationOverrides {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub density: Option<Density>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_kind: Option<ResumeFileKind>,
     #[serde(default)]
     pub section_order: Option<Vec<String>>,
     /// skill id → resume heading (Languages | Libraries | Tools | Platforms | Other)
@@ -374,6 +378,12 @@ pub struct PresentationOverrides {
     pub text: BTreeMap<String, String>,
     #[serde(default)]
     pub hidden: Vec<String>,
+    /// Manually selected bullet refs protected from automatic PDF trimming.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_bullets: Vec<String>,
+    /// Manually selected/pinned entity IDs (e.g. lower-division class overrides).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_entities: Vec<String>,
     #[serde(default)]
     pub labels: PresentationLabels,
 }
@@ -453,6 +463,14 @@ pub enum Density {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ResumeFileKind {
+    #[default]
+    Pdf,
+    Docx,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum FontPreset {
     #[default]
@@ -468,6 +486,7 @@ pub struct LibrarySettings {
     pub render: RenderSettings,
     pub presentation: PresentationSettings,
     pub scoring: ScoringSettings,
+    pub rules: RulesSettings,
 }
 
 impl Default for LibrarySettings {
@@ -510,6 +529,10 @@ impl Default for RenderSettings {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PresentationSettings {
@@ -519,6 +542,8 @@ pub struct PresentationSettings {
     pub category_map: BTreeMap<String, String>,
     pub skill_heading_overrides: BTreeMap<String, String>,
     pub show_project_type: bool,
+    #[serde(default = "default_true")]
+    pub show_gpa: bool,
 }
 
 impl Default for PresentationSettings {
@@ -533,8 +558,28 @@ impl Default for PresentationSettings {
             category_map: BTreeMap::new(),
             skill_heading_overrides: BTreeMap::new(),
             show_project_type: false,
+            show_gpa: true,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SkillLinkMode {
+    #[default]
+    Off,
+    Library,
+    Selection,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct RulesSettings {
+    pub skill_link_mode: SkillLinkMode,
+    pub max_skills_per_heading: Option<usize>,
+    pub detect_duplicate_skills: bool,
+    pub min_course_number: Option<u32>,
+    pub enforce_rules: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -557,6 +602,7 @@ impl LibrarySettings {
             render: RenderSettings::default(),
             presentation: PresentationSettings::default(),
             scoring: ScoringSettings::default(),
+            rules: RulesSettings::default(),
         }
     }
 
@@ -706,6 +752,12 @@ impl LibrarySettings {
             )));
         }
 
+        if self.rules.max_skills_per_heading == Some(0) {
+            return Err(crate::Error::InvalidParams(
+                "rules.max_skills_per_heading must be >= 1 when set".into(),
+            ));
+        }
+
         self.render.template = self.render.template.trim().to_string();
         if self.render.template.is_empty() {
             self.render.template = "default".into();
@@ -725,20 +777,16 @@ impl LibrarySettings {
             )));
         }
 
-        self.presentation.skill_headings = dedup_preserve_trimmed(
-            std::mem::take(&mut self.presentation.skill_headings),
-            false,
-        );
+        self.presentation.skill_headings =
+            dedup_preserve_trimmed(std::mem::take(&mut self.presentation.skill_headings), false);
         if self.presentation.skill_headings.is_empty() {
             return Err(crate::Error::InvalidParams(
                 "presentation.skill_headings must not be empty".into(),
             ));
         }
 
-        let mut section_order = dedup_preserve_trimmed(
-            std::mem::take(&mut self.presentation.section_order),
-            true,
-        );
+        let mut section_order =
+            dedup_preserve_trimmed(std::mem::take(&mut self.presentation.section_order), true);
         if section_order.is_empty() {
             section_order = crate::presentation::default_section_order();
         }
@@ -804,19 +852,15 @@ impl LibrarySettings {
             })
             .collect();
 
-        self.scoring.downranked_tags = dedup_preserve_trimmed(
-            std::mem::take(&mut self.scoring.downranked_tags),
-            true,
-        );
+        self.scoring.downranked_tags =
+            dedup_preserve_trimmed(std::mem::take(&mut self.scoring.downranked_tags), true);
         // Preserve intentional trailing/leading space in markers like "ml " or " ai"?
         // Trim only if empty, keep lowercase so word-boundary markers behave identically.
         self.scoring.soft_markers = dedup_markers(std::mem::take(&mut self.scoring.soft_markers));
         self.scoring.technical_jd_markers =
             dedup_markers(std::mem::take(&mut self.scoring.technical_jd_markers));
-        self.scoring.common_missing_terms = dedup_preserve_trimmed(
-            std::mem::take(&mut self.scoring.common_missing_terms),
-            true,
-        );
+        self.scoring.common_missing_terms =
+            dedup_preserve_trimmed(std::mem::take(&mut self.scoring.common_missing_terms), true);
         self.scoring.boost_rules =
             dedup_preserve_trimmed(std::mem::take(&mut self.scoring.boost_rules), true);
 

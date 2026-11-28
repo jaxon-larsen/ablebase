@@ -360,7 +360,10 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
         if !include_excluded && pub_row.exclude {
             continue;
         }
-        let bullets = bullets_by_entity.get(&pub_row.id).cloned().unwrap_or_default();
+        let bullets = bullets_by_entity
+            .get(&pub_row.id)
+            .cloned()
+            .unwrap_or_default();
         let url_key = if pub_row
             .url
             .as_deref()

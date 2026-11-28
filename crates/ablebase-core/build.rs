@@ -37,7 +37,10 @@ fn main() {
         let dest = profile_dir.join("onnxruntime.dll");
         let _ = fs::copy(&dll_cached, &dest);
         // Also deps folder for some test runners
-        let _ = fs::copy(&dll_cached, profile_dir.join("deps").join("onnxruntime.dll"));
+        let _ = fs::copy(
+            &dll_cached,
+            profile_dir.join("deps").join("onnxruntime.dll"),
+        );
     }
 
     println!("cargo:rustc-env=ABLEBASE_ORT_DLL={}", dll_cached.display());
@@ -47,17 +50,14 @@ fn cache_dir() -> PathBuf {
     let base = env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(".ablebase"));
-    base.join("ablebase")
-        .join("onnxruntime")
-        .join(ORT_VERSION)
+    base.join("ablebase").join("onnxruntime").join(ORT_VERSION)
 }
 
 fn download_ort_dll(cache: &Path) -> Result<(), String> {
     fs::create_dir_all(cache).map_err(|e| e.to_string())?;
     let nupkg = cache.join(format!("Microsoft.ML.OnnxRuntime.{ORT_VERSION}.nupkg"));
-    let url = format!(
-        "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime/{ORT_VERSION}"
-    );
+    let url =
+        format!("https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime/{ORT_VERSION}");
     if !nupkg.is_file() {
         let status = Command::new("curl.exe")
             .args(["-fsSL", "-o"])

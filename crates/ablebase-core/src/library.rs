@@ -784,7 +784,12 @@ impl Db {
         Ok(())
     }
 
-    pub fn delete_entity_link(&self, from_id: &str, to_id: &str, rel: Option<&str>) -> Result<usize> {
+    pub fn delete_entity_link(
+        &self,
+        from_id: &str,
+        to_id: &str,
+        rel: Option<&str>,
+    ) -> Result<usize> {
         let n = if let Some(r) = rel {
             self.conn().execute(
                 "DELETE FROM entity_link WHERE from_id=?1 AND to_id=?2 AND rel=?3",
@@ -816,9 +821,9 @@ impl Db {
                 .collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(Error::from);
         }
-        let mut stmt = self.conn().prepare(
-            "SELECT from_id, to_id, rel FROM entity_link ORDER BY from_id, rel, to_id",
-        )?;
+        let mut stmt = self
+            .conn()
+            .prepare("SELECT from_id, to_id, rel FROM entity_link ORDER BY from_id, rel, to_id")?;
         let rows = stmt.query_map([], row_to_link)?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(Error::from)
@@ -1008,8 +1013,7 @@ impl Db {
             .score_snapshot
             .as_ref()
             .map(|v| serde_json::to_string(v).unwrap_or_else(|_| "null".into()));
-        let presentation =
-            serde_json::to_string(&s.presentation).unwrap_or_else(|_| "{}".into());
+        let presentation = serde_json::to_string(&s.presentation).unwrap_or_else(|_| "{}".into());
         self.conn().execute(
             "INSERT INTO selection (id, job_id, label, page_target, included_json, score_snapshot, presentation_json, created_at, updated_at)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
@@ -1226,10 +1230,15 @@ mod tests {
         let mut tech = LibrarySettings::preset("tech-starter").unwrap();
         tech.render.paper_size = PaperSize::A4;
         tech.render.accent_color = "#123ABC".into();
-        tech.scoring.aliases.insert(" Py ".into(), " Python ".into());
+        tech.scoring
+            .aliases
+            .insert(" Py ".into(), " Python ".into());
         let saved = db.upsert_settings(&tech).unwrap();
         assert!(db.has_settings().unwrap());
-        assert_eq!(saved.scoring.aliases.get("py").map(String::as_str), Some("python"));
+        assert_eq!(
+            saved.scoring.aliases.get("py").map(String::as_str),
+            Some("python")
+        );
         assert_eq!(db.get_settings().unwrap(), saved);
 
         let mut bad = saved.clone();

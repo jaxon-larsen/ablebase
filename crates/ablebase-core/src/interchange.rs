@@ -83,6 +83,18 @@ impl Db {
         mode: ImportMode,
         include_settings: Option<bool>,
     ) -> Result<usize> {
+        self.with_immediate_tx(|| {
+            self.import_library_bundle_inner(bundle, mode, include_settings, true)
+        })
+    }
+
+    pub(crate) fn import_library_bundle_inner(
+        &self,
+        bundle: &LibraryBundle,
+        mode: ImportMode,
+        include_settings: Option<bool>,
+        record_replace_revision: bool,
+    ) -> Result<usize> {
         if bundle.format_version != FORMAT_VERSION {
             return Err(Error::InvalidParams(format!(
                 "unsupported library format_version: {}",
@@ -99,7 +111,15 @@ impl Db {
         };
 
         self.with_savepoint("ablebase_import", || {
-            if mode == ImportMode::Replace {
+            let pre_replace_json = if mode == ImportMode::Replace {
+                let snapshot = if record_replace_revision {
+                    let s = self.export_library_bundle(true)?;
+                    Some(serde_json::to_string(&s).map_err(|e| {
+                        Error::Internal(format!("serialize pre-replace snapshot: {e}"))
+                    })?)
+                } else {
+                    None
+                };
                 self.clear_library()?;
                 match &validated_settings {
                     Some(s) => {
@@ -109,15 +129,19 @@ impl Db {
                         self.delete_settings()?;
                     }
                 }
-            } else if let Some(s) = &validated_settings {
-                let should_apply = match include_settings {
-                    Some(flag) => flag,
-                    None => !self.has_settings()?,
-                };
-                if should_apply {
-                    self.upsert_settings(s)?;
+                snapshot
+            } else {
+                if let Some(s) = &validated_settings {
+                    let should_apply = match include_settings {
+                        Some(flag) => flag,
+                        None => !self.has_settings()?,
+                    };
+                    if should_apply {
+                        self.upsert_settings(s)?;
+                    }
                 }
-            }
+                None
+            };
 
             let mut n = 0usize;
             if let Some(p) = &bundle.profile {
@@ -172,6 +196,17 @@ impl Db {
                 self.upsert_selection(e.clone())?;
                 n += 1;
             }
+            if let Some(pre) = pre_replace_json {
+                self.record_revision(crate::revision::NewRevision {
+                    action: "replace_import",
+                    target_kind: "library",
+                    target_id: "library",
+                    field: None,
+                    old_value: Some(&pre),
+                    new_value: None,
+                    source: "api",
+                })?;
+            }
             Ok(n)
         })
     }
@@ -181,7 +216,10 @@ impl Db {
             .execute_batch(&format!("SAVEPOINT {name};"))
             .map_err(Error::from)?;
         match f() {
-            Ok(val) => match self.conn().execute_batch(&format!("RELEASE SAVEPOINT {name};")) {
+            Ok(val) => match self
+                .conn()
+                .execute_batch(&format!("RELEASE SAVEPOINT {name};"))
+            {
                 Ok(()) => Ok(val),
                 Err(e) => {
                     let _ = self.conn().execute_batch(&format!(
@@ -303,8 +341,7 @@ pub fn export_zip(db: &Db, path: &Path, include_jobs: bool) -> Result<()> {
         .map_err(|e| Error::Internal(e.to_string()))?;
     zip.write_all(&json)
         .map_err(|e| Error::Internal(e.to_string()))?;
-    zip.finish()
-        .map_err(|e| Error::Internal(e.to_string()))?;
+    zip.finish().map_err(|e| Error::Internal(e.to_string()))?;
     Ok(())
 }
 
@@ -434,8 +471,14 @@ mod tests {
         db_merge.upsert_settings(&existing).unwrap();
 
         import_zip(&db_merge, &path, ImportMode::Merge, None).unwrap();
-        assert_eq!(db_merge.get_settings().unwrap().render.font_preset, FontPreset::Serif);
-        assert_eq!(db_merge.get_settings().unwrap().render.paper_size, PaperSize::UsLetter);
+        assert_eq!(
+            db_merge.get_settings().unwrap().render.font_preset,
+            FontPreset::Serif
+        );
+        assert_eq!(
+            db_merge.get_settings().unwrap().render.paper_size,
+            PaperSize::UsLetter
+        );
 
         import_zip(&db_merge, &path, ImportMode::Merge, Some(true)).unwrap();
         assert_eq!(db_merge.get_settings().unwrap(), settings);

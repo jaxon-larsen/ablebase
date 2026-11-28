@@ -78,9 +78,7 @@ fn dirs_cache() -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")
         .or_else(|| std::env::var_os("XDG_CACHE_HOME"))
         .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache"))
-        })?;
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
     Some(base.join("ablebase"))
 }
 
@@ -159,16 +157,17 @@ fn load() -> Result<Embedder, String> {
         .with_cache_dir(cache.clone())
         .with_show_download_progress(true)
         .with_intra_threads(2);
-    let model = TextEmbedding::try_new(opts).or_else(|e_q| {
-        eprintln!("ablebase: quantized MiniLM failed ({e_q}); trying full MiniLM");
-        TextEmbedding::try_new(
-            TextInitOptions::new(EmbeddingModel::AllMiniLML6V2)
-                .with_cache_dir(cache)
-                .with_show_download_progress(true)
-                .with_intra_threads(2),
-        )
-    })
-    .map_err(|e| e.to_string())?;
+    let model = TextEmbedding::try_new(opts)
+        .or_else(|e_q| {
+            eprintln!("ablebase: quantized MiniLM failed ({e_q}); trying full MiniLM");
+            TextEmbedding::try_new(
+                TextInitOptions::new(EmbeddingModel::AllMiniLML6V2)
+                    .with_cache_dir(cache)
+                    .with_show_download_progress(true)
+                    .with_intra_threads(2),
+            )
+        })
+        .map_err(|e| e.to_string())?;
     Ok(Embedder {
         model: Mutex::new(model),
     })
