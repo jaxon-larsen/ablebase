@@ -14,7 +14,7 @@ Download an unsigned installer from [GitHub Releases](https://github.com/jaxon-l
 | macOS | `.dmg` |
 | Linux | `.AppImage` or `.deb` |
 
-On first run, **Ablebase** creates a library under platform app data (`%APPDATA%\ablebase\library.db` on Windows). Use **Open…** / **New…** in the header to switch databases (persisted for Desktop and CLI in `%LOCALAPPDATA%\ablebase\state.json`), and configure layout presets, skill categories, scoring rules, and `.zip` backups in **Settings**.
+On first run, **Ablebase** creates a library under platform app data (`%APPDATA%\ablebase\library.db` on Windows). Use **Open…** / **New…** in the header to switch databases. In **Build resume**, paste a job description and choose a layout, page target, and file kind. Use **Save as** to export a PDF or an editable Word document. Set paper size and back up or restore the library in **Settings**.
 
 > Builds are unsigned for v0.1 — Windows SmartScreen / macOS Gatekeeper may warn.
 

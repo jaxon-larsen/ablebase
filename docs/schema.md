@@ -1,6 +1,6 @@
 # SQLite Schema
 
-Single SQLite file (`library.db`) storing library evidence, settings, jobs, selections, and render records. Primary keys are stable string slugs (e.g. `experience/acme-intern`). Schema initializes directly at `meta.schema_version = '5'` via `crates/ablebase-core/migrations/001_init.sql`, with WAL mode and `busy_timeout` enabled.
+Single SQLite file (`library.db`) storing library evidence, revision snapshots, settings, jobs, selections, and render records. Primary keys are stable string slugs (e.g. `experience/acme-intern`). Schema initializes directly at `meta.schema_version = '6'` via `crates/ablebase-core/migrations/001_init.sql` (auto-upgrading v5 databases idempotently), with WAL mode and `busy_timeout` enabled.
 
 ## Conventions
 
@@ -18,7 +18,7 @@ CREATE TABLE meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
--- schema_version = '5'; optional key 'library_settings' holds serialized LibrarySettings JSON.
+-- schema_version = '6'; optional key 'library_settings' holds serialized LibrarySettings JSON.
 ```
 
 ### `profile` (singleton)
@@ -180,7 +180,7 @@ CREATE TABLE publication (
 CREATE TABLE bullet (
   id           TEXT PRIMARY KEY,     -- entity_id:position or slug
   entity_id    TEXT NOT NULL,
-  entity_kind  TEXT NOT NULL,        -- experience | project | education | award | certification | publication
+  entity_kind  TEXT NOT NULL,        -- experience | project | education | award | certification | class | publication
   position     INTEGER NOT NULL,     -- 0-based order
   text         TEXT NOT NULL,
   exclude      INTEGER NOT NULL DEFAULT 0,
@@ -233,16 +233,33 @@ CREATE TABLE render (
   created_at    TEXT NOT NULL
 );
 CREATE INDEX idx_render_selection ON render(selection_id);
+
+CREATE TABLE library_revision (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  action      TEXT NOT NULL,         -- upsert | delete | resume_edit_library | replace_import | revert
+  target_kind TEXT NOT NULL,
+  target_id   TEXT NOT NULL,
+  field       TEXT,
+  old_value   TEXT,
+  new_value   TEXT,
+  source      TEXT NOT NULL DEFAULT 'api',
+  created_at  TEXT NOT NULL
+);
+CREATE INDEX idx_library_revision_target ON library_revision(target_id);
 ```
 
 ### `PresentationOverrides` (`presentation_json`)
 
 ```json
 {
+  "density": "standard",
+  "file_kind": "pdf",
   "section_order": ["education", "skills", "experience", "projects", "publications", "classes", "certifications", "awards"],
   "skill_categories": { "skills/ai-ml/machine-learning": "Other" },
   "text": { "experience/northwind:2": "One-time bullet wording" },
   "hidden": ["projects/ablebase:0"],
+  "pinned_bullets": ["experience/northwind:2"],
+  "pinned_entities": ["classes/cs1420"],
   "labels": { "show_project_type": false }
 }
 ```

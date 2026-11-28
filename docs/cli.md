@@ -14,10 +14,13 @@ Human subcommands wrap the same handlers:
 
 ```text
 ablebase score --job <id>
-ablebase pack [--job <id>] [--pages 1] [--selection <id>] [--general]
-ablebase render --selection <id> [--out <dir>]
-ablebase edit --selection <id> --target <ref> --scope once|library [--text <str>] [--field <name>] [--render]
-ablebase export-site --out <json-or-site-root> [--include-excluded] [--resume <selection_id>=<pdf_path>]...
+ablebase pack [--job <id>] [--pages 1] [--selection <id>] [--general] [--density compact|standard|spacious] [--label <str>] [--format pdf|docx]
+ablebase render --selection <id> [--out <dir>] [--format pdf|docx] [--no-trim]
+ablebase edit --selection <id> --target <ref> --scope once|library [--text <str>] [--field <name>] [--confirm-library] [--render] [--format pdf|docx] [--out <dir>]
+ablebase validate --selection <id> [--strict]
+ablebase revision list [--target <id>] [--limit 50]
+ablebase revision revert --id <revision_id>
+ablebase export-site --out <json-or-site-root> [--include-excluded] [--resume <selection_id>=<dest_path>]...
 ```
 
 Global `--db <path>` overrides DB resolution (`--db` → `ABLEBASE_DB` → `state.json` `last_db_path` → platform app-data `library.db`; see [architecture.md](architecture.md#host-db-discovery)).
@@ -56,7 +59,9 @@ Error: `{ "schema_version": 1, "id": "req-1", "ok": false, "error": { "code": "n
 | `settings.get` | _(none)_ | current DB `LibrarySettings` |
 | `settings.set` | `settings` (full `LibrarySettings` object) | updated `LibrarySettings` |
 | `settings.preset` | `preset` (`"neutral"` \| `"tech-starter"`) | updated `LibrarySettings` |
-| `site.export` | `out` (JSON path or site root), optional `include_excluded` (bool), optional `resumes` (`[{ selection_id, pdf_path }]`) | `{ "json_path": "...", "entity_count": n, "has_profile": bool, "pdfs": [...] }` |
+| `site.export` | `out` (JSON path or site root), optional `include_excluded` (bool), optional `resumes` (`[{ selection_id, pdf_path \| path }]`) | `{ "json_path": "...", "entity_count": n, "has_profile": bool, "pdfs": [...] }` (supports `.pdf` and `.docx` targets with `sha256`) |
+| `revision.list` | optional `target_id`, optional `limit` (default `50`) | `{ "items": [...] }` |
+| `revision.revert` | `id` (integer revision id) | `{ "reverted": id, "action": "...", "target_kind": "...", "target_id": "..." }` |
 
 ### Entity & Link CRUD
 
@@ -83,16 +88,17 @@ Entity JSON uses [schema.md](schema.md) field names in snake_case with friendly 
 | `job.list` | _(none)_ | `{ "items": [...] }` |
 | `selection.list` | _(none)_ | `{ "items": [...] }` |
 | `selection.get` | `id` | selection object (includes `presentation`) |
-| `selection.patch` | `id`, `include` / `exclude` lists | updated selection (inclusion only) |
+| `selection.patch` | `id`, optional `include` (ID list or `{ entities, bullets, skills }` lists), `exclude` / `unhide` (ID lists), `pin_bullets`, `pin_entities` | updated selection |
 | `score` | `job_id` | `ScoreResult` ([scoring.md](scoring.md)) |
-| `pack` | `job_id` (optional with `general: true`), optional `general`, `page_target`, `selection_id` | `PackResult` |
-| `resume.edit` | `selection_id`, `target`, `scope` (`once` \| `library`), optional `text` / `value`, optional `field` | `{ "selection", "scope", "target" }` |
-| `render` | `selection_id`, optional `out_dir` (default `output`; `--out` in CLI) | `{ "render_id", "pdf_path", "page_count", "pdf_bytes", "document_map", "document_map_path" }` |
+| `pack` | `job_id` (optional with `general: true`), optional `general`, `page_target`, `selection_id`, `density`, `label`, `file_kind` | `PackResult` (includes `trimmed`, `overflow_pages`, `fill_ratio`) |
+| `resume.edit` | `selection_id`, `target`, `scope` (`once` \| `library`), optional `text` / `value`, optional `field`, `confirm_library` (required `true` for `library`) | `{ "selection", "scope", "target", "field" }` |
+| `validate` | `selection_id`, optional `strict` (bool) | `{ "ok", "selection_id", "enforced", "errors", "warnings" }` |
+| `render` | `selection_id`, optional `out_dir` (default `output`; `--out` in CLI), optional `format` (`pdf` \| `docx`), optional `no_trim` (bool) | PDF returns `{ "render_id", "pdf_path", "page_count", "overflow_pages", "fill_ratio", "trimmed", "pdf_bytes", "pdf_sha256", "document_map", "document_map_path" }`. DOCX returns `{ "render_id", "docx_path", "docx_bytes", "docx_sha256", "document_map" }`. |
 
 Notes:
-- `pack` always re-scores (`scored: true`), defaults `selection_id` to `selection/{job_id}` (`selection/job/general` for `general: true`), and preserves existing `presentation` when overwriting.
-- `resume.edit` with `scope: "once"` updates `selection.presentation_json`; `scope: "library"` updates the evidence row and clears conflicting one-time text overrides. Valid `field` values: `text`, `name`, `skill_category`, `show_project_type`, `section_order`, `hidden`.
-- `render` uses the DB `render` layout settings (`template`, `paper_size`, `density`, `font_preset`, `accent_color`), reports `pdf_bytes` as file length, and writes `*.map.json` beside the PDF.
+- `pack` always re-scores (`scored: true`), defaults `selection_id` to `selection/{job_id}` (`selection/job/general` for `general: true`), preserves existing `presentation` when overwriting, and runs bounded PDF fitting when `file_kind != "docx"`.
+- `resume.edit` with `scope: "once"` updates `selection.presentation_json` (or `label`); `scope: "library"` requires `confirm_library: true` (`--confirm-library`), logs a `library_revision` entry, updates the evidence row, and clears conflicting one-time text overrides. Valid `field` values: `text`, `name`, `skill_category`, `show_project_type`, `section_order`, `hidden`, `unhide` (`once`), `density` (`once`), `file_kind` (`once`), `label` (`once`).
+- `render` uses the DB `render` layout settings (`template`, `paper_size`, `density` unless overridden by `selection.presentation.density`, `font_preset`, `accent_color`), records SHA-256 hashes in `render.typst_hash`, and writes `*.map.json` beside PDFs.
 
 ```json
 {
