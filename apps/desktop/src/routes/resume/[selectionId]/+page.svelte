@@ -1,26 +1,43 @@
 <script lang="ts">
-  import { onMount } from "svelte";
   import { page } from "$app/stores";
+  import { save as saveDialog } from "@tauri-apps/plugin-dialog";
+  import ResumeEvidence from "$lib/components/ResumeEvidence.svelte";
+  import ResumeTextEditor from "$lib/components/ResumeTextEditor.svelte";
+  import WordPreview from "$lib/components/WordPreview.svelte";
   import {
-    decodeSelectionId,
-    openPdf,
+    api,
+    FILE_KIND_LABELS,
     pdfAssetUrl,
+    previewDocx,
     renderSelection,
-    resumeEditAndRender,
+    resumeTitle,
+    saveResume,
+    type DocxPreview,
     type DocumentBlock,
+    type EvidencePatch,
+    type Job,
     type RenderResult,
+    type ResumeFileKind,
+    type ResumeSelection,
   } from "$lib/api";
+  import { slugify } from "$lib/slug";
 
-  let selectionId = $derived(decodeSelectionId($page.params.selectionId ?? ""));
+  let selectionId = $derived($page.params.selectionId ?? "");
   let result = $state<RenderResult | null>(null);
-  let selected = $state<DocumentBlock | null>(null);
-  let draft = $state("");
-  let scope = $state<"once" | "library">("once");
-  let busy = $state(false);
+  let word = $state<DocxPreview | null>(null);
+  let loadedSelectionId = $state("");
+  let fileKind = $state<ResumeFileKind>("pdf");
+  let saveMenuOpen = $state(false);
+  let title = $state("Resume");
+  let editTarget = $state<DocumentBlock | null>(null);
+  let rendering = $state(true);
+  let exporting = $state(false);
   let error = $state("");
+  let renderError = $state("");
+  let status = $state("");
+  let evidenceNotice = $state("");
   let pdfUrl = $state("");
-  let showModal = $state(false);
-  let viewMode = $state<"svg" | "pdf">("svg");
+  let showEvidence = $state(false);
   let previewViewport = $state<HTMLDivElement | null>(null);
 
   $effect(() => {
@@ -29,10 +46,6 @@
     el.addEventListener("click", handlePreviewClick);
     return () => el.removeEventListener("click", handlePreviewClick);
   });
-
-  function isStructuralBlock(block: DocumentBlock | null): boolean {
-    return block?.kind === "section" || block?.kind === "header";
-  }
 
   function sanitizeSingleSvg(raw: string): string {
     if (typeof DOMParser === "undefined") return "";
@@ -106,511 +119,324 @@
       .join("\n");
   }
 
-  let safeSvg = $derived(result?.svg ? sanitizeSvg(result.svg) : "");
+  const safeSvg = $derived(result?.svg ? sanitizeSvg(result.svg) : "");
+  const otherFileKind = $derived<ResumeFileKind>(fileKind === "pdf" ? "docx" : "pdf");
+  const documentMap = $derived(word?.document_map ?? result?.document_map);
+  const renderedIds = $derived(documentMap ? new Set(documentMap.map((block) => block.id)) : null);
+  const editableBlocks = $derived(documentMap?.filter(({ kind }) =>
+    kind === "bullet" || kind === "entity" || kind === "skill",
+  ) ?? []);
 
-  async function load() {
-    if (!selectionId) return;
-    busy = true;
+  async function loadTitle(selection: ResumeSelection) {
+    title = resumeTitle(selection, undefined);
+    const job = await api<Job>("job.get", { id: selection.job_id }).catch(() => undefined);
+    title = resumeTitle(selection, job);
+  }
+
+  async function load(targetId = selectionId) {
+    if (!targetId) return;
+    rendering = true;
+    renderError = "";
     error = "";
+    status = "";
     try {
-      result = await renderSelection(selectionId);
-      pdfUrl = `${pdfAssetUrl(result.pdf_path)}?t=${Date.now()}`;
-      if (selected) {
-        const again = result.document_map.find((b) => b.id === selected?.id);
-        if (again) {
-          selected = again;
-          draft = again.text;
+      if (loadedSelectionId !== targetId) {
+        result = null;
+        word = null;
+        pdfUrl = "";
+        editTarget = null;
+        showEvidence = false;
+        const selection = await api<ResumeSelection>("selection.get", { id: targetId });
+        fileKind = selection.presentation.file_kind ?? "pdf";
+        loadedSelectionId = targetId;
+        void loadTitle(selection);
+      }
+      if (fileKind === "docx") {
+        const preview = await previewDocx(targetId);
+        word = preview;
+        return preview.document_map;
+      }
+      const pdf = await renderSelection(targetId);
+      pdfUrl = pdfAssetUrl(pdf.pdf_path) + "?t=" + Date.now();
+      result = pdf;
+      if (!evidenceNotice) {
+        if (pdf.overflow_pages && pdf.overflow_pages > 0) {
+          evidenceNotice = `Resume overflows target by ${pdf.overflow_pages} ${pdf.overflow_pages === 1 ? "page" : "pages"}. Remove or shorten items in Choose evidence.`;
+        } else if (pdf.trimmed && pdf.trimmed.length > 0) {
+          evidenceNotice = `Trimmed ${pdf.trimmed.length} lower-priority ${pdf.trimmed.length === 1 ? "item" : "items"} to fit the page target.`;
         }
+      }
+      return pdf.document_map;
+    } catch (e) {
+      renderError = String(e);
+    } finally {
+      rendering = false;
+    }
+  }
+
+  $effect(() => {
+    const id = selectionId;
+    if (id && id !== loadedSelectionId) {
+      void load(id);
+    }
+  });
+
+  async function applyEvidence(patch: EvidencePatch) {
+    const retainedBullets = documentMap
+      ?.filter((block) => block.kind === "bullet" && !patch.exclude.includes(block.id))
+      .map((block) => block.id) ?? [];
+    await api("selection.patch", {
+      id: selectionId,
+      ...patch,
+      pin_bullets: patch.include.bullets,
+      pin_entities: patch.include.entities,
+    });
+    showEvidence = false;
+    evidenceNotice = "";
+    const blocks = await load();
+    if (!blocks) return;
+
+    const visible = new Set(blocks.map((block) => block.id));
+    const expected = [...retainedBullets, ...Object.values(patch.include).flat()];
+    if (expected.some((id) => !visible.has(id))) {
+      const missingNotice = "Some selected evidence is missing from the preview. Review your selection.";
+      evidenceNotice = evidenceNotice ? `${missingNotice} ${evidenceNotice}` : missingNotice;
+    }
+  }
+
+  async function saveText(block: DocumentBlock, text: string, library: boolean) {
+    await api("resume.edit", {
+      selection_id: selectionId,
+      target: block.id,
+      scope: library ? "library" : "once",
+      text,
+      confirm_library: library,
+    });
+    editTarget = null;
+    evidenceNotice = "";
+    await load();
+  }
+
+  async function exportResume(kind: ResumeFileKind) {
+    if (!documentMap || rendering || renderError || exporting) return;
+    saveMenuOpen = false;
+    exporting = true;
+    error = "";
+    status = "";
+    try {
+      const path = await saveDialog({
+        defaultPath: slugify(title) + "." + kind,
+        filters: [{ name: FILE_KIND_LABELS[kind], extensions: [kind] }],
+      });
+      if (!path) return;
+      const extension = "." + kind;
+      if (!path.toLowerCase().endsWith(extension)) {
+        error = "Choose a filename ending in " + extension + ".";
+        return;
+      }
+      const pages = await saveResume(selectionId, path, kind);
+      if (kind === "pdf") {
+        if (fileKind === "docx" && word && pages !== null && pages > Math.ceil(word.page_target)) {
+          status = `PDF saved (${pages} pages — Word draft exceeded ${word.page_target} page target).`;
+        } else if (pages !== null) {
+          status = `PDF saved (${pages} ${pages === 1 ? "page" : "pages"}).`;
+        } else {
+          status = "PDF saved.";
+        }
+      } else {
+        status = "Word document saved.";
       }
     } catch (e) {
       error = String(e);
     } finally {
-      busy = false;
+      exporting = false;
     }
   }
 
-  function pick(block: DocumentBlock) {
-    selected = block;
-    draft = block.text;
-  }
-
-  function handlePreviewClick(e: MouseEvent) {
-    const target = e.target as Element | null;
+  function handlePreviewClick(event: MouseEvent) {
+    const target = event.target as Element | null;
     const anchor = target?.closest("a");
     if (!anchor) return;
     const href = anchor.getAttribute("href") || anchor.getAttribute("xlink:href") || "";
-    if (href.startsWith("block:")) {
-      e.preventDefault();
-      e.stopPropagation();
-      const blockId = href.slice(6);
-      const found = result?.document_map.find((b) => b.id === blockId);
-      if (found) {
-        pick(found);
-        if (!isStructuralBlock(found)) {
-          showModal = true;
-        }
-      }
-    }
+    if (!href.startsWith("block:")) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    openTextEditor(href.slice(6));
   }
 
-  async function save() {
-    if (!selected || !selectionId) return;
-    if (isStructuralBlock(selected)) {
-      error = "Pick a bullet, skill, or entity block to edit.";
-      return;
-    }
-    busy = true;
-    error = "";
-    try {
-      // Omit field — core infers text vs name from the target id.
-      result = await resumeEditAndRender({
-        selectionId,
-        target: selected.id,
-        scope,
-        text: draft,
-      });
-      pdfUrl = `${pdfAssetUrl(result.pdf_path)}?t=${Date.now()}`;
-      const again = result.document_map.find((b) => b.id === selected?.id);
-      if (again) {
-        selected = again;
-        draft = again.text;
-      }
-    } catch (e) {
-      error = String(e);
-    } finally {
-      busy = false;
+  function openTextEditor(id: string) {
+    if (!rendering && !exporting && !renderError) {
+      editTarget = editableBlocks.find((block) => block.id === id) ?? null;
     }
   }
-
-  async function saveModal() {
-    await save();
-    if (!error) {
-      showModal = false;
-    }
-  }
-
-  onMount(load);
 </script>
-
-{#snippet editForm(block: DocumentBlock, rows?: number)}
-  <label>
-    <span>Scope</span>
-    <select bind:value={scope}>
-      <option value="once">Once (this resume only)</option>
-      <option value="library">Library (update permanent evidence)</option>
-    </select>
-  </label>
-  {#if scope === "library" && block.kind === "entity"}
-    <p class="muted warn">
-      Library scope writes the primary field only (title / name / institution), not the full map
-      line.
-    </p>
-  {/if}
-  <label>
-    <span>Text</span>
-    <textarea {rows} bind:value={draft}></textarea>
-  </label>
-{/snippet}
 
 <section class="editor">
   <header class="head">
     <div>
-      <h1>Resume</h1>
-      <p class="muted">{selectionId}</p>
+      <a class="back" href="/build">← Saved resumes</a>
+      <h1>{title}</h1>
     </div>
     <div class="actions">
-      <button type="button" disabled={busy} onclick={load}>
-        {busy ? "Working…" : "Recompile"}
+      <button type="button" disabled={rendering || exporting} onclick={() => (showEvidence = true)}>
+        Choose evidence
       </button>
-      {#if result}
-        <button type="button" onclick={() => openPdf(result!.pdf_path)}>Open PDF</button>
-        <span class="muted">{result.page_count} page · {result.pdf_bytes} bytes</span>
+      {#if documentMap && !rendering && !exporting && !renderError}
+        <details class="save-menu" bind:open={saveMenuOpen}>
+          <summary>Save as…</summary>
+          <div class="file-options">
+            <button type="button" onclick={() => exportResume(fileKind)}>{FILE_KIND_LABELS[fileKind]}</button>
+            <button type="button" onclick={() => exportResume(otherFileKind)}>{FILE_KIND_LABELS[otherFileKind]}</button>
+          </div>
+        </details>
+      {:else}
+        <button type="button" class="primary" disabled>{exporting ? "Saving…" : "Save as…"}</button>
       {/if}
     </div>
   </header>
 
-  {#if error}
-    <p class="err">{error}</p>
-  {/if}
+  {#if error}<p class="err" role="alert">{error}</p>{/if}
+  {#if status}<p class="muted" role="status">{status}</p>{/if}
+  {#if evidenceNotice}<p class="muted" role="status">{evidenceNotice}</p>{/if}
 
-  <div class="grid">
-    <aside class="map">
-      <h2>Document map</h2>
-      {#if !result}
-        <p class="muted">Compiling…</p>
-      {:else}
-        {#each result.document_map as block}
-          <button
-            type="button"
-            class="block"
-            class:section={block.kind === "section" || block.kind === "header"}
-            class:selected={selected?.id === block.id}
-            onclick={() => pick(block)}
-          >
-            <span class="kind">{block.kind}</span>
-            <span class="text">{block.text}</span>
-          </button>
-        {/each}
-      {/if}
-    </aside>
-
-    <div class="preview">
-      <div class="preview-head">
-        <h2>Resume preview</h2>
-        {#if result?.svg}
-          <div class="view-toggles">
-            <button
-              type="button"
-              class="pill"
-              class:active={viewMode === "svg"}
-              onclick={() => (viewMode = "svg")}
-            >
-              Interactive (Click to edit)
-            </button>
-            <button
-              type="button"
-              class="pill"
-              class:active={viewMode === "pdf"}
-              onclick={() => (viewMode = "pdf")}
-            >
-              PDF Viewer
-            </button>
-          </div>
+  <section class="preview" aria-label="Resume preview">
+    <div class="preview-bar">
+      <span class="muted" role="status">
+        {#if rendering}
+          Updating preview…
+        {:else if word && !renderError}
+          Word preview · Target {word.page_target} {word.page_target === 1 ? "page" : "pages"} · Word sets page breaks
+        {:else if result && !renderError}
+          {result.page_count} {result.page_count === 1 ? "page" : "pages"}
         {/if}
-      </div>
-
-      {#if viewMode === "svg" && safeSvg}
-        <div
-          class="svg-viewport"
-          role="region"
-          aria-label="Interactive resume preview"
-          bind:this={previewViewport}
-        >
-          {@html safeSvg}
-        </div>
-      {:else if pdfUrl}
-        <iframe title="Resume PDF" src={pdfUrl}></iframe>
-      {:else}
-        <p class="muted">Waiting for render…</p>
+      </span>
+      {#if editableBlocks.length && !renderError}
+        <button type="button" disabled={rendering || exporting} onclick={() => (editTarget = editableBlocks[0])}>Edit text</button>
       {/if}
     </div>
 
-    <aside class="edit">
-      <h2>Edit</h2>
-      {#if !selected}
-        <p class="muted">Select a block from the outline.</p>
-      {:else if isStructuralBlock(selected)}
-        <p class="target muted">{selected.id}</p>
-        <p class="muted">Sections and headers are structural — pick a bullet, skill, or entity to edit.</p>
-      {:else}
-        <p class="target muted">{selected.id}</p>
-        {@render editForm(selected)}
-        <button class="primary" type="button" disabled={busy} onclick={save}>
-          Save &amp; recompile
-        </button>
-      {/if}
-    </aside>
-  </div>
+    {#if renderError}
+      <p class="err" role="alert">{renderError}</p>
+      <button type="button" onclick={() => load()}>Retry preview</button>
+    {:else if word}
+      <WordPreview preview={word} onEdit={openTextEditor} disabled={rendering || exporting} />
+    {:else if safeSvg}
+      <div class="svg-viewport" role="region" aria-label="Interactive resume preview" bind:this={previewViewport}>
+        {@html safeSvg}
+      </div>
+    {:else if pdfUrl}
+      <iframe title="Resume preview" src={pdfUrl}></iframe>
+    {/if}
+  </section>
 </section>
 
-{#if showModal && selected && !isStructuralBlock(selected)}
-  <div
-    class="modal-backdrop"
-    role="presentation"
-    onclick={() => (showModal = false)}
-    onkeydown={(e) => {
-      if (e.key === "Escape") showModal = false;
-    }}
-  >
-    <div
-      class="modal"
-      role="dialog"
-      aria-modal="true"
-      tabindex="-1"
-      onclick={(e) => e.stopPropagation()}
-      onkeydown={(e) => e.stopPropagation()}
-    >
-      <div class="modal-head">
-        <h3>Edit {selected.kind}</h3>
-        <button class="close" type="button" onclick={() => (showModal = false)}>✕</button>
-      </div>
-      <p class="target muted">{selected.id}</p>
-      {@render editForm(selected, 4)}
-      <div class="modal-actions">
-        <button type="button" onclick={() => (showModal = false)}>Cancel</button>
-        <button class="primary" type="button" disabled={busy} onclick={saveModal}>
-          {busy ? "Recompiling…" : "Save & recompile"}
-        </button>
-      </div>
-    </div>
-  </div>
+{#if showEvidence}
+  <ResumeEvidence {selectionId} {renderedIds} onApply={applyEvidence} onClose={() => (showEvidence = false)} />
+{/if}
+
+{#if editTarget}
+  <ResumeTextEditor blocks={editableBlocks} initial={editTarget} onSave={saveText} onClose={() => (editTarget = null)} />
 {/if}
 
 <style>
+  .editor {
+    display: grid;
+    gap: 0.8rem;
+  }
+
   .head {
     display: flex;
     justify-content: space-between;
-    gap: 1rem;
     align-items: flex-end;
-    margin-bottom: 1rem;
     flex-wrap: wrap;
+    gap: 0.65rem 1rem;
   }
 
-  .actions {
+  .head h1 {
+    margin: 0.25rem 0 0;
+    overflow-wrap: anywhere;
+  }
+
+  .actions, .preview-bar {
     display: flex;
     align-items: center;
-    gap: 0.6rem;
-    flex-wrap: wrap;
+    gap: 0.55rem;
   }
 
-  .grid {
+  .save-menu { position: relative; }
+  .save-menu summary {
+    cursor: pointer;
+    border-radius: 6px;
+    background: var(--accent);
+    color: white;
+    padding: 0.48rem 0.85rem;
+  }
+
+  .file-options {
+    position: absolute;
+    top: calc(100% + 0.25rem);
+    right: 0;
+    z-index: 2;
+    min-width: 10rem;
+    padding: 0.25rem;
     display: grid;
-    grid-template-columns: minmax(14rem, 18rem) minmax(0, 1fr) minmax(16rem, 20rem);
-    gap: 0.85rem;
-    min-height: calc(100vh - 10rem);
-  }
-
-  .map,
-  .preview,
-  .edit {
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    padding: 0.75rem;
-    box-shadow: var(--shadow);
-    min-height: 0;
-  }
-
-  .map {
-    overflow: auto;
-    display: flex;
-    flex-direction: column;
     gap: 0.25rem;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--panel);
+    box-shadow: 0 4px 12px rgb(28 36 33 / 12%);
   }
 
-  .block {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 0.15rem;
-    text-align: left;
-    width: 100%;
-    background: transparent;
-    border-color: transparent;
-    box-shadow: none;
-    padding: 0.45rem 0.5rem;
-  }
-
-  .block.section {
-    margin-top: 0.35rem;
-    font-weight: 700;
-  }
-
-  .block:hover,
-  .block.selected {
-    background: var(--paper-2);
-    border-color: var(--line);
-  }
-
-  .kind {
-    font-size: 0.7rem;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: var(--ink-muted);
-  }
-
-  .text {
-    font-size: 0.9rem;
-  }
+  .file-options button { text-align: left; }
 
   .preview {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
+    display: grid;
+    justify-items: center;
+    gap: 0.7rem;
+    border-radius: 10px;
+    padding: 0.75rem;
+    background: var(--paper-2);
   }
 
-  .preview-head {
-    display: flex;
+  .preview-bar {
     justify-content: space-between;
-    align-items: center;
-    gap: 0.5rem;
-    flex-wrap: wrap;
+    width: min(100%, 52rem);
+    min-height: 2.4rem;
   }
 
-  .preview-head h2 {
+  .editor p {
     margin: 0;
   }
 
-  .view-toggles {
-    display: flex;
-    gap: 0.4rem;
-  }
-
-  .pill {
-    font-size: 0.78rem;
-    padding: 0.25rem 0.65rem;
-    border-radius: 999px;
-    background: transparent;
-    border: 1px solid var(--line);
-    cursor: pointer;
-    color: var(--ink-muted);
-  }
-
-  .pill.active {
-    background: var(--paper-2);
-    color: var(--ink);
-    font-weight: 600;
-    border-color: var(--ink-muted);
-  }
-
   .svg-viewport {
-    background: #ffffff;
-    border-radius: 8px;
-    padding: 1rem;
-    overflow: auto;
-    flex: 1;
-    min-height: 32rem;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    border: 1px solid var(--line);
+    width: min(100%, 52rem);
+    display: grid;
+    gap: 1rem;
   }
 
   .svg-viewport :global(svg) {
-    max-width: 100%;
+    display: block;
+    width: 100%;
     height: auto;
-    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.12);
+    background: #fff;
+    box-shadow: 0 4px 20px rgb(28 36 33 / 12%);
   }
 
   .svg-viewport :global(a[href^="block:"]),
   .svg-viewport :global(a[xlink\:href^="block:"]) {
     cursor: pointer;
-    transition: outline 0.12s ease;
   }
 
   .svg-viewport :global(a[href^="block:"]:hover),
   .svg-viewport :global(a[xlink\:href^="block:"]:hover) {
-    outline: 2px dashed #0b57d0 !important;
+    outline: 2px dashed var(--accent);
     outline-offset: 3px;
-    border-radius: 3px;
-    background: rgba(11, 87, 208, 0.08);
-  }
-
-  .modal-backdrop {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.5);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 1000;
-    backdrop-filter: blur(2px);
-  }
-
-  .modal {
-    background: var(--panel, #1e1e1e);
-    border: 1px solid var(--line, #333);
-    border-radius: 12px;
-    width: 90%;
-    max-width: 32rem;
-    padding: 1.5rem;
-    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.4);
-    display: flex;
-    flex-direction: column;
-    gap: 1rem;
-  }
-
-  .modal-head {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-  }
-
-  .modal-head h3 {
-    margin: 0;
-    font-size: 1.15rem;
-    text-transform: capitalize;
-  }
-
-  .modal-head .close {
-    background: none;
-    border: none;
-    font-size: 1.2rem;
-    cursor: pointer;
-    color: var(--ink-muted, #888);
-  }
-
-  .modal label {
-    display: flex;
-    flex-direction: column;
-    gap: 0.35rem;
-    font-weight: 600;
-    font-size: 0.9rem;
-  }
-
-  .modal label span {
-    color: var(--ink-muted);
-  }
-
-  .modal textarea {
-    min-height: 6rem;
-    font-family: inherit;
-    font-size: 0.95rem;
-    line-height: 1.4;
-    padding: 0.5rem;
-  }
-
-  .modal-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 0.75rem;
-    margin-top: 0.5rem;
   }
 
   iframe {
-    flex: 1;
-    width: 100%;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: #fff;
-    min-height: 32rem;
-  }
-
-  .edit {
-    display: flex;
-    flex-direction: column;
-    gap: 0.65rem;
-  }
-
-  .edit label {
-    display: flex;
-    flex-direction: column;
-    gap: 0.3rem;
-    font-weight: 600;
-    font-size: 0.9rem;
-  }
-
-  .edit label span {
-    color: var(--ink-muted);
-  }
-
-  .target {
-    margin: 0;
-    font-size: 0.8rem;
-    word-break: break-all;
-  }
-
-  .warn {
-    margin: 0;
-    font-size: 0.82rem;
-  }
-
-  @media (max-width: 1100px) {
-    .grid {
-      grid-template-columns: 1fr;
-    }
-    iframe {
-      min-height: 24rem;
-    }
+    width: min(100%, 52rem);
+    min-height: 70vh;
+    border: 0;
   }
 </style>

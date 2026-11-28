@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use ablebase_core::interchange::{export_zip, import_zip, ImportMode};
 use ablebase_core::{
-    app_data_db_path, app_local_output_dir, App, Config, HostState, Request, SCHEMA_VERSION,
+    app_data_db_path, app_local_output_dir, App, Config, Density, HostState, Job, Request,
+    ResumeFileKind, SCHEMA_VERSION,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -40,8 +41,6 @@ fn library_info(state: tauri::State<'_, Arc<AppState>>) -> Result<Value, String>
         Ok(json!({
             "db_path": h.db_path.to_string_lossy(),
             "settings": settings,
-            "layouts": ["default"],
-            "file_kinds": ["pdf"],
         }))
     })
 }
@@ -103,29 +102,47 @@ fn api(
 }
 
 #[tauri::command]
-fn pack_job(
+fn build_resume(
     state: tauri::State<'_, Arc<AppState>>,
-    job_id: String,
-    page_target: Option<f32>,
-    selection_id: Option<String>,
+    mut job: Job,
+    page_target: u8,
+    density: Density,
+    label: Option<String>,
+    file_kind: ResumeFileKind,
 ) -> Result<Value, String> {
+    job.jd_text = job.jd_text.trim().to_owned();
+    if job.jd_text.is_empty() {
+        return Err("Paste a job description first.".into());
+    }
+    if !matches!(page_target, 1 | 2) {
+        return Err("Choose a one- or two-page target.".into());
+    }
     with_app(&state, |h| {
-        let pages = match page_target {
-            Some(p) => p,
-            None => h.app.db.get_settings()?.pack.page_target,
-        };
-        let sid = selection_id.clone();
-        let out = ablebase_optimize::pack_job(&h.app.db, &job_id, pages, sid.as_deref())?;
-        let selection_id = sid.unwrap_or_else(|| format!("selection/{job_id}"));
-        Ok(json!({
-            "selection_id": selection_id,
-            "included": out.included,
-            "used_units": out.used_units,
-            "budget_units": out.budget_units,
-            "dropped": out.dropped,
-            "calibration_version": out.calibration_version,
-            "scored": true
-        }))
+        let db = &h.app.db;
+        db.with_immediate_tx(|| {
+            let job_id = db.upsert_job(job)?;
+            let options = ablebase_optimize::PackOptions {
+                density: Some(density),
+                label,
+                file_kind: Some(file_kind),
+            };
+            ablebase_optimize::pack_job_with_options(
+                db,
+                &job_id,
+                f32::from(page_target),
+                None,
+                options,
+            )?;
+            if file_kind == ResumeFileKind::Pdf {
+                let sel = db.get_selection(&format!("selection/{job_id}"))?;
+                if let Some(snap) = sel.score_snapshot {
+                    if let Ok(scores) = serde_json::from_value::<ablebase_core::ScoreResult>(snap) {
+                        ablebase_render::fit_selection_pdf(db, &sel.id, &scores)?;
+                    }
+                }
+            }
+            Ok(json!({ "selection_id": format!("selection/{job_id}") }))
+        })
     })
 }
 
@@ -141,7 +158,11 @@ fn render_selection(
             "render_id": r.render_id,
             "pdf_path": r.pdf_path,
             "page_count": r.page_count,
+            "overflow_pages": r.overflow_pages,
+            "fill_ratio": r.fill_ratio,
+            "trimmed": r.trimmed,
             "pdf_bytes": r.pdf_bytes,
+            "pdf_sha256": r.pdf_sha256,
             "document_map": r.document_map,
             "document_map_path": r.document_map_path,
             "svg": r.svg,
@@ -150,44 +171,35 @@ fn render_selection(
 }
 
 #[tauri::command]
-fn resume_edit_and_render(
+fn preview_docx(
     state: tauri::State<'_, Arc<AppState>>,
     selection_id: String,
-    target: String,
-    scope: String,
-    text: Option<String>,
-    field: Option<String>,
-) -> Result<Value, String> {
+) -> Result<ablebase_render::DocxPreview, String> {
     with_app(&state, |h| {
-        let mut params = json!({
-            "selection_id": selection_id,
-            "target": target,
-            "scope": scope,
-        });
-        if let Some(t) = text {
-            params["text"] = json!(t);
+        ablebase_render::preview_docx(&h.app.db, &selection_id)
+    })
+}
+
+#[tauri::command]
+fn save_resume(
+    state: tauri::State<'_, Arc<AppState>>,
+    selection_id: String,
+    path: String,
+    file_kind: ResumeFileKind,
+) -> Result<Option<usize>, String> {
+    with_app(&state, |h| {
+        let path = Path::new(&path);
+        match file_kind {
+            ResumeFileKind::Pdf => Ok(Some(ablebase_render::render_to_pdf_file(
+                &h.app.db,
+                &selection_id,
+                path,
+            )?)),
+            ResumeFileKind::Docx => {
+                ablebase_render::render_to_docx_file(&h.app.db, &selection_id, path)?;
+                Ok(None)
+            }
         }
-        if let Some(f) = field {
-            params["field"] = json!(f);
-        }
-        let edited = h.app.handle(Request {
-            schema_version: SCHEMA_VERSION,
-            id: None,
-            command: "resume.edit".into(),
-            params,
-        })?;
-        let out_dir = app_local_output_dir();
-        let r = ablebase_render::render_selection(&h.app.db, &selection_id, &out_dir)?;
-        Ok(json!({
-            "edit": edited,
-            "render_id": r.render_id,
-            "pdf_path": r.pdf_path,
-            "page_count": r.page_count,
-            "pdf_bytes": r.pdf_bytes,
-            "document_map": r.document_map,
-            "document_map_path": r.document_map_path,
-            "svg": r.svg,
-        }))
     })
 }
 
@@ -201,7 +213,6 @@ pub fn run() {
     });
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(Arc::new(AppState {
             inner: Mutex::new(handle),
@@ -212,9 +223,10 @@ pub fn run() {
             export_library_zip,
             import_library_zip,
             api,
-            pack_job,
+            build_resume,
             render_selection,
-            resume_edit_and_render,
+            preview_docx,
+            save_resume,
         ])
         .setup(|_| {
             let _ = std::fs::create_dir_all(

@@ -1,42 +1,87 @@
 <script lang="ts">
   import { goto } from "$app/navigation";
   import { onMount } from "svelte";
-  import { api, encodeSelectionId, libraryInfo, packJob, type LibraryInfo } from "$lib/api";
-  import { slugify } from "$lib/slug";
+  import {
+    api,
+    buildResume,
+    encodeSelectionId,
+    FILE_KIND_LABELS,
+    libraryInfo,
+    resumeTitle,
+    type Density,
+    type Job,
+    type ResumeFileKind,
+    type ResumeSelection,
+  } from "$lib/api";
+  import { newEntityId } from "$lib/slug";
 
-  let info = $state<LibraryInfo | null>(null);
   let title = $state("");
   let company = $state("");
+  let name = $state("");
   let jd = $state("");
-  let layout = $state("default");
-  let fileKind = $state("pdf");
+  let layout = $state<Density>("standard");
+  let hasSpaciousDefault = $state(false);
+  let pageTarget = $state(1);
+  let fileKind = $state<ResumeFileKind>("pdf");
+  const fileKinds: ResumeFileKind[] = ["pdf", "docx"];
   let busy = $state(false);
+  let loadingDefaults = $state(true);
   let error = $state("");
   let status = $state("");
+  let saved = $state<ResumeSelection[]>([]);
+  let jobs = $state(new Map<string, Job>());
+  let loadingSaved = $state(true);
+  let savedError = $state("");
+  const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-  onMount(async () => {
-    info = await libraryInfo();
-    layout = info.settings.render.template ?? info.layouts[0] ?? "default";
-    fileKind = info.file_kinds[0] ?? "pdf";
+  onMount(() => {
+    void loadSaved();
+    void libraryInfo().then(({ settings }) => {
+      layout = settings.render.density;
+      hasSpaciousDefault = layout === "spacious";
+      pageTarget = settings.pack.page_target > 1 ? 2 : 1;
+    }).catch((e) => (error = String(e))).finally(() => (loadingDefaults = false));
   });
 
-  async function build() {
+  async function loadSaved() {
+    loadingSaved = true;
+    savedError = "";
+    try {
+      const [selections, jobList] = await Promise.all([
+        api<{ items: ResumeSelection[] }>("selection.list"),
+        api<{ items: Job[] }>("job.list"),
+      ]);
+      saved = selections.items.sort((a, b) =>
+        b.updated_at.localeCompare(a.updated_at) || a.id.localeCompare(b.id),
+      );
+      jobs = new Map(jobList.items.map((job) => [job.id, job]));
+    } catch (e) {
+      savedError = String(e);
+    } finally {
+      loadingSaved = false;
+    }
+  }
+
+  function updatedLabel(timestamp: string) {
+    const date = new Date(timestamp);
+    return Number.isNaN(date.getTime()) ? "" : dateFormat.format(date);
+  }
+
+  async function build(event: SubmitEvent) {
+    event.preventDefault();
+    if (busy) return;
     error = "";
     status = "";
     if (!jd.trim()) {
       error = "Paste a job description first.";
       return;
     }
-    if (!title.trim() && !company.trim()) {
-      error = "Add a job title or company so the selection has a clear name.";
-      return;
-    }
     busy = true;
-    status = "Saving job and scoring library (first run may download / load the embedding model)…";
+    status = "Selecting evidence for your resume…";
     try {
-      const label = slugify([company, title].filter(Boolean).join("-") || "job");
-      const id = `job/${label}-${Date.now().toString(36)}`;
-      await api("job.upsert", {
+      const label = name.trim() || null;
+      const id = newEntityId("job", label || [company.trim(), title.trim()].filter(Boolean).join("-") || "resume");
+      const built = await buildResume({
         job: {
           id,
           title: title.trim() || null,
@@ -44,14 +89,16 @@
           jd_text: jd,
           mode: "job",
         },
+        density: layout,
+        pageTarget,
+        label,
+        fileKind,
       });
-      status = "Packing under page budget…";
-      const packed = await packJob(id, info?.settings.pack.page_target);
-      status = "Opening editor…";
-      await goto(`/resume/${encodeSelectionId(packed.selection_id)}`);
+      await goto(`/resume/${encodeSelectionId(built.selection_id)}`);
     } catch (e) {
       error = String(e);
       status = "";
+      void loadSaved();
     } finally {
       busy = false;
     }
@@ -61,59 +108,93 @@
 <section class="build">
   <header>
     <h1>Build resume</h1>
-    <p class="muted">
-      Choose a layout, paste the job description, pack under a one-page budget, then edit from the
-      document map.
-    </p>
   </header>
 
-  <div class="form">
-    <div class="row2">
+  <div class="build-grid">
+    <form class="form" onsubmit={build}>
       <label>
-        <span>Layout</span>
-        <select bind:value={layout} disabled>
-          <option value="default">default (Typst)</option>
-        </select>
+        <span>Job description</span>
+        <textarea bind:value={jd} placeholder="Paste the job description" required></textarea>
       </label>
-      <label>
-        <span>File kind</span>
-        <select bind:value={fileKind} disabled>
-          <option value="pdf">PDF</option>
-        </select>
-      </label>
-    </div>
 
-    <div class="row2">
-      <label>
-        <span>Job title</span>
-        <input bind:value={title} placeholder="e.g. AI/ML Engineering Intern" />
-      </label>
-      <label>
-        <span>Company</span>
-        <input bind:value={company} placeholder="e.g. Acme Corp" />
-      </label>
-    </div>
+      <div class="layout-options">
+        <label>
+          <span>Layout</span>
+          <select bind:value={layout} disabled={busy || loadingDefaults}>
+            <option value="standard">Standard</option>
+            <option value="compact">Compact</option>
+            {#if hasSpaciousDefault}<option value="spacious">Spacious</option>{/if}
+          </select>
+        </label>
+        <label>
+          <span>Page target</span>
+          <select bind:value={pageTarget} disabled={busy || loadingDefaults}>
+            <option value={1}>1 page</option>
+            <option value={2}>2 pages</option>
+          </select>
+        </label>
+        <label>
+          <span>File kind</span>
+          <select bind:value={fileKind} disabled={busy || loadingDefaults}>
+            {#each fileKinds as kind (kind)}
+              <option value={kind}>{FILE_KIND_LABELS[kind]}</option>
+            {/each}
+          </select>
+        </label>
+      </div>
 
-    <label>
-      <span>Job description</span>
-      <textarea bind:value={jd} placeholder="Paste the full job description…"></textarea>
-    </label>
+      <details>
+        <summary>Resume labels (optional)</summary>
+        <div class="labels">
+          <label><span>Company</span><input bind:value={company} /></label>
+          <label><span>Job title</span><input bind:value={title} /></label>
+          <label><span>Draft name</span><input bind:value={name} /></label>
+        </div>
+      </details>
 
-    {#if error}
-      <p class="err">{error}</p>
-    {/if}
-    {#if status}
-      <p class="status muted">{status}</p>
-    {/if}
+      {#if error}
+        <p class="err" role="alert">{error}</p>
+      {/if}
+      {#if status}
+        <p class="status muted" role="status">{status}</p>
+      {/if}
 
-    <div class="actions">
-      <button class="primary" type="button" disabled={busy} onclick={build}>
-        {busy ? "Working…" : "Pack & open editor"}
-      </button>
-      <p class="muted hint">
-        Uses only claims already in your library. Scoring may take a minute the first time.
-      </p>
-    </div>
+      <div class="actions">
+        <button class="primary" type="submit" disabled={busy || loadingDefaults}>
+          {busy ? "Building…" : "Build resume"}
+        </button>
+      </div>
+    </form>
+    <aside class="saved" aria-labelledby="saved-resumes">
+      <h2 id="saved-resumes">Saved resumes</h2>
+      {#if loadingSaved}
+        <p class="muted" role="status">Loading resumes…</p>
+      {:else if savedError}
+        <p class="err" role="alert">{savedError}</p>
+        <button type="button" onclick={loadSaved}>Try again</button>
+      {:else if saved.length === 0}
+        <p class="muted">Resumes you build will appear here.</p>
+      {:else}
+        <ul>
+          {#each saved as selection (selection.id)}
+            {@const job = jobs.get(selection.job_id)}
+            {@const jobLabel = [job?.company, job?.title].filter(Boolean).join(" · ")}
+            {@const updated = updatedLabel(selection.updated_at)}
+            <li>
+              <a href={`/resume/${encodeSelectionId(selection.id)}`}>
+                <strong>{resumeTitle(selection, job)}</strong>
+                {#if selection.label && jobLabel && selection.label !== jobLabel}
+                  <span>{jobLabel}</span>
+                {/if}
+                {#if updated}
+                  <time class="muted" datetime={selection.updated_at}>{updated}</time>
+                {/if}
+              </a>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </aside>
   </div>
 </section>
 
@@ -123,16 +204,47 @@
     max-width: 40rem;
   }
 
-  .form {
+  .build-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    align-items: start;
+    gap: 1rem;
+  }
+
+  .form,
+  .saved {
     background: var(--panel);
     border: 1px solid var(--line);
     border-radius: 10px;
     padding: 1rem 1.1rem 1.2rem;
     box-shadow: var(--shadow);
+  }
+
+  .form {
     display: flex;
     flex-direction: column;
     gap: 0.85rem;
-    max-width: 48rem;
+  }
+
+  .saved ul {
+    list-style: none;
+    margin: 0.55rem 0 0;
+    padding: 0;
+  }
+
+  .saved li + li {
+    border-top: 1px solid var(--line);
+  }
+
+  .saved a {
+    display: grid;
+    gap: 0.15rem;
+    padding: 0.65rem 0;
+    overflow-wrap: anywhere;
+  }
+
+  .saved time {
+    font-size: 0.85rem;
   }
 
   label {
@@ -148,10 +260,21 @@
     font-weight: 600;
   }
 
-  .row2 {
+  .layout-options,
+  .labels {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 0.75rem;
+  }
+
+  summary {
+    width: fit-content;
+    cursor: pointer;
+    color: var(--accent);
+  }
+
+  .labels {
+    margin-top: 0.6rem;
   }
 
   .actions {
@@ -161,14 +284,14 @@
     flex-wrap: wrap;
   }
 
-  .hint,
   .status {
     margin: 0;
     font-size: 0.88rem;
   }
 
   @media (max-width: 700px) {
-    .row2 {
+    .labels,
+    .build-grid {
       grid-template-columns: 1fr;
     }
   }

@@ -37,7 +37,8 @@ export function prefixForKind(kind: string): string {
 export function newEntityId(kind: string, label: string): string {
   if (kind === "profile") return "profile";
   const prefix = prefixForKind(kind);
-  return `${prefix}/${slugify(label)}`;
+  const suffix = globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  return `${prefix}/${slugify(label)}-${suffix}`;
 }
 
 export function csvToList(s: string): string[] {

@@ -27,7 +27,7 @@
   let form = $state<Record<string, string>>({});
   let busy = $state(false);
   let error = $state("");
-  let showJson = $state(false);
+  let showDetails = $state(false);
   let skillHeadings = $state<string[]>([
     "Languages",
     "Libraries",
@@ -36,13 +36,13 @@
     "Other",
   ]);
   let headingOverride = $state("");
+  let savedHeading = $state<string | null>(null);
 
   function syncFromEntity() {
     const e = entity ?? {};
     const base: Record<string, string> = {
       id: String(e.id ?? ""),
       keywords: listToCsv(e.keywords),
-      tags: listToCsv(e.tags),
       exclude: e.exclude ? "true" : "false",
       sort_hint: String(e.sort_hint ?? 0),
     };
@@ -146,6 +146,7 @@
       if (kind !== "skill" || currentId !== skillId) return;
       skillHeadings = settings.presentation.skill_headings;
       headingOverride = skillId ? (settings.presentation.skill_heading_overrides[skillId] ?? "") : "";
+      savedHeading = headingOverride;
     } catch {
       const currentId = isNew ? "" : String(entity?.id ?? "");
       if (kind === "skill" && currentId === skillId) {
@@ -160,6 +161,8 @@
     if (key !== lastKey) {
       lastKey = key;
       syncFromEntity();
+      showDetails = false;
+      savedHeading = null;
       if (kind === "skill") {
         void loadSkillOverride(isNew ? "" : String(entity?.id ?? ""));
       } else {
@@ -175,7 +178,7 @@
 
   function buildPayload(): Record<string, unknown> {
     const keywords = csvToList(form.keywords ?? "");
-    const tags = csvToList(form.tags ?? "");
+    const tags = entity?.tags ?? [];
     const exclude = form.exclude === "true";
     const sort_hint = Number(form.sort_hint || 0);
 
@@ -197,7 +200,7 @@
     }
 
     let id = form.id.trim();
-    if (isNew || !id) {
+    if (!id) {
       const label =
         form.code ||
         form.title ||
@@ -207,6 +210,7 @@
         form.full_name ||
         "item";
       id = newEntityId(kind, label);
+      form.id = id;
     }
 
     const common = { id, keywords, tags, exclude, sort_hint };
@@ -309,7 +313,7 @@
       const payload = buildPayload();
       await api("entity.upsert", { kind, entity: payload });
       const savedId = String(payload.id);
-      if (kind === "skill") {
+      if (kind === "skill" && savedHeading !== null && headingOverride !== savedHeading) {
         const settings: LibrarySettings = await getSettings();
         const existing = settings.presentation.skill_heading_overrides[savedId] ?? "";
         if (headingOverride !== existing) {
@@ -320,6 +324,7 @@
           }
           await saveSettings(settings);
         }
+        savedHeading = headingOverride;
       }
       const got = await api<Record<string, unknown>>("entity.get", {
         kind,
@@ -340,7 +345,7 @@
     }
     const id = String(entity?.id ?? form.id ?? "");
     if (!id) return;
-    if (!confirm(`Delete ${id}?`)) return;
+    if (!confirm("Delete this library item?")) return;
     busy = true;
     error = "";
     try {
@@ -364,7 +369,7 @@
     }
   }
 
-  function field(name: string, label: string, opts?: { multiline?: boolean; type?: string }) {
+  function field(name: string, label: string, opts?: { multiline?: boolean; detail?: boolean }) {
     return { name, label, ...opts };
   }
 
@@ -372,14 +377,14 @@
     if (kind === "profile") {
       return [
         field("full_name", "Full name"),
-        field("headline", "Headline"),
         field("email", "Email"),
         field("phone", "Phone"),
         field("location", "Location"),
-        field("summary", "Summary", { multiline: true }),
         field("github", "GitHub URL"),
         field("linkedin", "LinkedIn URL"),
         field("website", "Website"),
+        field("headline", "Headline", { detail: true }),
+        field("summary", "Summary", { detail: true, multiline: true }),
       ];
     }
     if (kind === "experience") {
@@ -389,8 +394,8 @@
         field("location", "Location"),
         field("start_date", "Start (YYYY-MM)"),
         field("end_date", "End (YYYY-MM or present)"),
-        field("employment_type", "Employment type"),
-        field("notes", "Notes", { multiline: true }),
+        field("employment_type", "Employment type", { detail: true }),
+        field("notes", "Notes", { detail: true, multiline: true }),
       ];
     }
     if (kind === "education") {
@@ -400,30 +405,30 @@
         field("minor", "Minor"),
         field("gpa", "GPA"),
         field("graduation", "Graduation"),
-        field("status", "Status"),
+        field("status", "Status", { detail: true }),
         field("location", "Location"),
-        field("notes", "Notes", { multiline: true }),
+        field("notes", "Notes", { detail: true, multiline: true }),
       ];
     }
     if (kind === "project") {
       return [
         field("name", "Name"),
-        field("project_type", "Type"),
-        field("status", "Status"),
+        field("project_type", "Type", { detail: true }),
+        field("status", "Status", { detail: true }),
         field("date", "Date"),
         field("url", "URL"),
         field("github", "GitHub"),
-        field("notes", "Notes", { multiline: true }),
+        field("notes", "Notes", { detail: true, multiline: true }),
       ];
     }
     if (kind === "skill") {
       return [
         field("name", "Name"),
-        field("category", "Category (languages, libraries, …)"),
-        field("skill_kind", "Kind"),
-        field("years", "Years"),
-        field("started", "Started"),
-        field("notes", "Notes", { multiline: true }),
+        field("category", "Category", { detail: true }),
+        field("skill_kind", "Kind", { detail: true }),
+        field("years", "Years", { detail: true }),
+        field("started", "Started", { detail: true }),
+        field("notes", "Notes", { detail: true, multiline: true }),
       ];
     }
     if (kind === "award") {
@@ -431,88 +436,91 @@
         field("name", "Name"),
         field("issuer", "Issuer"),
         field("date", "Date"),
-        field("notes", "Notes", { multiline: true }),
+        field("notes", "Notes", { detail: true, multiline: true }),
       ];
     }
     if (kind === "class") {
       return [
         field("code", "Course code (e.g. CS 3520)"),
         field("name", "Name"),
-        field("semester", "Semester"),
-        field("institution", "Institution"),
-        field("notes", "Notes", { multiline: true }),
+        field("semester", "Semester", { detail: true }),
+        field("institution", "Institution", { detail: true }),
+        field("notes", "Notes", { detail: true, multiline: true }),
       ];
     }
     if (kind === "publication") {
       return [
         field("title", "Title"),
-        field("pub_type", "Type (e.g. conference-paper)"),
+        field("pub_type", "Publication type", { detail: true }),
         field("venue", "Venue"),
         field("date", "Date"),
         field("url", "URL"),
         field("coauthors", "Coauthors (comma-separated)"),
-        field("notes", "Notes", { multiline: true }),
+        field("notes", "Notes", { detail: true, multiline: true }),
       ];
     }
     return [
       field("name", "Name"),
       field("issuer", "Issuer"),
       field("date", "Date"),
-      field("expires", "Expires"),
-      field("credential_id", "Credential ID"),
+      field("expires", "Expires", { detail: true }),
+      field("credential_id", "Credential ID", { detail: true }),
       field("url", "URL"),
-      field("notes", "Notes", { multiline: true }),
+      field("notes", "Notes", { detail: true, multiline: true }),
     ];
   });
 </script>
 
-<div class="form">
-  {#if error}
-    <p class="err">{error}</p>
-  {/if}
-
-  {#if kind !== "profile"}
-    <label>
-      <span>Id {isNew ? "(auto if blank)" : ""}</span>
-      <input bind:value={form.id} disabled={!isNew && !!entity?.id} />
-    </label>
-  {/if}
-
-  {#each fields as f}
+{#snippet inputField(f: ReturnType<typeof field>)}
     <label>
       <span>{f.label}</span>
       {#if f.multiline}
         <textarea bind:value={form[f.name]} rows="3"></textarea>
       {:else}
-        <input bind:value={form[f.name]} type={f.type ?? "text"} />
+        <input bind:value={form[f.name]} />
       {/if}
     </label>
-  {/each}
+{/snippet}
 
-  {#if kind === "skill"}
-    <label for="skill-heading-override">
-      <span>Resume heading override</span>
-      <select id="skill-heading-override" name="skill_heading_override" bind:value={headingOverride}>
-        <option value="">Auto (by category)</option>
-        {#each skillHeadings as heading}
-          <option value={heading}>{heading}</option>
-        {/each}
-        {#if headingOverride && !skillHeadings.includes(headingOverride)}
-          <option value={headingOverride}>{headingOverride}</option>
-        {/if}
-      </select>
-    </label>
+<div class="form">
+  {#if error}
+    <p class="err" role="alert">{error}</p>
   {/if}
 
+  {#each fields.filter((f) => !f.detail) as f (f.name)}
+    {@render inputField(f)}
+  {/each}
+
+  <details bind:open={showDetails}>
+    <summary>More details</summary>
+    <div class="details-fields">
+      {#each fields.filter((f) => f.detail) as f (f.name)}
+        {@render inputField(f)}
+      {/each}
+      {#if kind === "skill" && savedHeading !== null}
+        <label>
+          <span>Resume heading</span>
+          <select bind:value={headingOverride}>
+            <option value="">Automatic</option>
+            {#each skillHeadings as heading}
+              <option value={heading}>{heading}</option>
+            {/each}
+            {#if headingOverride && !skillHeadings.includes(headingOverride)}
+              <option value={headingOverride}>{headingOverride}</option>
+            {/if}
+          </select>
+        </label>
+      {/if}
+      {#if kind !== "profile"}
+        <label>
+          <span>Matching keywords (comma-separated)</span>
+          <input bind:value={form.keywords} />
+        </label>
+      {/if}
+    </div>
+  </details>
+
   {#if kind !== "profile"}
-    <label>
-      <span>Keywords (comma-separated)</span>
-      <input bind:value={form.keywords} />
-    </label>
-    <label>
-      <span>Tags (comma-separated)</span>
-      <input bind:value={form.tags} />
-    </label>
     <label class="check">
       <input
         type="checkbox"
@@ -521,7 +529,7 @@
           form.exclude = e.currentTarget.checked ? "true" : "false";
         }}
       />
-      <span>Exclude from resume packing &amp; site export</span>
+      <span>Exclude from automatic selection and portfolio export</span>
     </label>
   {/if}
 
@@ -537,14 +545,6 @@
     {/if}
   </div>
 
-  {#if entity && !isNew}
-    <button type="button" class="linkish" onclick={() => (showJson = !showJson)}>
-      {showJson ? "Hide" : "Show"} advanced JSON
-    </button>
-    {#if showJson}
-      <pre class="json">{JSON.stringify(entity, null, 2)}</pre>
-    {/if}
-  {/if}
 </div>
 
 <style>
@@ -588,24 +588,21 @@
     border-color: color-mix(in srgb, var(--danger) 35%, var(--line));
   }
 
-  .linkish {
-    align-self: flex-start;
-    background: transparent;
-    border: none;
-    box-shadow: none;
-    color: var(--accent);
-    padding: 0;
-    font-weight: 600;
+  .check input {
+    width: auto;
+    margin: 0;
+    accent-color: var(--accent);
   }
 
-  .json {
-    margin: 0;
-    padding: 0.65rem;
-    background: #fff;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    overflow: auto;
-    font-size: 0.78rem;
-    max-height: 14rem;
+  summary {
+    width: fit-content;
+    cursor: pointer;
+    color: var(--accent);
+  }
+
+  .details-fields {
+    display: grid;
+    gap: 0.65rem;
+    margin-top: 0.6rem;
   }
 </style>

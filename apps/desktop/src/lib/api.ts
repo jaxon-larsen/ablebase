@@ -1,5 +1,4 @@
 import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
-import { openPath } from "@tauri-apps/plugin-opener";
 
 export type DocumentBlock = {
   id: string;
@@ -8,9 +7,40 @@ export type DocumentBlock = {
   text: string;
 };
 
+export type Job = {
+  id: string;
+  title: string | null;
+  company: string | null;
+  mode: string;
+};
+
+export type IncludedEvidence = {
+  entities: string[];
+  bullets: string[];
+  skills: string[];
+};
+
+export type ResumeSelection = {
+  id: string;
+  job_id: string;
+  label: string | null;
+  included: IncludedEvidence;
+  presentation: { hidden: string[]; text: Record<string, string>; file_kind?: ResumeFileKind };
+  created_at: string;
+  updated_at: string;
+};
+
+export type EvidencePatch = {
+  include: IncludedEvidence;
+  exclude: string[];
+  unhide: string[];
+};
+
 export type PaperSize = "us-letter" | "a4";
 export type Density = "compact" | "standard" | "spacious";
 export type FontPreset = "sans" | "serif";
+export type ResumeFileKind = "pdf" | "docx";
+export const FILE_KIND_LABELS = { pdf: "PDF", docx: "Word (.docx)" } as const;
 
 export type LibrarySettings = {
   settings_version: number;
@@ -31,6 +61,7 @@ export type LibrarySettings = {
     category_map: Record<string, string>;
     skill_heading_overrides: Record<string, string>;
     show_project_type: boolean;
+    show_gpa: boolean;
   };
   scoring: {
     aliases: Record<string, string>;
@@ -41,23 +72,43 @@ export type LibrarySettings = {
     common_missing_terms: string[];
     boost_rules: string[];
   };
+  rules: {
+    skill_link_mode: "off" | "library" | "selection";
+    max_skills_per_heading: number | null;
+    detect_duplicate_skills: boolean;
+    min_course_number: number | null;
+    enforce_rules: boolean;
+  };
 };
 
 export type LibraryInfo = {
   db_path: string;
   settings: LibrarySettings;
-  layouts: string[];
-  file_kinds: string[];
 };
 
 export type RenderResult = {
   render_id: string;
   pdf_path: string;
   page_count: number;
+  overflow_pages?: number;
+  fill_ratio?: number | null;
+  trimmed?: string[];
   pdf_bytes: number;
   document_map: DocumentBlock[];
   document_map_path: string;
   svg?: string;
+};
+
+export type DocxPreview = {
+  paragraphs: {
+    kind: "title" | "contact" | "heading" | "entry" | "detail" | "bullet" | "body";
+    runs: { text: string; block_id?: string; href?: string }[];
+  }[];
+  document_map: DocumentBlock[];
+  page_target: number;
+  density: Density;
+  font_preset: FontPreset;
+  accent_color: string;
 };
 
 function requireTauri(): void {
@@ -115,42 +166,26 @@ export async function saveSettings(settings: LibrarySettings): Promise<LibrarySe
   return api<LibrarySettings>("settings.set", { settings });
 }
 
-export async function applySettingsPreset(
-  preset: "neutral" | "tech-starter",
-): Promise<LibrarySettings> {
-  return api<LibrarySettings>("settings.preset", { preset });
-}
-
-export async function packJob(
-  jobId: string,
-  pageTarget?: number,
-): Promise<{ selection_id: string; used_units: number; budget_units: number }> {
-  return tauriInvoke("pack_job", {
-    jobId,
-    pageTarget: pageTarget ?? null,
-    selectionId: null,
-  });
+export async function buildResume(options: {
+  job: Job & { jd_text: string };
+  pageTarget: number;
+  density: Density;
+  label: string | null;
+  fileKind: ResumeFileKind;
+}): Promise<{ selection_id: string }> {
+  return tauriInvoke("build_resume", options);
 }
 
 export async function renderSelection(selectionId: string): Promise<RenderResult> {
   return tauriInvoke("render_selection", { selectionId });
 }
 
-export async function resumeEditAndRender(args: {
-  selectionId: string;
-  target: string;
-  scope: "once" | "library";
-  text?: string;
-  field?: string;
-}): Promise<RenderResult & { edit: unknown }> {
-  const payload: Record<string, unknown> = {
-    selectionId: args.selectionId,
-    target: args.target,
-    scope: args.scope,
-    text: args.text ?? null,
-  };
-  if (args.field) payload.field = args.field;
-  return tauriInvoke("resume_edit_and_render", payload);
+export async function previewDocx(selectionId: string): Promise<DocxPreview> {
+  return tauriInvoke("preview_docx", { selectionId });
+}
+
+export async function saveResume(selectionId: string, path: string, fileKind: ResumeFileKind): Promise<number | null> {
+  return tauriInvoke("save_resume", { selectionId, path, fileKind });
 }
 
 export function pdfAssetUrl(pdfPath: string): string {
@@ -158,18 +193,20 @@ export function pdfAssetUrl(pdfPath: string): string {
   return convertFileSrc(pdfPath);
 }
 
-export async function openPdf(pdfPath: string): Promise<void> {
-  requireTauri();
-  await openPath(pdfPath);
-}
-
 /** Encode selection ids that contain `/` for use in a single path segment. */
 export function encodeSelectionId(id: string): string {
   return encodeURIComponent(id);
 }
 
-export function decodeSelectionId(param: string): string {
-  return decodeURIComponent(param);
+export function resumeTitle(selection: ResumeSelection, job: Job | undefined): string {
+  const jobTitle = [job?.company?.trim(), job?.title?.trim()].filter(Boolean).join(" · ");
+  if (selection.label?.trim()) return selection.label.trim();
+  if (jobTitle) return jobTitle;
+  if (job?.mode === "general") return "General resume";
+  const created = new Date(selection.created_at || selection.updated_at);
+  return Number.isNaN(created.getTime())
+    ? "Untitled resume"
+    : `Resume · ${created.toLocaleDateString(undefined, { dateStyle: "medium" })}`;
 }
 
 export const ENTITY_KINDS = [

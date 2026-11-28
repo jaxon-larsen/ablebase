@@ -166,7 +166,6 @@
             onclick={() => selectItem(item)}
           >
             <span class="title">{entityTitle(kind, item)}</span>
-            <span class="id muted">{String(item.id ?? "")}</span>
           </button>
         {/each}
       {/if}
@@ -200,7 +199,6 @@
         </div>
       {:else}
         <h2>{entityTitle(kind, selected)}</h2>
-        <p class="id muted">{String(selected.id ?? "")}</p>
         <EntityForm
           {kind}
           entity={selected}
@@ -304,11 +302,6 @@
 
   .title {
     font-weight: 600;
-  }
-
-  .id {
-    font-size: 0.78rem;
-    word-break: break-all;
   }
 
   .empty {
