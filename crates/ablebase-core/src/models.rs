@@ -421,6 +421,8 @@ pub struct DocumentBlock {
     pub kind: String,
     pub section: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -599,6 +601,8 @@ pub struct RulesSettings {
     pub skill_link_mode: SkillLinkMode,
     pub max_skills_per_heading: Option<usize>,
     pub detect_duplicate_skills: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub duplicate_skill_groups: Vec<Vec<String>>,
     pub min_course_number: Option<u32>,
     pub enforce_rules: bool,
 }

@@ -404,7 +404,15 @@ pub fn fit_selection_pdf(db: &Db, selection_id: &str, scores: &ScoreResult) -> R
             let h = resolve_skill_heading(&sk, &sel.presentation, &settings.presentation);
             let heading_count = skill_heading_counts.get(&h).copied().unwrap_or(0);
             let refs: Vec<&Skill> = existing_skill_objs.iter().collect();
-            match rule_ctx.gate_skill(&sid, &refs, heading_count, &active_entities, false, false) {
+            match rule_ctx.gate_skill(
+                &sid,
+                &refs,
+                heading_count,
+                &active_entities,
+                &scores.matched_terms,
+                false,
+                false,
+            ) {
                 ablebase_core::validate::SkillGate::Allow => {}
                 _ => continue,
             }

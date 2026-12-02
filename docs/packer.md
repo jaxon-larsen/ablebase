@@ -48,7 +48,7 @@ Default `section_order`: `education → skills → experience → projects → p
 2. Account for profile header cost, then add scored education entities under budget.
 3. Reserve budget for up to `SKILL_RESERVE_COUNT` (`6`) scored skills so bullets cannot crowd out the Skills section.
 4. Sort candidate bullets by score descending (tie-break by id) and add bullet + section/entity headers while `used + cost <= budget` (`pinned` may exceed).
-5. Fill skills by score descending within the full remaining budget (honoring `rules.max_skills_per_heading` unless rules are overridden off for the build, such as `general` / `--no-rules`).
+5. Fill skills by score descending within the full remaining budget (honoring `rules.max_skills_per_heading`, duplicate-skill groups, and the `3`-skill indirect cloud umbrella cap for `aws`/`azure`/`gcp` unless rules are overridden off for the build, such as `general` / `--no-rules`).
 6. Append scored trailing sections (`publications → classes → certifications → awards`) while budget remains (honoring `rules.min_course_number` for non-pinned classes unless rules are overridden off).
 7. Emit `PackOutput { included, used_units, budget_units, dropped, calibration_version }`.
 8. For PDF targets, `build_resume` and CLI/JSON `pack` follow up with `ablebase_render::fit_selection_pdf`: a bounded `O(log N)` Typst compile loop that binary-search trims overflowing non-pinned tails (pruning orphaned experience/project entities) or fills low-fill headroom (`fill_ratio < 0.84`) and reports `{ page_count, overflow_pages, fill_ratio, trimmed }`. During `render`, `--no-trim` / `no_trim: true` fails instead of trimming on overflow.

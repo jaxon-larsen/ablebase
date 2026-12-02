@@ -100,7 +100,7 @@ Entity JSON uses [schema.md](schema.md) field names in snake_case with friendly 
 | `score` | `job_id` | `ScoreResult` ([scoring.md](scoring.md)) |
 | `pack` | `job_id` (optional with `general: true`), optional `general`, `page_target`, `selection_id`, `density`, `label`, `file_kind`, `enforce_rules` (bool) | `PackResult` (includes `trimmed`, `overflow_pages`, `fill_ratio`) |
 | `resume.edit` | `selection_id`, `target`, `scope` (`once` \| `library`), optional `text` / `value`, optional `field`, `confirm_library` (required `true` for `library`) | `{ "selection", "scope", "target", "field" }` |
-| `validate` | `selection_id`, optional `strict` (bool) | `{ "ok", "selection_id", "enforced", "errors", "warnings" }` |
+| `validate` | `selection_id`, optional `strict` (bool) | `{ "ok", "selection_id", "enforced", "errors", "warnings", "skill_heading_counts" }` |
 | `links.check` | optional `selection_id`, optional `include_excluded` (bool), optional `strict` (bool) | `{ "ok", "checked", "broken", "inconclusive", "items": [...] }` |
 | `render` | `selection_id`, optional `out_dir` (default `output`; `--out` in CLI), optional `format` (`pdf` \| `docx`), optional `no_trim` (bool) | PDF returns `{ "render_id", "pdf_path", "page_count", "overflow_pages", "fill_ratio", "trimmed", "pdf_bytes", "pdf_sha256", "document_map", "document_map_path" }`. DOCX returns `{ "render_id", "docx_path", "docx_bytes", "docx_sha256", "document_map" }`. |
 

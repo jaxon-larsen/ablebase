@@ -337,6 +337,7 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
             state.included_skill_objs,
             heading_count,
             active_entities,
+            &state.input.scores.matched_terms,
             pinned,
             defer_selection,
         ) {
@@ -801,6 +802,7 @@ mod tests {
             detect_duplicate_skills: true,
             min_course_number: Some(3000),
             enforce_rules: true,
+            ..RulesSettings::default()
         };
         db.upsert_settings(&settings).unwrap();
         db.upsert_experience(ablebase_core::models::Experience {

@@ -528,6 +528,7 @@ mod tests {
             detect_duplicate_skills: true,
             min_course_number: Some(3000),
             enforce_rules: true,
+            ..Default::default()
         };
         db.upsert_settings(&settings).unwrap();
         db.upsert_profile(Profile {
@@ -912,5 +913,22 @@ mod tests {
                 .any(|b| b.id == "section/skills"),
             "hidden skills must not emit orphan section/skills"
         );
+
+        let mut vis_inc = sel.included.clone();
+        vis_inc.skills = vec!["skills/languages/rust".into()];
+        let doc_vis = build_document(
+            &db,
+            &load_profile(&db),
+            &vis_inc,
+            &sel.presentation,
+            &settings,
+        )
+        .unwrap();
+        let rust_block = doc_vis
+            .document_map
+            .iter()
+            .find(|b| b.id == "skills/languages/rust")
+            .unwrap();
+        assert_eq!(rust_block.group.as_deref(), Some("Languages"));
     }
 }

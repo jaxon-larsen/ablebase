@@ -580,6 +580,7 @@ mod tests {
             detect_duplicate_skills: true,
             min_course_number: Some(3000),
             enforce_rules: true,
+            ..Default::default()
         };
         app.db.upsert_settings(&settings).unwrap();
         app.db
@@ -819,6 +820,7 @@ mod tests {
             detect_duplicate_skills: true,
             min_course_number: Some(3000),
             enforce_rules: true,
+            ..Default::default()
         };
         app.db.upsert_settings(&settings).unwrap();
         app.db

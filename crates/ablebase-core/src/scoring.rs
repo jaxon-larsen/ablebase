@@ -532,13 +532,23 @@ fn score_text_fields(ctx: &mut ScoreCtx<'_>, text: &str, term_scale: f32) -> (f3
     (tier_bonus(req_hits, hits.len()) + sum, hits.len())
 }
 
+#[derive(Clone, Copy)]
+struct ExpBulletContext<'a> {
+    title: &'a str,
+    org: &'a str,
+    tags: &'a [String],
+    tech_jd: bool,
+    is_current: bool,
+    scoring: &'a ScoringSettings,
+}
+
 fn score_entity_bullets(
     db: &Db,
     ctx: &mut ScoreCtx<'_>,
     entity_id: &str,
     entity_score: f32,
     bullet_raw: &mut HashMap<String, f32>,
-    exp_context: Option<(&str, &str, &[String], bool, &ScoringSettings)>,
+    exp_context: Option<ExpBulletContext<'_>>,
 ) -> Result<()> {
     for b in db.list_bullets(Some(entity_id))? {
         if b.exclude {
@@ -548,13 +558,18 @@ fn score_entity_bullets(
         if entity_score > 0.0 {
             b_val += (entity_score * 0.15).min(3.0);
         }
-        if let Some((title, org, tags, tech_jd, scoring)) = exp_context {
-            if tech_jd {
-                let penalty = soft_role_penalty(title, org, &b.text, tags, scoring);
-                b_val *= penalty;
-                if b_val > 0.0 && hit_count == 0 && penalty < 1.0 {
-                    b_val = 0.0;
-                }
+        if let Some(exp) = exp_context {
+            let penalty = if exp.tech_jd {
+                soft_role_penalty(exp.title, exp.org, &b.text, exp.tags, exp.scoring)
+            } else {
+                1.0
+            };
+            b_val *= penalty;
+            if b_val > 0.0 && hit_count == 0 && penalty < 1.0 {
+                b_val = 0.0;
+            }
+            if exp.is_current && b_val > 0.0 && hit_count > 0 && penalty >= 1.0 {
+                b_val += 2.5;
             }
         }
         bullet_raw.insert(format!("{}:{}", b.entity_id, b.position), b_val);
@@ -587,13 +602,22 @@ fn score_text(db: &Db, jd: &str) -> Result<ScoreResult> {
         if e.exclude {
             continue;
         }
+        let is_current = e.end_date.as_deref().map(str::trim).is_some_and(|d| {
+            d.eq_ignore_ascii_case("present") || d.eq_ignore_ascii_case("current")
+        });
         let text = join_entity_text(
             &[&e.title, &e.organization, e.notes.as_deref().unwrap_or("")],
             &e.keywords,
         );
         let (mut e_score, _) = score_text_fields(&mut ctx, &text, 1.0);
-        if tech_jd {
-            e_score *= soft_role_penalty(&e.title, &e.organization, "", &e.tags, scoring);
+        let penalty = if tech_jd {
+            soft_role_penalty(&e.title, &e.organization, "", &e.tags, scoring)
+        } else {
+            1.0
+        };
+        e_score *= penalty;
+        if is_current && e_score > 0.0 && penalty >= 1.0 {
+            e_score += 2.0;
         }
         entity_raw.insert(e.id.clone(), e_score);
         score_entity_bullets(
@@ -602,7 +626,14 @@ fn score_text(db: &Db, jd: &str) -> Result<ScoreResult> {
             &e.id,
             e_score,
             &mut bullet_raw,
-            Some((&e.title, &e.organization, &e.tags, tech_jd, scoring)),
+            Some(ExpBulletContext {
+                title: &e.title,
+                org: &e.organization,
+                tags: &e.tags,
+                tech_jd,
+                is_current,
+                scoring,
+            }),
         )?;
     }
 
@@ -702,11 +733,11 @@ fn score_text(db: &Db, jd: &str) -> Result<ScoreResult> {
         score_entity_bullets(db, &mut ctx, &p.id, e_score, &mut bullet_raw, None)?;
     }
 
-    const SKILL_DIRECT_REQUIRED: f32 = 40.0;
-    const SKILL_DIRECT_PREFERRED: f32 = 32.0;
-    const SKILL_DIRECT_CONTEXT: f32 = 28.0;
-    const SKILL_AUX_DIRECT_CAP: f32 = 6.0;
-    const SKILL_INDIRECT_CAP: f32 = 10.0;
+    const SKILL_DIRECT_REQUIRED: f32 = 60.0;
+    const SKILL_DIRECT_PREFERRED: f32 = 20.0;
+    const SKILL_DIRECT_CONTEXT: f32 = 14.0;
+    const SKILL_AUX_DIRECT_CAP: f32 = 3.0;
+    const SKILL_INDIRECT_CAP: f32 = 7.0;
 
     for s in db.list_skills()? {
         if s.exclude {
@@ -1736,6 +1767,106 @@ mod tests {
             min_direct > max_incidental,
             "every direct JD skill ({min_direct}) must outscore every unmentioned skill ({max_incidental}): {:?}",
             s.skill_scores
+        );
+    }
+
+    #[test]
+    fn required_skills_strictly_outscore_bonus_and_present_role_gets_recency_nudge() {
+        std::env::set_var("ABLEBASE_LEXICAL_ONLY", "1");
+        let db = Db::open_in_memory().unwrap();
+        let settings = LibrarySettings::preset("tech-starter").unwrap();
+        db.upsert_settings(&settings).unwrap();
+
+        for (id, name, cat, linked_to) in [
+            ("skills/languages/go", "Go", "languages", None),
+            (
+                "skills/ai-ml/machine-learning",
+                "Machine Learning",
+                "ai-ml",
+                Some("experience/current"),
+            ),
+        ] {
+            db.upsert_skill(Skill {
+                id: id.into(),
+                name: name.into(),
+                category: Some(cat.into()),
+                skill_kind: "skill".into(),
+                years: None,
+                started: None,
+                notes: None,
+                keywords: vec![],
+                tags: vec![],
+                exclude: false,
+                exclude_from_portfolio: None,
+                sort_hint: 0,
+                created_at: String::new(),
+                updated_at: String::new(),
+            })
+            .unwrap();
+            if let Some(eid) = linked_to {
+                db.upsert_entity_link(EntityLink {
+                    from_id: id.into(),
+                    to_id: eid.into(),
+                    rel: "skills".into(),
+                })
+                .unwrap();
+            }
+        }
+        for (id, end_date) in [
+            ("experience/current", Some("present")),
+            ("experience/past", Some("2024-05")),
+        ] {
+            db.upsert_experience(Experience {
+                id: id.into(),
+                title: "Engineer".into(),
+                organization: "Acme".into(),
+                location: None,
+                start_date: Some("2024-01".into()),
+                end_date: end_date.map(str::to_string),
+                employment_type: None,
+                notes: None,
+                keywords: vec!["python".into()],
+                tags: vec![],
+                exclude: false,
+                exclude_from_portfolio: None,
+                sort_hint: 0,
+                created_at: String::new(),
+                updated_at: String::new(),
+            })
+            .unwrap();
+            db.upsert_bullet(Bullet {
+                id: format!("{id}:0"),
+                entity_id: id.into(),
+                entity_kind: "experience".into(),
+                position: 0,
+                text: "Built Python automation services".into(),
+                exclude: false,
+                exclude_from_portfolio: None,
+            })
+            .unwrap();
+        }
+        db.upsert_job(Job {
+            id: "job/bonus".into(),
+            title: Some("Backend".into()),
+            company: None,
+            source_url: None,
+            jd_text: "Requirements: Python, Go.\nBonus: Machine Learning.".into(),
+            mode: "job".into(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+
+        let s = score_job(&db, "job/bonus").unwrap();
+        assert!(
+            s.skill_scores["skills/languages/go"] > s.skill_scores["skills/ai-ml/machine-learning"],
+            "required Go must beat bonus Machine Learning even with link boost: {:?}",
+            s.skill_scores
+        );
+        assert!(
+            s.bullet_scores["experience/current:0"] > s.bullet_scores["experience/past:0"],
+            "present role matching bullet must outscore identical past role bullet: {:?}",
+            s.bullet_scores
         );
     }
 }

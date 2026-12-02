@@ -38,9 +38,9 @@ For each scorable entity (`experience`, `project`, `education`, `award`, `certif
 
 - **Entity text** = title/name (+ `code`/institution/degree/minor/venue/coauthors/semester/issuer/notes where present) + keywords
 - **Tier bonus** = `15 + 3 × req_hits` if at least one required-weight (`≥ 4`) term matches, `4` if any term matches, else `0`
-- **Entity raw** = `tier_bonus + Σ(matched JD term weights in entity text)`
-- **Bullet raw** = `tier_bonus + 1.5 × Σ(weights of terms in bullet)` + `min(0.15 × entity_raw, 3.0)` if `entity_raw > 0` (bullets scored for `experience`, `project`, `publication`)
-- **Skill raw** = direct canonical skill-name match tier (`40` required / `32` preferred / `28` context) + `min(0.5 × aux_weight_sum, 6.0)` across `notes` + `keywords`; skills not directly named in the JD are capped at `min((tier_bonus + aux_weight_sum) × 0.25, 10.0)` so incidental note/keyword hits never displace named JD skills
+- **Entity raw** = `tier_bonus + Σ(matched JD term weights in entity text)` (+ `2.0` recency nudge for active `present`/`current` unpenalized experience matches)
+- **Bullet raw** = `tier_bonus + 1.5 × Σ(weights of terms in bullet)` + `min(0.15 × entity_raw, 3.0)` if `entity_raw > 0` (+ `2.5` recency nudge on matching unpenalized bullets of active `present`/`current` roles)
+- **Skill raw** = direct canonical skill-name match tier (`60` required / `20` preferred / `14` context) + `min(0.5 × aux_weight_sum, 3.0)` across `notes` + `keywords`; skills not directly named in the JD are capped at `min((tier_bonus + aux_weight_sum) × 0.25, 7.0)` so required skills strictly outrank preferred/bonus skills and incidental note/keyword hits never displace named JD skills
 
 Normalize bullet, entity, and skill scores independently to `[0, 1]` by dividing by each group's max raw score, rounded to 3 decimal places.
 

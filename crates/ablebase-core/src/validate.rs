@@ -32,6 +32,8 @@ pub struct ValidateResult {
     pub enforced: bool,
     pub errors: Vec<ValidationIssue>,
     pub warnings: Vec<ValidationIssue>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skill_heading_counts: BTreeMap<String, usize>,
 }
 
 pub fn parse_course_number(code: &str) -> Option<u32> {
@@ -90,6 +92,99 @@ fn is_token_subset(shorter: &[String], longer: &[String]) -> bool {
         return false;
     }
     shorter.iter().all(|tok| longer.contains(tok))
+}
+
+pub const MAX_UMBRELLA_SKILLS: usize = 3;
+
+const DEFAULT_DUPLICATE_SKILL_GROUPS: &[&[&str]] = &[
+    &["containerization", "docker"],
+    &["automated testing", "pytest"],
+];
+
+pub fn skill_umbrella(skill: &Skill) -> Option<&'static str> {
+    let name = skill.name.trim().to_lowercase();
+    let has_kw = |needle: &str| {
+        skill
+            .keywords
+            .iter()
+            .any(|k| k.trim().eq_ignore_ascii_case(needle))
+    };
+    if name != "aws" && (name.starts_with("aws ") || name.starts_with("amazon ") || has_kw("aws")) {
+        return Some("aws");
+    }
+    if name != "azure"
+        && (name.starts_with("azure ") || name.starts_with("microsoft azure ") || has_kw("azure"))
+    {
+        return Some("azure");
+    }
+    if name != "gcp"
+        && name != "google cloud"
+        && (name.starts_with("gcp ")
+            || name.starts_with("google cloud ")
+            || has_kw("gcp")
+            || has_kw("google cloud"))
+    {
+        return Some("gcp");
+    }
+    None
+}
+
+fn skill_umbrella_if_indirect(
+    skill: &Skill,
+    matched_terms: &[String],
+    aliases: &BTreeMap<String, String>,
+) -> Option<&'static str> {
+    let umbrella = skill_umbrella(skill)?;
+    let lower = skill.name.trim().to_lowercase();
+    let canonical = aliases.get(&lower).cloned().unwrap_or(lower);
+    if matched_terms.iter().any(|t| t == &canonical) {
+        return None;
+    }
+    Some(umbrella)
+}
+
+fn skill_matches_group_member(
+    skill: &Skill,
+    member: &str,
+    aliases: &BTreeMap<String, String>,
+) -> bool {
+    let name_tokens = normalize_skill_tokens(&skill.name, aliases);
+    let member_tokens = normalize_skill_tokens(member, aliases);
+    !name_tokens.is_empty() && name_tokens == member_tokens
+}
+
+pub fn skills_conflict_with_groups(
+    a: &Skill,
+    b: &Skill,
+    aliases: &BTreeMap<String, String>,
+    groups: &[Vec<String>],
+) -> bool {
+    if skills_conflict(a, b, aliases) {
+        return true;
+    }
+    for group in DEFAULT_DUPLICATE_SKILL_GROUPS {
+        let hit_a = group
+            .iter()
+            .any(|m| skill_matches_group_member(a, m, aliases));
+        let hit_b = group
+            .iter()
+            .any(|m| skill_matches_group_member(b, m, aliases));
+        if hit_a && hit_b {
+            return true;
+        }
+    }
+    for group in groups {
+        let hit_a = group
+            .iter()
+            .any(|m| skill_matches_group_member(a, m, aliases));
+        let hit_b = group
+            .iter()
+            .any(|m| skill_matches_group_member(b, m, aliases));
+        if hit_a && hit_b {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn skills_conflict(a: &Skill, b: &Skill, aliases: &BTreeMap<String, String>) -> bool {
@@ -216,12 +311,14 @@ impl RuleContext {
     }
 
     /// Gate a skill add during pack/fit. Pinned skills always allow.
+    #[allow(clippy::too_many_arguments)]
     pub fn gate_skill(
         &self,
         skill_id: &str,
         included: &[&Skill],
         heading_count: usize,
         active_entities: &HashSet<String>,
+        matched_terms: &[String],
         pinned: bool,
         defer_unlinked_selection: bool,
     ) -> SkillGate {
@@ -247,11 +344,33 @@ impl RuleContext {
         }
         if self.rules.detect_duplicate_skills {
             if let Some(cand) = self.skill_details.get(skill_id) {
-                if included
-                    .iter()
-                    .any(|existing| skills_conflict(cand, existing, &self.aliases))
-                {
+                if included.iter().any(|existing| {
+                    skills_conflict_with_groups(
+                        cand,
+                        existing,
+                        &self.aliases,
+                        &self.rules.duplicate_skill_groups,
+                    )
+                }) {
                     return SkillGate::Reject("rule_duplicate_skill");
+                }
+            }
+        }
+        if self.rules.max_skills_per_heading.is_some() || self.rules.enforce_rules {
+            if let Some(cand) = self.skill_details.get(skill_id) {
+                if let Some(umbrella) =
+                    skill_umbrella_if_indirect(cand, matched_terms, &self.aliases)
+                {
+                    let umbrella_count = included
+                        .iter()
+                        .filter(|existing| {
+                            skill_umbrella_if_indirect(existing, matched_terms, &self.aliases)
+                                == Some(umbrella)
+                        })
+                        .count();
+                    if umbrella_count >= MAX_UMBRELLA_SKILLS {
+                        return SkillGate::Reject("rule_umbrella_cap");
+                    }
                 }
             }
         }
@@ -329,6 +448,12 @@ impl RuleContext {
             }
         }
 
+        let mut skill_heading_counts: BTreeMap<String, usize> = BTreeMap::new();
+        for skill in &active_skills {
+            let heading = resolve_skill_heading(skill, &sel.presentation, &self.presentation_prefs);
+            *skill_heading_counts.entry(heading).or_insert(0) += 1;
+        }
+
         if let Some(max) = rules.max_skills_per_heading {
             let mut counts: BTreeMap<String, usize> = BTreeMap::new();
             for skill in &unpinned_skills {
@@ -355,7 +480,12 @@ impl RuleContext {
                     {
                         continue;
                     }
-                    if skills_conflict(&active_skills[i], &active_skills[j], &self.aliases) {
+                    if skills_conflict_with_groups(
+                        &active_skills[i],
+                        &active_skills[j],
+                        &self.aliases,
+                        &rules.duplicate_skill_groups,
+                    ) {
                         let target_id = if pinned_entities.contains(active_skills[j].id.as_str()) {
                             active_skills[i].id.clone()
                         } else {
@@ -403,7 +533,12 @@ impl RuleContext {
             }
         }
 
-        self.finish_validate(sel, issues, strict || self.rules.enforce_rules)
+        self.finish_validate(
+            sel,
+            issues,
+            strict || self.rules.enforce_rules,
+            skill_heading_counts,
+        )
     }
 
     fn finish_validate(
@@ -411,6 +546,7 @@ impl RuleContext {
         sel: &Selection,
         issues: Vec<ValidationIssue>,
         enforced: bool,
+        skill_heading_counts: BTreeMap<String, usize>,
     ) -> Result<ValidateResult> {
         let (errors, warnings) = if enforced {
             (issues, Vec::new())
@@ -423,6 +559,7 @@ impl RuleContext {
             enforced,
             errors,
             warnings,
+            skill_heading_counts,
         })
     }
 
@@ -474,7 +611,7 @@ pub fn validate_selection_record(
     } else {
         result.warnings
     };
-    result = ctx.finish_validate(sel, issues, enforced)?;
+    result = ctx.finish_validate(sel, issues, enforced, result.skill_heading_counts)?;
     Ok(result)
 }
 
@@ -602,6 +739,7 @@ mod tests {
             detect_duplicate_skills: true,
             min_course_number: Some(3000),
             enforce_rules: true,
+            ..RulesSettings::default()
         };
         db.upsert_settings(&settings).unwrap();
 
@@ -724,6 +862,96 @@ mod tests {
             res4.ok,
             "expected all-pinned skills to pass validation: {:?}",
             res4.errors
+        );
+        assert_eq!(res4.skill_heading_counts.get("Platforms"), Some(&2));
+    }
+
+    #[test]
+    fn duplicate_groups_and_umbrella_cap_enforce_without_overblocking() {
+        let mut aliases = BTreeMap::new();
+        aliases.insert("postgres".into(), "postgresql".into());
+        let docker = base_skill("tools/docker", "Docker", Some("tools"));
+        let container = base_skill("skills/containerization", "Containerization", Some("tools"));
+        let pytest = base_skill("tools/pytest", "Pytest", Some("tools"));
+        let auto_test = base_skill(
+            "skills/automated-testing",
+            "Automated Testing",
+            Some("tools"),
+        );
+        assert!(skills_conflict_with_groups(
+            &docker,
+            &container,
+            &aliases,
+            &[]
+        ));
+        assert!(skills_conflict_with_groups(
+            &pytest,
+            &auto_test,
+            &aliases,
+            &[]
+        ));
+
+        let mut custom = base_skill("skills/k8s", "Kubernetes", Some("platforms"));
+        custom.keywords = vec![];
+        let helm = base_skill("tools/helm", "Helm", Some("tools"));
+        assert!(skills_conflict_with_groups(
+            &custom,
+            &helm,
+            &aliases,
+            &[vec!["kubernetes".into(), "helm".into()]]
+        ));
+
+        // Umbrella cap: 3 indirect AWS skills allowed, 4th rejected; direct match bypasses cap.
+        let mut ctx = RuleContext {
+            rules: RulesSettings {
+                max_skills_per_heading: Some(10),
+                enforce_rules: true,
+                ..RulesSettings::default()
+            },
+            ..RuleContext::default()
+        };
+        let aws_skills: Vec<Skill> = [
+            ("tools/s3", "Amazon S3"),
+            ("tools/iam", "AWS IAM"),
+            ("tools/bedrock", "Amazon Bedrock"),
+            ("tools/cognito", "Amazon Cognito"),
+        ]
+        .into_iter()
+        .map(|(id, name)| {
+            let mut sk = base_skill(id, name, Some("platforms"));
+            sk.keywords = vec!["aws".into()];
+            sk
+        })
+        .collect();
+        for sk in &aws_skills {
+            ctx.skill_details.insert(sk.id.clone(), sk.clone());
+        }
+        let matched_only_aws = vec!["aws".to_string()];
+        let refs3: Vec<&Skill> = aws_skills[..3].iter().collect();
+        assert_eq!(
+            ctx.gate_skill(
+                "tools/cognito",
+                &refs3,
+                3,
+                &HashSet::new(),
+                &matched_only_aws,
+                false,
+                false
+            ),
+            SkillGate::Reject("rule_umbrella_cap")
+        );
+        let matched_direct_cognito = vec!["aws".to_string(), "amazon cognito".to_string()];
+        assert_eq!(
+            ctx.gate_skill(
+                "tools/cognito",
+                &refs3,
+                3,
+                &HashSet::new(),
+                &matched_direct_cognito,
+                false,
+                false
+            ),
+            SkillGate::Allow
         );
     }
 }

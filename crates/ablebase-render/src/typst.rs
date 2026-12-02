@@ -490,8 +490,7 @@ pub fn emit_typst(doc: &ResumeDocument) -> String {
   block(width: 100%, breakable: true, above: 3pt, below: 4pt)[
     #block(sticky: true, above: 0pt, below: 0pt)[
       #grid(columns: (1fr, auto), column-gutter: 10pt,
-        [*#if id != "" { block-link(id, name) } else { name }*], [#dates])
-      #if links != [] [ #links ]
+        [*#if id != "" { block-link(id, name) } else { name }*#if links != [] [ · #links ]], [#dates])
       #if stack != "" [
         #v(1.5pt)
         #emph[#stack]

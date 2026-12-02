@@ -242,6 +242,7 @@ fn push_block(map: &mut Vec<DocumentBlock>, id: &str, kind: &str, section: &str,
         kind: kind.into(),
         section: section.into(),
         text: text.into(),
+        group: None,
     });
 }
 
@@ -290,6 +291,7 @@ fn bullets_for(
                 kind: "bullet".into(),
                 section: section.into(),
                 text,
+                group: None,
             })
         })
         .collect()
@@ -537,6 +539,7 @@ fn build_skills_section(
                 kind: "skill".into(),
                 section: "skills".into(),
                 text: display.clone(),
+                group: Some(heading.clone()),
             });
             by_cat
                 .entry(heading)

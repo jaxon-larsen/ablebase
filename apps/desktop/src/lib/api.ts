@@ -4,6 +4,7 @@ export type DocumentBlock = {
   id: string;
   kind: string;
   section: string;
+  group?: string;
   text: string;
 };
 
