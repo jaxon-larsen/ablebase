@@ -35,6 +35,7 @@ fn class_and_publication_score_pack_and_render_with_exclude_and_general_mode() {
         keywords: vec!["rust".into(), "hnsw".into(), "retrieval".into()],
         tags: vec![],
         exclude: false,
+        exclude_from_portfolio: None,
         sort_hint: 0,
         created_at: String::new(),
         updated_at: String::new(),
@@ -48,6 +49,7 @@ fn class_and_publication_score_pack_and_render_with_exclude_and_general_mode() {
         position: 0,
         text: "Benchmarked Rust HNSW vector retrieval across filtered datasets.".into(),
         exclude: false,
+        exclude_from_portfolio: None,
     })
     .unwrap();
 
@@ -61,6 +63,7 @@ fn class_and_publication_score_pack_and_render_with_exclude_and_general_mode() {
         keywords: vec!["sql".into(), "indexing".into(), "databases".into()],
         tags: vec![],
         exclude: false,
+        exclude_from_portfolio: None,
         sort_hint: 0,
         created_at: String::new(),
         updated_at: String::new(),
@@ -77,6 +80,7 @@ fn class_and_publication_score_pack_and_render_with_exclude_and_general_mode() {
         keywords: vec!["sql".into(), "databases".into(), "rust".into()],
         tags: vec![],
         exclude: true,
+        exclude_from_portfolio: None,
         sort_hint: 0,
         created_at: String::new(),
         updated_at: String::new(),

@@ -1,11 +1,11 @@
 # SQLite Schema
 
-Single SQLite file (`library.db`) storing library evidence, revision snapshots, settings, jobs, selections, and render records. Primary keys are stable string slugs (e.g. `experience/acme-intern`). Schema initializes directly at `meta.schema_version = '6'` via `crates/ablebase-core/migrations/001_init.sql` (auto-upgrading v5 databases idempotently), with WAL mode and `busy_timeout` enabled.
+Single SQLite file (`library.db`) storing library evidence, revision snapshots, settings, jobs, selections, and render records. Primary keys are stable string slugs (e.g. `experience/acme-intern`). Ablebase initializes or upgrades supported libraries to schema version 7 and uses WAL mode and `busy_timeout`.
 
 ## Conventions
 
 - **Primary keys:** globally unique `TEXT` slugs.
-- **Visibility:** `exclude INTEGER NOT NULL DEFAULT 0` hides an item from both resume scoring/packing and `export-site` (unless `--include-excluded`).
+- **Visibility** is independent for resumes and the portfolio. `exclude` removes evidence from resume scoring and selection. `exclude_from_portfolio` removes evidence from normal portfolio export. A hidden parent also hides its bullets from that output. Existing saved drafts can be edited through **Choose evidence**. Upgrading an older library copies `exclude` into the new portfolio field once.
 - **Timestamps:** ISO-8601 UTC text (`created_at`, `updated_at`); omitted on API upserts are auto-populated.
 - **API vs SQL fields:** CLI/API JSON uses friendly field names (`keywords`, `tags`, `links`, `coauthors`) rather than SQL `*_json` column names.
 
@@ -18,7 +18,7 @@ CREATE TABLE meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
--- schema_version = '6'; optional key 'library_settings' holds serialized LibrarySettings JSON.
+-- schema_version = '7'; optional key 'library_settings' holds serialized LibrarySettings JSON.
 ```
 
 ### `profile` (singleton)
@@ -39,7 +39,7 @@ CREATE TABLE profile (
 
 ### Evidence Tables
 
-All evidence entities share `keywords_json`, `tags_json`, `exclude`, optional `notes`, `sort_hint`, `created_at`, and `updated_at`.
+Evidence entities share `keywords_json`, `tags_json`, `exclude`, `exclude_from_portfolio`, optional `notes`, `sort_hint`, `created_at`, and `updated_at`.
 
 ```sql
 CREATE TABLE experience (
@@ -54,6 +54,7 @@ CREATE TABLE experience (
   keywords_json   TEXT NOT NULL DEFAULT '[]',
   tags_json       TEXT NOT NULL DEFAULT '[]',
   exclude         INTEGER NOT NULL DEFAULT 0,
+  exclude_from_portfolio INTEGER NOT NULL DEFAULT 0,
   sort_hint       INTEGER NOT NULL DEFAULT 0,
   created_at      TEXT NOT NULL,
   updated_at      TEXT NOT NULL
@@ -72,6 +73,7 @@ CREATE TABLE education (
   keywords_json  TEXT NOT NULL DEFAULT '[]',
   tags_json      TEXT NOT NULL DEFAULT '[]',
   exclude        INTEGER NOT NULL DEFAULT 0,
+  exclude_from_portfolio INTEGER NOT NULL DEFAULT 0,
   sort_hint      INTEGER NOT NULL DEFAULT 0,
   created_at     TEXT NOT NULL,
   updated_at     TEXT NOT NULL
@@ -89,6 +91,7 @@ CREATE TABLE project (
   keywords_json  TEXT NOT NULL DEFAULT '[]',
   tags_json      TEXT NOT NULL DEFAULT '[]',
   exclude        INTEGER NOT NULL DEFAULT 0,
+  exclude_from_portfolio INTEGER NOT NULL DEFAULT 0,
   sort_hint      INTEGER NOT NULL DEFAULT 0,
   created_at     TEXT NOT NULL,
   updated_at     TEXT NOT NULL
@@ -105,6 +108,7 @@ CREATE TABLE skill (
   keywords_json  TEXT NOT NULL DEFAULT '[]',
   tags_json      TEXT NOT NULL DEFAULT '[]',
   exclude        INTEGER NOT NULL DEFAULT 0,
+  exclude_from_portfolio INTEGER NOT NULL DEFAULT 0,
   sort_hint      INTEGER NOT NULL DEFAULT 0,
   created_at     TEXT NOT NULL,
   updated_at     TEXT NOT NULL
@@ -119,6 +123,7 @@ CREATE TABLE award (
   keywords_json  TEXT NOT NULL DEFAULT '[]',
   tags_json      TEXT NOT NULL DEFAULT '[]',
   exclude        INTEGER NOT NULL DEFAULT 0,
+  exclude_from_portfolio INTEGER NOT NULL DEFAULT 0,
   sort_hint      INTEGER NOT NULL DEFAULT 0,
   created_at     TEXT NOT NULL,
   updated_at     TEXT NOT NULL
@@ -136,6 +141,7 @@ CREATE TABLE certification (
   keywords_json  TEXT NOT NULL DEFAULT '[]',
   tags_json      TEXT NOT NULL DEFAULT '[]',
   exclude        INTEGER NOT NULL DEFAULT 0,
+  exclude_from_portfolio INTEGER NOT NULL DEFAULT 0,
   sort_hint      INTEGER NOT NULL DEFAULT 0,
   created_at     TEXT NOT NULL,
   updated_at     TEXT NOT NULL
@@ -151,6 +157,7 @@ CREATE TABLE class (
   keywords_json  TEXT NOT NULL DEFAULT '[]',
   tags_json      TEXT NOT NULL DEFAULT '[]',
   exclude        INTEGER NOT NULL DEFAULT 0,
+  exclude_from_portfolio INTEGER NOT NULL DEFAULT 0,
   sort_hint      INTEGER NOT NULL DEFAULT 0,
   created_at     TEXT NOT NULL,
   updated_at     TEXT NOT NULL
@@ -168,6 +175,7 @@ CREATE TABLE publication (
   keywords_json  TEXT NOT NULL DEFAULT '[]',
   tags_json      TEXT NOT NULL DEFAULT '[]',
   exclude        INTEGER NOT NULL DEFAULT 0,
+  exclude_from_portfolio INTEGER NOT NULL DEFAULT 0,
   sort_hint      INTEGER NOT NULL DEFAULT 0,
   created_at     TEXT NOT NULL,
   updated_at     TEXT NOT NULL
@@ -184,6 +192,7 @@ CREATE TABLE bullet (
   position     INTEGER NOT NULL,     -- 0-based order
   text         TEXT NOT NULL,
   exclude      INTEGER NOT NULL DEFAULT 0,
+  exclude_from_portfolio INTEGER NOT NULL DEFAULT 0,
   UNIQUE (entity_id, position)
 );
 CREATE INDEX idx_bullet_entity ON bullet(entity_id);
@@ -266,4 +275,4 @@ CREATE INDEX idx_library_revision_target ON library_revision(target_id);
 
 ## Zip Interchange
 
-`library.export` / `library.import` read and write zip archives (`format_version: 1`, manifest `ablebase-library.json`) containing all library entities, `bullets`, `links`, optional `settings`, and optional `jobs` + `selections`. Imports parse the manifest before writing and apply changes atomically in a SQLite transaction. `merge` upserts by slug. `replace` clears and repopulates the library and preserves the archived update dates for jobs and selections when present.
+`library.export` / `library.import` read and write zip archives (`format_version: 1`, manifest `ablebase-library.json`) containing all library entities, `bullets`, `links`, optional `settings`, and optional `jobs` + `selections`. Archives carry both visibility flags. Older archives that contain only `exclude` use it for both flags on newly restored records. Imports parse the manifest before writing and apply changes atomically in a SQLite transaction. `merge` upserts by slug. `replace` clears and repopulates the library and preserves the archived update dates for jobs and selections when present.

@@ -15,13 +15,16 @@
   } from "$lib/api";
   import { newEntityId } from "$lib/slug";
 
+  let mode = $state<"job" | "general">("job");
   let title = $state("");
   let company = $state("");
   let name = $state("");
   let jd = $state("");
   let layout = $state<Density>("standard");
   let hasSpaciousDefault = $state(false);
-  let pageTarget = $state(1);
+  let pageTargets = $state({ job: 1, general: 4 });
+  const tailoredPageOptions = [1, 2];
+  const comprehensivePageOptions = [2, 3, 4, 5, 6, 7, 8, 9, 10];
   let fileKind = $state<ResumeFileKind>("pdf");
   const fileKinds: ResumeFileKind[] = ["pdf", "docx"];
   let busy = $state(false);
@@ -39,7 +42,7 @@
     void libraryInfo().then(({ settings }) => {
       layout = settings.render.density;
       hasSpaciousDefault = layout === "spacious";
-      pageTarget = settings.pack.page_target > 1 ? 2 : 1;
+      pageTargets.job = settings.pack.page_target > 1 ? 2 : 1;
     }).catch((e) => (error = String(e))).finally(() => (loadingDefaults = false));
   });
 
@@ -72,25 +75,25 @@
     if (busy) return;
     error = "";
     status = "";
-    if (!jd.trim()) {
+    if (mode === "job" && !jd.trim()) {
       error = "Paste a job description first.";
       return;
     }
     busy = true;
     status = "Selecting evidence for your resume…";
     try {
-      const label = name.trim() || null;
+      const label = name.trim() || (mode === "general" ? "Comprehensive resume" : null);
       const id = newEntityId("job", label || [company.trim(), title.trim()].filter(Boolean).join("-") || "resume");
       const built = await buildResume({
         job: {
           id,
-          title: title.trim() || null,
-          company: company.trim() || null,
-          jd_text: jd,
-          mode: "job",
+          title: mode === "job" ? title.trim() || null : null,
+          company: mode === "job" ? company.trim() || null : null,
+          jd_text: mode === "job" ? jd : "",
+          mode,
         },
         density: layout,
-        pageTarget,
+        pageTarget: pageTargets[mode],
         label,
         fileKind,
       });
@@ -113,9 +116,18 @@
   <div class="build-grid">
     <form class="form" onsubmit={build}>
       <label>
-        <span>Job description</span>
-        <textarea bind:value={jd} placeholder="Paste the job description" required></textarea>
+        <span>Resume type</span>
+        <select bind:value={mode} disabled={busy}>
+          <option value="job">Tailored to a job</option>
+          <option value="general">Comprehensive</option>
+        </select>
       </label>
+      {#if mode === "job"}
+        <label>
+          <span>Job description</span>
+          <textarea bind:value={jd} placeholder="Paste the job description" required></textarea>
+        </label>
+      {/if}
 
       <div class="layout-options">
         <label>
@@ -128,9 +140,10 @@
         </label>
         <label>
           <span>Page target</span>
-          <select bind:value={pageTarget} disabled={busy || loadingDefaults}>
-            <option value={1}>1 page</option>
-            <option value={2}>2 pages</option>
+          <select bind:value={pageTargets[mode]} disabled={busy || loadingDefaults}>
+            {#each (mode === "job" ? tailoredPageOptions : comprehensivePageOptions) as pages (pages)}
+              <option value={pages}>{pages} {pages === 1 ? "page" : "pages"}</option>
+            {/each}
           </select>
         </label>
         <label>
@@ -146,8 +159,10 @@
       <details>
         <summary>Resume labels (optional)</summary>
         <div class="labels">
-          <label><span>Company</span><input bind:value={company} /></label>
-          <label><span>Job title</span><input bind:value={title} /></label>
+          {#if mode === "job"}
+            <label><span>Company</span><input bind:value={company} /></label>
+            <label><span>Job title</span><input bind:value={title} /></label>
+          {/if}
           <label><span>Draft name</span><input bind:value={name} /></label>
         </div>
       </details>

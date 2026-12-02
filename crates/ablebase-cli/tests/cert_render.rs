@@ -34,6 +34,7 @@ fn certification_appears_on_pdf_document_map() {
         keywords: vec!["cloud".into()],
         tags: vec![],
         exclude: false,
+        exclude_from_portfolio: None,
         sort_hint: 0,
         created_at: String::new(),
         updated_at: String::new(),

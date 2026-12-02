@@ -8,7 +8,10 @@
     position: number;
     text: string;
     exclude?: boolean;
+    exclude_from_portfolio?: boolean;
   };
+
+  type Visibility = { exclude: boolean; exclude_from_portfolio: boolean };
 
   let {
     entityId,
@@ -25,6 +28,8 @@
   let error = $state("");
   let editingId = $state<string | null>(null);
   let editText = $state("");
+  let draftVisibility = $state<Visibility>({ exclude: false, exclude_from_portfolio: false });
+  let editVisibility = $state<Visibility>({ exclude: false, exclude_from_portfolio: false });
 
   async function reload() {
     const res = await api<{ items: Bullet[] }>("entity.list", {
@@ -53,10 +58,11 @@
           entity_kind: entityKind,
           position,
           text,
-          exclude: false,
+          ...draftVisibility,
         },
       });
       draft = "";
+      draftVisibility = { exclude: false, exclude_from_portfolio: false };
       await reload();
     } catch (e) {
       error = String(e);
@@ -74,6 +80,7 @@
         entity: {
           ...b,
           text: editText.trim(),
+          ...editVisibility,
         },
       });
       editingId = null;
@@ -102,6 +109,10 @@
   function startEdit(b: Bullet) {
     editingId = b.id;
     editText = b.text;
+    editVisibility = {
+      exclude: b.exclude ?? false,
+      exclude_from_portfolio: b.exclude_from_portfolio ?? b.exclude ?? false,
+    };
   }
 </script>
 
@@ -119,6 +130,7 @@
         <li>
           {#if editingId === b.id}
             <textarea bind:value={editText} rows="3"></textarea>
+            {@render visibilityControls(editVisibility)}
             <div class="row-actions">
               <button class="primary" type="button" disabled={busy} onclick={() => saveBullet(b)}>
                 Save
@@ -141,10 +153,18 @@
     <span>Add bullet</span>
     <textarea bind:value={draft} rows="2" placeholder="Describe what you did…"></textarea>
   </label>
+  {@render visibilityControls(draftVisibility)}
   <button class="primary" type="button" disabled={busy || !draft.trim()} onclick={addBullet}>
     Add bullet
   </button>
 </div>
+
+{#snippet visibilityControls(visibility: Visibility)}
+  <div class="visibility">
+    <label><input type="checkbox" bind:checked={visibility.exclude} disabled={busy} /> Exclude from resume selection</label>
+    <label><input type="checkbox" bind:checked={visibility.exclude_from_portfolio} disabled={busy} /> Hide from portfolio export</label>
+  </div>
+{/snippet}
 
 <style>
   .bullets {
@@ -193,5 +213,23 @@
 
   label span {
     color: var(--ink-muted);
+  }
+
+  .visibility {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1rem;
+    margin: 0.4rem 0;
+  }
+
+  .visibility label {
+    flex-direction: row;
+    align-items: center;
+  }
+
+  .visibility input {
+    width: auto;
+    margin: 0;
+    accent-color: var(--accent);
   }
 </style>

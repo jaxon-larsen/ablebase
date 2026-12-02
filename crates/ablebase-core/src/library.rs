@@ -29,6 +29,7 @@ fn row_to_class(r: &rusqlite::Row<'_>) -> rusqlite::Result<Class> {
         keywords: parse_list(&r.get::<_, String>(6)?),
         tags: parse_list(&r.get::<_, String>(7)?),
         exclude: r.get::<_, i64>(8)? != 0,
+        exclude_from_portfolio: Some(r.get("exclude_from_portfolio")?),
         sort_hint: r.get(9)?,
         created_at: r.get(10)?,
         updated_at: r.get(11)?,
@@ -48,6 +49,7 @@ fn row_to_publication(r: &rusqlite::Row<'_>) -> rusqlite::Result<Publication> {
         keywords: parse_list(&r.get::<_, String>(8)?),
         tags: parse_list(&r.get::<_, String>(9)?),
         exclude: r.get::<_, i64>(10)? != 0,
+        exclude_from_portfolio: Some(r.get("exclude_from_portfolio")?),
         sort_hint: r.get(11)?,
         created_at: r.get(12)?,
         updated_at: r.get(13)?,
@@ -111,13 +113,14 @@ impl Db {
         e.updated_at = now;
         self.conn().execute(
             "INSERT INTO experience (id, title, organization, location, start_date, end_date, employment_type,
-             notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+             notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14, COALESCE(?15, ?11))
              ON CONFLICT(id) DO UPDATE SET
                title=excluded.title, organization=excluded.organization, location=excluded.location,
                start_date=excluded.start_date, end_date=excluded.end_date, employment_type=excluded.employment_type,
                notes=excluded.notes, keywords_json=excluded.keywords_json, tags_json=excluded.tags_json,
-               exclude=excluded.exclude, sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
+               exclude=excluded.exclude,
+               exclude_from_portfolio=COALESCE(?15, experience.exclude_from_portfolio), sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
             params![
                 e.id,
                 e.title,
@@ -132,7 +135,8 @@ impl Db {
                 e.exclude as i64,
                 e.sort_hint,
                 e.created_at,
-                e.updated_at
+                e.updated_at,
+                e.exclude_from_portfolio
             ],
         )?;
         Ok(e.id)
@@ -142,7 +146,7 @@ impl Db {
         self.conn()
             .query_row(
                 "SELECT id, title, organization, location, start_date, end_date, employment_type,
-                 notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+                 notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio
                  FROM experience WHERE id=?1",
                 params![id],
                 |r| {
@@ -158,6 +162,7 @@ impl Db {
                         keywords: parse_list(&r.get::<_, String>(8)?),
                         tags: parse_list(&r.get::<_, String>(9)?),
                         exclude: r.get::<_, i64>(10)? != 0,
+                        exclude_from_portfolio: Some(r.get("exclude_from_portfolio")?),
                         sort_hint: r.get(11)?,
                         created_at: r.get(12)?,
                         updated_at: r.get(13)?,
@@ -171,7 +176,7 @@ impl Db {
     pub fn list_experience(&self) -> Result<Vec<Experience>> {
         let mut stmt = self.conn().prepare(
             "SELECT id, title, organization, location, start_date, end_date, employment_type,
-             notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+             notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio
              FROM experience ORDER BY sort_hint, id",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -187,6 +192,7 @@ impl Db {
                 keywords: parse_list(&r.get::<_, String>(8)?),
                 tags: parse_list(&r.get::<_, String>(9)?),
                 exclude: r.get::<_, i64>(10)? != 0,
+                exclude_from_portfolio: Some(r.get("exclude_from_portfolio")?),
                 sort_hint: r.get(11)?,
                 created_at: r.get(12)?,
                 updated_at: r.get(13)?,
@@ -204,13 +210,14 @@ impl Db {
         e.updated_at = now;
         self.conn().execute(
             "INSERT INTO education (id, institution, location, degree, minor, gpa, graduation, status,
-             notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
+             notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15, COALESCE(?16, ?12))
              ON CONFLICT(id) DO UPDATE SET
                institution=excluded.institution, location=excluded.location, degree=excluded.degree,
                minor=excluded.minor, gpa=excluded.gpa, graduation=excluded.graduation, status=excluded.status,
                notes=excluded.notes, keywords_json=excluded.keywords_json, tags_json=excluded.tags_json,
-               exclude=excluded.exclude, sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
+               exclude=excluded.exclude,
+               exclude_from_portfolio=COALESCE(?16, education.exclude_from_portfolio), sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
             params![
                 e.id,
                 e.institution,
@@ -226,7 +233,8 @@ impl Db {
                 e.exclude as i64,
                 e.sort_hint,
                 e.created_at,
-                e.updated_at
+                e.updated_at,
+                e.exclude_from_portfolio
             ],
         )?;
         Ok(e.id)
@@ -236,7 +244,7 @@ impl Db {
         self.conn()
             .query_row(
                 "SELECT id, institution, location, degree, minor, gpa, graduation, status,
-                 notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+                 notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio
                  FROM education WHERE id=?1",
                 params![id],
                 |r| {
@@ -253,6 +261,7 @@ impl Db {
                         keywords: parse_list(&r.get::<_, String>(9)?),
                         tags: parse_list(&r.get::<_, String>(10)?),
                         exclude: r.get::<_, i64>(11)? != 0,
+                        exclude_from_portfolio: Some(r.get("exclude_from_portfolio")?),
                         sort_hint: r.get(12)?,
                         created_at: r.get(13)?,
                         updated_at: r.get(14)?,
@@ -266,7 +275,7 @@ impl Db {
     pub fn list_education(&self) -> Result<Vec<Education>> {
         let mut stmt = self.conn().prepare(
             "SELECT id, institution, location, degree, minor, gpa, graduation, status,
-             notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+             notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio
              FROM education ORDER BY sort_hint, id",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -283,6 +292,7 @@ impl Db {
                 keywords: parse_list(&r.get::<_, String>(9)?),
                 tags: parse_list(&r.get::<_, String>(10)?),
                 exclude: r.get::<_, i64>(11)? != 0,
+                exclude_from_portfolio: Some(r.get("exclude_from_portfolio")?),
                 sort_hint: r.get(12)?,
                 created_at: r.get(13)?,
                 updated_at: r.get(14)?,
@@ -300,13 +310,14 @@ impl Db {
         p.updated_at = now;
         self.conn().execute(
             "INSERT INTO project (id, name, project_type, status, date, url, github,
-             notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+             notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14, COALESCE(?15, ?11))
              ON CONFLICT(id) DO UPDATE SET
                name=excluded.name, project_type=excluded.project_type, status=excluded.status,
                date=excluded.date, url=excluded.url, github=excluded.github, notes=excluded.notes,
                keywords_json=excluded.keywords_json, tags_json=excluded.tags_json,
-               exclude=excluded.exclude, sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
+               exclude=excluded.exclude,
+               exclude_from_portfolio=COALESCE(?15, project.exclude_from_portfolio), sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
             params![
                 p.id,
                 p.name,
@@ -321,7 +332,8 @@ impl Db {
                 p.exclude as i64,
                 p.sort_hint,
                 p.created_at,
-                p.updated_at
+                p.updated_at,
+                p.exclude_from_portfolio
             ],
         )?;
         Ok(p.id)
@@ -331,7 +343,7 @@ impl Db {
         self.conn()
             .query_row(
                 "SELECT id, name, project_type, status, date, url, github,
-                 notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+                 notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio
                  FROM project WHERE id=?1",
                 params![id],
                 |r| {
@@ -347,6 +359,7 @@ impl Db {
                         keywords: parse_list(&r.get::<_, String>(8)?),
                         tags: parse_list(&r.get::<_, String>(9)?),
                         exclude: r.get::<_, i64>(10)? != 0,
+                        exclude_from_portfolio: Some(r.get("exclude_from_portfolio")?),
                         sort_hint: r.get(11)?,
                         created_at: r.get(12)?,
                         updated_at: r.get(13)?,
@@ -360,7 +373,7 @@ impl Db {
     pub fn list_projects(&self) -> Result<Vec<Project>> {
         let mut stmt = self.conn().prepare(
             "SELECT id, name, project_type, status, date, url, github,
-             notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+             notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio
              FROM project ORDER BY sort_hint, id",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -376,6 +389,7 @@ impl Db {
                 keywords: parse_list(&r.get::<_, String>(8)?),
                 tags: parse_list(&r.get::<_, String>(9)?),
                 exclude: r.get::<_, i64>(10)? != 0,
+                exclude_from_portfolio: Some(r.get("exclude_from_portfolio")?),
                 sort_hint: r.get(11)?,
                 created_at: r.get(12)?,
                 updated_at: r.get(13)?,
@@ -396,13 +410,14 @@ impl Db {
         }
         self.conn().execute(
             "INSERT INTO skill (id, name, category, skill_kind, years, started, notes,
-             keywords_json, tags_json, exclude, sort_hint, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+             keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13, COALESCE(?14, ?10))
              ON CONFLICT(id) DO UPDATE SET
                name=excluded.name, category=excluded.category, skill_kind=excluded.skill_kind,
                years=excluded.years, started=excluded.started, notes=excluded.notes,
                keywords_json=excluded.keywords_json, tags_json=excluded.tags_json,
-               exclude=excluded.exclude, sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
+               exclude=excluded.exclude,
+               exclude_from_portfolio=COALESCE(?14, skill.exclude_from_portfolio), sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
             params![
                 s.id,
                 s.name,
@@ -416,7 +431,8 @@ impl Db {
                 s.exclude as i64,
                 s.sort_hint,
                 s.created_at,
-                s.updated_at
+                s.updated_at,
+                s.exclude_from_portfolio
             ],
         )?;
         Ok(s.id)
@@ -426,7 +442,7 @@ impl Db {
         self.conn()
             .query_row(
                 "SELECT id, name, category, skill_kind, years, started, notes,
-                 keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+                 keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio
                  FROM skill WHERE id=?1",
                 params![id],
                 |r| {
@@ -441,6 +457,7 @@ impl Db {
                         keywords: parse_list(&r.get::<_, String>(7)?),
                         tags: parse_list(&r.get::<_, String>(8)?),
                         exclude: r.get::<_, i64>(9)? != 0,
+                        exclude_from_portfolio: Some(r.get("exclude_from_portfolio")?),
                         sort_hint: r.get(10)?,
                         created_at: r.get(11)?,
                         updated_at: r.get(12)?,
@@ -454,7 +471,7 @@ impl Db {
     pub fn list_skills(&self) -> Result<Vec<Skill>> {
         let mut stmt = self.conn().prepare(
             "SELECT id, name, category, skill_kind, years, started, notes,
-             keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+             keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio
              FROM skill ORDER BY sort_hint, id",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -469,6 +486,7 @@ impl Db {
                 keywords: parse_list(&r.get::<_, String>(7)?),
                 tags: parse_list(&r.get::<_, String>(8)?),
                 exclude: r.get::<_, i64>(9)? != 0,
+                exclude_from_portfolio: Some(r.get("exclude_from_portfolio")?),
                 sort_hint: r.get(10)?,
                 created_at: r.get(11)?,
                 updated_at: r.get(12)?,
@@ -485,12 +503,13 @@ impl Db {
         }
         a.updated_at = now;
         self.conn().execute(
-            "INSERT INTO award (id, name, issuer, date, notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+            "INSERT INTO award (id, name, issuer, date, notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11, COALESCE(?12, ?8))
              ON CONFLICT(id) DO UPDATE SET
                name=excluded.name, issuer=excluded.issuer, date=excluded.date, notes=excluded.notes,
                keywords_json=excluded.keywords_json, tags_json=excluded.tags_json,
-               exclude=excluded.exclude, sort_hint=excluded.sort_hint,
+               exclude=excluded.exclude,
+               exclude_from_portfolio=COALESCE(?12, award.exclude_from_portfolio), sort_hint=excluded.sort_hint,
                updated_at=excluded.updated_at",
             params![
                 a.id,
@@ -503,7 +522,8 @@ impl Db {
                 a.exclude as i64,
                 a.sort_hint,
                 a.created_at,
-                a.updated_at
+                a.updated_at,
+                a.exclude_from_portfolio
             ],
         )?;
         Ok(a.id)
@@ -512,7 +532,7 @@ impl Db {
     pub fn get_award(&self, id: &str) -> Result<Award> {
         self.conn()
             .query_row(
-                "SELECT id, name, issuer, date, notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+                "SELECT id, name, issuer, date, notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio
                  FROM award WHERE id=?1",
                 params![id],
                 |r| {
@@ -525,6 +545,7 @@ impl Db {
                         keywords: parse_list(&r.get::<_, String>(5)?),
                         tags: parse_list(&r.get::<_, String>(6)?),
                         exclude: r.get::<_, i64>(7)? != 0,
+                        exclude_from_portfolio: Some(r.get("exclude_from_portfolio")?),
                         sort_hint: r.get(8)?,
                         created_at: r.get(9)?,
                         updated_at: r.get(10)?,
@@ -537,7 +558,7 @@ impl Db {
 
     pub fn list_awards(&self) -> Result<Vec<Award>> {
         let mut stmt = self.conn().prepare(
-            "SELECT id, name, issuer, date, notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+            "SELECT id, name, issuer, date, notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio
              FROM award ORDER BY sort_hint, id",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -550,6 +571,7 @@ impl Db {
                 keywords: parse_list(&r.get::<_, String>(5)?),
                 tags: parse_list(&r.get::<_, String>(6)?),
                 exclude: r.get::<_, i64>(7)? != 0,
+                exclude_from_portfolio: Some(r.get("exclude_from_portfolio")?),
                 sort_hint: r.get(8)?,
                 created_at: r.get(9)?,
                 updated_at: r.get(10)?,
@@ -569,12 +591,13 @@ impl Db {
             "INSERT INTO certification (
                id, name, issuer, date, expires, credential_id, url, notes,
                keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
-             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+             , exclude_from_portfolio) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14, COALESCE(?15, ?11))
              ON CONFLICT(id) DO UPDATE SET
                name=excluded.name, issuer=excluded.issuer, date=excluded.date,
                expires=excluded.expires, credential_id=excluded.credential_id, url=excluded.url,
                notes=excluded.notes, keywords_json=excluded.keywords_json, tags_json=excluded.tags_json,
-               exclude=excluded.exclude, sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
+               exclude=excluded.exclude,
+               exclude_from_portfolio=COALESCE(?15, certification.exclude_from_portfolio), sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
             params![
                 c.id,
                 c.name,
@@ -589,7 +612,8 @@ impl Db {
                 c.exclude as i64,
                 c.sort_hint,
                 c.created_at,
-                c.updated_at
+                c.updated_at,
+                c.exclude_from_portfolio
             ],
         )?;
         Ok(c.id)
@@ -599,7 +623,7 @@ impl Db {
         self.conn()
             .query_row(
                 "SELECT id, name, issuer, date, expires, credential_id, url, notes,
-                        keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+                        keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio
                  FROM certification WHERE id=?1",
                 params![id],
                 |r| {
@@ -615,6 +639,7 @@ impl Db {
                         keywords: parse_list(&r.get::<_, String>(8)?),
                         tags: parse_list(&r.get::<_, String>(9)?),
                         exclude: r.get::<_, i64>(10)? != 0,
+                        exclude_from_portfolio: Some(r.get("exclude_from_portfolio")?),
                         sort_hint: r.get(11)?,
                         created_at: r.get(12)?,
                         updated_at: r.get(13)?,
@@ -628,7 +653,7 @@ impl Db {
     pub fn list_certifications(&self) -> Result<Vec<Certification>> {
         let mut stmt = self.conn().prepare(
             "SELECT id, name, issuer, date, expires, credential_id, url, notes,
-                    keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+                    keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio
              FROM certification ORDER BY sort_hint, id",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -644,6 +669,7 @@ impl Db {
                 keywords: parse_list(&r.get::<_, String>(8)?),
                 tags: parse_list(&r.get::<_, String>(9)?),
                 exclude: r.get::<_, i64>(10)? != 0,
+                exclude_from_portfolio: Some(r.get("exclude_from_portfolio")?),
                 sort_hint: r.get(11)?,
                 created_at: r.get(12)?,
                 updated_at: r.get(13)?,
@@ -663,12 +689,13 @@ impl Db {
             "INSERT INTO class (
                id, code, name, semester, institution, notes,
                keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
-             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+             , exclude_from_portfolio) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12, COALESCE(?13, ?9))
              ON CONFLICT(id) DO UPDATE SET
                code=excluded.code, name=excluded.name, semester=excluded.semester,
                institution=excluded.institution, notes=excluded.notes,
                keywords_json=excluded.keywords_json, tags_json=excluded.tags_json,
-               exclude=excluded.exclude, sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
+               exclude=excluded.exclude,
+               exclude_from_portfolio=COALESCE(?13, class.exclude_from_portfolio), sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
             params![
                 c.id,
                 c.code,
@@ -681,7 +708,8 @@ impl Db {
                 c.exclude as i64,
                 c.sort_hint,
                 c.created_at,
-                c.updated_at
+                c.updated_at,
+                c.exclude_from_portfolio
             ],
         )?;
         Ok(c.id)
@@ -691,7 +719,7 @@ impl Db {
         self.conn()
             .query_row(
                 "SELECT id, code, name, semester, institution, notes,
-                        keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+                        keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio
                  FROM class WHERE id=?1",
                 params![id],
                 row_to_class,
@@ -703,7 +731,7 @@ impl Db {
     pub fn list_classes(&self) -> Result<Vec<Class>> {
         let mut stmt = self.conn().prepare(
             "SELECT id, code, name, semester, institution, notes,
-                    keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+                    keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio
              FROM class ORDER BY sort_hint, id",
         )?;
         let rows = stmt.query_map([], row_to_class)?;
@@ -721,12 +749,13 @@ impl Db {
             "INSERT INTO publication (
                id, title, pub_type, venue, date, url, coauthors_json, notes,
                keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
-             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+             , exclude_from_portfolio) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14, COALESCE(?15, ?11))
              ON CONFLICT(id) DO UPDATE SET
                title=excluded.title, pub_type=excluded.pub_type, venue=excluded.venue,
                date=excluded.date, url=excluded.url, coauthors_json=excluded.coauthors_json,
                notes=excluded.notes, keywords_json=excluded.keywords_json, tags_json=excluded.tags_json,
-               exclude=excluded.exclude, sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
+               exclude=excluded.exclude,
+               exclude_from_portfolio=COALESCE(?15, publication.exclude_from_portfolio), sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
             params![
                 p.id,
                 p.title,
@@ -741,7 +770,8 @@ impl Db {
                 p.exclude as i64,
                 p.sort_hint,
                 p.created_at,
-                p.updated_at
+                p.updated_at,
+                p.exclude_from_portfolio
             ],
         )?;
         Ok(p.id)
@@ -751,7 +781,7 @@ impl Db {
         self.conn()
             .query_row(
                 "SELECT id, title, pub_type, venue, date, url, coauthors_json, notes,
-                        keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+                        keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio
                  FROM publication WHERE id=?1",
                 params![id],
                 row_to_publication,
@@ -763,7 +793,7 @@ impl Db {
     pub fn list_publications(&self) -> Result<Vec<Publication>> {
         let mut stmt = self.conn().prepare(
             "SELECT id, title, pub_type, venue, date, url, coauthors_json, notes,
-                    keywords_json, tags_json, exclude, sort_hint, created_at, updated_at
+                    keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio
              FROM publication ORDER BY sort_hint, id",
         )?;
         let rows = stmt.query_map([], row_to_publication)?;
@@ -831,18 +861,20 @@ impl Db {
 
     pub fn upsert_bullet(&self, b: Bullet) -> Result<String> {
         self.conn().execute(
-            "INSERT INTO bullet (id, entity_id, entity_kind, position, text, exclude)
-             VALUES (?1,?2,?3,?4,?5,?6)
+            "INSERT INTO bullet (id, entity_id, entity_kind, position, text, exclude, exclude_from_portfolio)
+             VALUES (?1,?2,?3,?4,?5,?6, COALESCE(?7, ?6))
              ON CONFLICT(id) DO UPDATE SET
                entity_id=excluded.entity_id, entity_kind=excluded.entity_kind,
-               position=excluded.position, text=excluded.text, exclude=excluded.exclude",
+               position=excluded.position, text=excluded.text, exclude=excluded.exclude,
+               exclude_from_portfolio=COALESCE(?7, bullet.exclude_from_portfolio)",
             params![
                 b.id,
                 b.entity_id,
                 b.entity_kind,
                 b.position,
                 b.text,
-                b.exclude as i64
+                b.exclude as i64,
+                b.exclude_from_portfolio
             ],
         )?;
         Ok(b.id)
@@ -851,7 +883,7 @@ impl Db {
     pub fn get_bullet(&self, id: &str) -> Result<Bullet> {
         self.conn()
             .query_row(
-                "SELECT id, entity_id, entity_kind, position, text, exclude FROM bullet WHERE id=?1",
+                "SELECT id, entity_id, entity_kind, position, text, exclude, exclude_from_portfolio FROM bullet WHERE id=?1",
                 params![id],
                 |r| {
                     Ok(Bullet {
@@ -861,6 +893,7 @@ impl Db {
                         position: r.get(3)?,
                         text: r.get(4)?,
                         exclude: r.get::<_, i64>(5)? != 0,
+                        exclude_from_portfolio: Some(r.get("exclude_from_portfolio")?),
                     })
                 },
             )
@@ -871,7 +904,7 @@ impl Db {
     pub fn list_bullets(&self, entity_id: Option<&str>) -> Result<Vec<Bullet>> {
         if let Some(eid) = entity_id {
             let mut stmt = self.conn().prepare(
-                "SELECT id, entity_id, entity_kind, position, text, exclude FROM bullet
+                "SELECT id, entity_id, entity_kind, position, text, exclude, exclude_from_portfolio FROM bullet
                  WHERE entity_id=?1 ORDER BY position",
             )?;
             let rows = stmt.query_map(params![eid], |r| {
@@ -882,6 +915,7 @@ impl Db {
                     position: r.get(3)?,
                     text: r.get(4)?,
                     exclude: r.get::<_, i64>(5)? != 0,
+                    exclude_from_portfolio: Some(r.get("exclude_from_portfolio")?),
                 })
             })?;
             return rows
@@ -889,7 +923,7 @@ impl Db {
                 .map_err(Error::from);
         }
         let mut stmt = self.conn().prepare(
-            "SELECT id, entity_id, entity_kind, position, text, exclude FROM bullet
+            "SELECT id, entity_id, entity_kind, position, text, exclude, exclude_from_portfolio FROM bullet
              ORDER BY entity_id, position",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -900,6 +934,7 @@ impl Db {
                 position: r.get(3)?,
                 text: r.get(4)?,
                 exclude: r.get::<_, i64>(5)? != 0,
+                exclude_from_portfolio: Some(r.get("exclude_from_portfolio")?),
             })
         })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
@@ -1149,6 +1184,7 @@ mod tests {
             keywords: vec!["demo".into()],
             tags: vec![],
             exclude: false,
+            exclude_from_portfolio: None,
             sort_hint: 0,
             created_at: String::new(),
             updated_at: String::new(),
@@ -1176,6 +1212,7 @@ mod tests {
             keywords: vec![],
             tags: vec![],
             exclude: false,
+            exclude_from_portfolio: None,
             sort_hint: 0,
             created_at: String::new(),
             updated_at: String::new(),
@@ -1198,6 +1235,7 @@ mod tests {
             keywords: vec!["sql".into()],
             tags: vec!["data".into()],
             exclude: false,
+            exclude_from_portfolio: None,
             sort_hint: 0,
             created_at: String::new(),
             updated_at: String::new(),
@@ -1215,6 +1253,7 @@ mod tests {
             keywords: vec![],
             tags: vec![],
             exclude: false,
+            exclude_from_portfolio: None,
             sort_hint: 0,
             created_at: String::new(),
             updated_at: String::new(),

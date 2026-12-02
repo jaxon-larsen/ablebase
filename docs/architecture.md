@@ -31,11 +31,19 @@ flowchart TB
 
 ## Resume Data Flow
 
-1. Provide a JD (or `general` mode) via Desktop or CLI.
+1. Provide a job description for a tailored resume or use general mode without one. In Desktop, choose **Comprehensive** for a general resume with a target of two to ten pages. In the CLI, use `pack --general`.
 2. `score` ranks bullets, entities, and skills (hybrid MiniLM when available, otherwise lexical fallback, plus `entity_link` boosts on skills).
 3. `pack` fills the calibrated block budget into a `selection` ([packer.md](packer.md)); PDF builds run a bounded closed-loop Typst fit pass.
 4. Optional curation updates inclusion (`selection.patch`), wording/headings (`resume.edit` with scope `once` or `library` + `confirm_library`), or rule checks (`validate`).
 5. Export to PDF or DOCX. PDF uses Typst geometry to trim overflow (`--no-trim` fails on overflow) and records SHA-256 hashes. DOCX includes the chosen evidence and uses the page target as a packing budget.
+
+## Skillsbase Cutover
+
+Ablebase owns the local skills and evidence library, resume tailoring and editing, and local file export. The cutover carries forward the current evidence library and active work. Historical submissions, receipts, and archived PDFs stay in the legacy archive. LinkedIn updates and portfolio deployment remain external workflows.
+
+- **Portfolio handoff.** **Settings → Export library…** saves a local portfolio JSON file. `ablebase export-site --out <site-root>` writes the same data to `src/data/ablebase.json` in the consumer checkout. Evidence records and bullets have independent controls for resume selection and portfolio visibility. The site builds its portfolio index and per-entity pages from the exported profile, entities, and relationships. Preserve the shape and stable entity identifiers that the site uses for links. The consumer owns the static site build, deployment, and the resume PDFs it publishes. [Ablebase exporter](../crates/ablebase-core/src/site_export.rs) · [Reference portfolio](https://jaxon-larsen.github.io/portfolio/)
+- **Private application workflow.** A separate companion and its agents own job discovery, queue state, approvals, and submission tracking. They use Ablebase’s CLI and JSON API to read evidence, create or edit drafts, and render resume files. [Automation loop](cli.md#automation-loop)
+- **Comprehensive resume.** General scoring uses library priorities and the chosen page target. The desktop target defaults to four pages. The draft uses the usual evidence editor and PDF or DOCX export.
 
 <a id="host-db-discovery"></a>
 ## Configuration & Host Discovery

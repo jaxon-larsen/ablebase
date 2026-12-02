@@ -941,6 +941,7 @@ mod tests {
             keywords: vec!["linux".into()],
             tags: vec![],
             exclude: false,
+            exclude_from_portfolio: None,
             sort_hint: 0,
             created_at: String::new(),
             updated_at: String::new(),
@@ -953,6 +954,7 @@ mod tests {
             position: 0,
             text: "Managed Linux systems and shell automation".into(),
             exclude: false,
+            exclude_from_portfolio: None,
         })
         .unwrap();
         for (id, name, cat) in [
@@ -975,6 +977,7 @@ mod tests {
                 keywords: vec![name.to_lowercase()],
                 tags: vec![],
                 exclude: false,
+                exclude_from_portfolio: None,
                 sort_hint: 0,
                 created_at: String::new(),
                 updated_at: String::new(),

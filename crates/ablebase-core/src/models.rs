@@ -92,6 +92,8 @@ pub struct Experience {
     pub tags: Vec<String>,
     #[serde(default)]
     pub exclude: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_from_portfolio: Option<bool>,
     #[serde(default)]
     pub sort_hint: i64,
     #[serde(default)]
@@ -124,6 +126,8 @@ pub struct Education {
     pub tags: Vec<String>,
     #[serde(default)]
     pub exclude: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_from_portfolio: Option<bool>,
     #[serde(default)]
     pub sort_hint: i64,
     #[serde(default)]
@@ -154,6 +158,8 @@ pub struct Project {
     pub tags: Vec<String>,
     #[serde(default)]
     pub exclude: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_from_portfolio: Option<bool>,
     #[serde(default)]
     pub sort_hint: i64,
     #[serde(default)]
@@ -182,6 +188,8 @@ pub struct Skill {
     pub tags: Vec<String>,
     #[serde(default)]
     pub exclude: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_from_portfolio: Option<bool>,
     #[serde(default)]
     pub sort_hint: i64,
     #[serde(default)]
@@ -210,6 +218,8 @@ pub struct Award {
     pub tags: Vec<String>,
     #[serde(default)]
     pub exclude: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_from_portfolio: Option<bool>,
     #[serde(default)]
     pub sort_hint: i64,
     #[serde(default)]
@@ -240,6 +250,8 @@ pub struct Certification {
     pub tags: Vec<String>,
     #[serde(default)]
     pub exclude: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_from_portfolio: Option<bool>,
     #[serde(default)]
     pub sort_hint: i64,
     #[serde(default)]
@@ -265,6 +277,8 @@ pub struct Class {
     pub tags: Vec<String>,
     #[serde(default)]
     pub exclude: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_from_portfolio: Option<bool>,
     #[serde(default)]
     pub sort_hint: i64,
     #[serde(default)]
@@ -295,6 +309,8 @@ pub struct Publication {
     pub tags: Vec<String>,
     #[serde(default)]
     pub exclude: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_from_portfolio: Option<bool>,
     #[serde(default)]
     pub sort_hint: i64,
     #[serde(default)]
@@ -324,6 +340,8 @@ pub struct Bullet {
     pub text: String,
     #[serde(default)]
     pub exclude: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_from_portfolio: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -126,7 +126,7 @@ fn web_map(url: Option<&str>, github: Option<&str>, site_key: &str) -> BTreeMap<
 fn collect_bullets(db: &Db, include_excluded: bool) -> Result<BTreeMap<String, Vec<String>>> {
     let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for b in db.list_bullets(None)? {
-        if !include_excluded && b.exclude {
+        if !include_excluded && b.exclude_from_portfolio.unwrap_or(b.exclude) {
             continue;
         }
         map.entry(b.entity_id).or_default().push(b.text);
@@ -152,7 +152,8 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
     let mut entities: BTreeMap<String, SiteEntity> = BTreeMap::new();
 
     for e in db.list_experience()? {
-        if !include_excluded && e.exclude {
+        let exclude_from_portfolio = e.exclude_from_portfolio.unwrap_or(e.exclude);
+        if !include_excluded && exclude_from_portfolio {
             continue;
         }
         let bullets = bullets_by_entity.get(&e.id).cloned().unwrap_or_default();
@@ -179,14 +180,15 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
                 bullets,
                 tags: e.tags,
                 keywords: e.keywords,
-                exclude: e.exclude,
+                exclude: exclude_from_portfolio,
                 ..Default::default()
             },
         );
     }
 
     for ed in db.list_education()? {
-        if !include_excluded && ed.exclude {
+        let exclude_from_portfolio = ed.exclude_from_portfolio.unwrap_or(ed.exclude);
+        if !include_excluded && exclude_from_portfolio {
             continue;
         }
         let bullets = bullets_by_entity.get(&ed.id).cloned().unwrap_or_default();
@@ -214,14 +216,15 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
                 bullets,
                 tags: ed.tags,
                 keywords: ed.keywords,
-                exclude: ed.exclude,
+                exclude: exclude_from_portfolio,
                 ..Default::default()
             },
         );
     }
 
     for p in db.list_projects()? {
-        if !include_excluded && p.exclude {
+        let exclude_from_portfolio = p.exclude_from_portfolio.unwrap_or(p.exclude);
+        if !include_excluded && exclude_from_portfolio {
             continue;
         }
         let bullets = bullets_by_entity.get(&p.id).cloned().unwrap_or_default();
@@ -242,14 +245,15 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
                 bullets,
                 tags: p.tags,
                 keywords: p.keywords,
-                exclude: p.exclude,
+                exclude: exclude_from_portfolio,
                 ..Default::default()
             },
         );
     }
 
     for s in db.list_skills()? {
-        if !include_excluded && s.exclude {
+        let exclude_from_portfolio = s.exclude_from_portfolio.unwrap_or(s.exclude);
+        if !include_excluded && exclude_from_portfolio {
             continue;
         }
         let is_tool = s.skill_kind == "tool" || s.id.starts_with("tools/");
@@ -270,14 +274,15 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
                 notes: s.notes,
                 tags: s.tags,
                 keywords: s.keywords,
-                exclude: s.exclude,
+                exclude: exclude_from_portfolio,
                 ..Default::default()
             },
         );
     }
 
     for a in db.list_awards()? {
-        if !include_excluded && a.exclude {
+        let exclude_from_portfolio = a.exclude_from_portfolio.unwrap_or(a.exclude);
+        if !include_excluded && exclude_from_portfolio {
             continue;
         }
         let bullets = bullets_by_entity.get(&a.id).cloned().unwrap_or_default();
@@ -295,14 +300,15 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
                 bullets,
                 tags: a.tags,
                 keywords: a.keywords,
-                exclude: a.exclude,
+                exclude: exclude_from_portfolio,
                 ..Default::default()
             },
         );
     }
 
     for c in db.list_certifications()? {
-        if !include_excluded && c.exclude {
+        let exclude_from_portfolio = c.exclude_from_portfolio.unwrap_or(c.exclude);
+        if !include_excluded && exclude_from_portfolio {
             continue;
         }
         let bullets = bullets_by_entity.get(&c.id).cloned().unwrap_or_default();
@@ -324,14 +330,15 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
                 bullets,
                 tags: c.tags,
                 keywords: c.keywords,
-                exclude: c.exclude,
+                exclude: exclude_from_portfolio,
                 ..Default::default()
             },
         );
     }
 
     for cls in db.list_classes()? {
-        if !include_excluded && cls.exclude {
+        let exclude_from_portfolio = cls.exclude_from_portfolio.unwrap_or(cls.exclude);
+        if !include_excluded && exclude_from_portfolio {
             continue;
         }
         let bullets = bullets_by_entity.get(&cls.id).cloned().unwrap_or_default();
@@ -350,14 +357,15 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
                 bullets,
                 tags: cls.tags,
                 keywords: cls.keywords,
-                exclude: cls.exclude,
+                exclude: exclude_from_portfolio,
                 ..Default::default()
             },
         );
     }
 
     for pub_row in db.list_publications()? {
-        if !include_excluded && pub_row.exclude {
+        let exclude_from_portfolio = pub_row.exclude_from_portfolio.unwrap_or(pub_row.exclude);
+        if !include_excluded && exclude_from_portfolio {
             continue;
         }
         let bullets = bullets_by_entity
@@ -392,7 +400,7 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
                 bullets,
                 tags: pub_row.tags,
                 keywords: pub_row.keywords,
-                exclude: pub_row.exclude,
+                exclude: exclude_from_portfolio,
                 ..Default::default()
             },
         );
@@ -461,6 +469,7 @@ pub fn write_site_export(db: &Db, out_path: &Path, include_excluded: bool) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::interchange::{export_zip, import_zip, ImportMode};
     use crate::models::*;
 
     #[test]
@@ -490,6 +499,7 @@ mod tests {
             keywords: vec![],
             tags: vec![],
             exclude: false,
+            exclude_from_portfolio: None,
             sort_hint: 0,
             created_at: String::new(),
             updated_at: String::new(),
@@ -507,6 +517,7 @@ mod tests {
             keywords: vec![],
             tags: vec![],
             exclude: true,
+            exclude_from_portfolio: None,
             sort_hint: 0,
             created_at: String::new(),
             updated_at: String::new(),
@@ -522,6 +533,7 @@ mod tests {
             keywords: vec![],
             tags: vec![],
             exclude: false,
+            exclude_from_portfolio: None,
             sort_hint: 0,
             created_at: String::new(),
             updated_at: String::new(),
@@ -545,5 +557,76 @@ mod tests {
 
         let export_all = build_site_export(&db, true).unwrap();
         assert!(export_all.entities.contains_key("projects/secret"));
+    }
+
+    #[test]
+    fn portfolio_export_and_resume_scoring_honor_independent_visibility() {
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_entity_from_value(
+            EntityKind::Project,
+            &json!({
+                "id": "projects/demo", "name": "Demo"
+            }),
+        )
+        .unwrap();
+        db.upsert_entity_from_value(
+            EntityKind::Skill,
+            &json!({
+                "id": "skills/resume-only", "name": "Resume only", "exclude_from_portfolio": true
+            }),
+        )
+        .unwrap();
+        db.upsert_entity_from_value(
+            EntityKind::Skill,
+            &json!({
+                "id": "skills/portfolio-only", "name": "Portfolio only", "exclude": true,
+                "exclude_from_portfolio": false
+            }),
+        )
+        .unwrap();
+        db.upsert_entity_from_value(
+            EntityKind::Skill,
+            &json!({
+                "id": "skills/resume-only", "name": "Edited by an older client"
+            }),
+        )
+        .unwrap();
+        for (position, exclude) in [(0, false), (1, true)] {
+            db.upsert_entity_from_value(EntityKind::Bullet, &json!({
+                "id": format!("projects/demo:{position}"), "entity_id": "projects/demo",
+                "entity_kind": "project", "position": position, "text": format!("Bullet {position}"),
+                "exclude": exclude, "exclude_from_portfolio": !exclude
+            })).unwrap();
+        }
+        db.upsert_entity_link(EntityLink {
+            from_id: "projects/demo".into(),
+            to_id: "skills/resume-only".into(),
+            rel: "skills".into(),
+        })
+        .unwrap();
+        let general: Job =
+            serde_json::from_value(json!({ "id": "job/general", "mode": "general" })).unwrap();
+        db.upsert_job(general).unwrap();
+
+        let tmp = tempfile::tempdir().unwrap();
+        let zip = tmp.path().join("library.zip");
+        export_zip(&db, &zip, true).unwrap();
+        let restored = Db::open_in_memory().unwrap();
+        import_zip(&restored, &zip, ImportMode::Replace, None).unwrap();
+
+        let path = tmp.path().join("ablebase.json");
+        write_site_export(&restored, &path, false).unwrap();
+        let export: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        let entities = export["entities"].as_object().unwrap();
+        assert!(!entities.contains_key("skills/resume-only"));
+        assert_eq!(entities["skills/portfolio-only"]["exclude"], false);
+        assert_eq!(entities["projects/demo"]["bullets"], json!(["Bullet 1"]));
+        assert_eq!(entities["projects/demo"]["links"], json!({}));
+
+        let scores = crate::scoring::score_job(&restored, "job/general").unwrap();
+        assert!(scores.skill_scores.contains_key("skills/resume-only"));
+        assert!(!scores.skill_scores.contains_key("skills/portfolio-only"));
+        assert!(scores.bullet_scores.contains_key("projects/demo:0"));
+        assert!(!scores.bullet_scores.contains_key("projects/demo:1"));
     }
 }

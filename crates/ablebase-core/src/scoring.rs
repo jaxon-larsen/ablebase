@@ -1219,6 +1219,7 @@ mod tests {
             keywords: vec!["python".into(), "etl".into()],
             tags: vec![],
             exclude: false,
+            exclude_from_portfolio: None,
             sort_hint: 0,
             created_at: String::new(),
             updated_at: String::new(),
@@ -1231,6 +1232,7 @@ mod tests {
             position: 0,
             text: "Built Python ETL pipelines".into(),
             exclude: false,
+            exclude_from_portfolio: None,
         })
         .unwrap();
         db.upsert_bullet(Bullet {
@@ -1240,6 +1242,7 @@ mod tests {
             position: 1,
             text: "Filed paperwork at the front desk".into(),
             exclude: false,
+            exclude_from_portfolio: None,
         })
         .unwrap();
         db.upsert_job(Job {
@@ -1294,6 +1297,7 @@ mod tests {
             keywords: vec!["python".into()],
             tags: vec!["work".into(), "tech".into()],
             exclude: false,
+            exclude_from_portfolio: None,
             sort_hint: 0,
             created_at: String::new(),
             updated_at: String::new(),
@@ -1306,6 +1310,7 @@ mod tests {
             position: 0,
             text: "Maintained Python backend services".into(),
             exclude: false,
+            exclude_from_portfolio: None,
         })
         .unwrap();
 
@@ -1321,6 +1326,7 @@ mod tests {
             keywords: vec!["python".into()],
             tags: vec!["volunteer".into()],
             exclude: false,
+            exclude_from_portfolio: None,
             sort_hint: 0,
             created_at: String::new(),
             updated_at: String::new(),
@@ -1333,6 +1339,7 @@ mod tests {
             position: 0,
             text: "Wrote Python helper scripts for volunteers".into(),
             exclude: false,
+            exclude_from_portfolio: None,
         })
         .unwrap();
 
@@ -1382,6 +1389,7 @@ mod tests {
             keywords: vec!["python".into(), "outreach".into()],
             tags: vec!["volunteer".into()],
             exclude: false,
+            exclude_from_portfolio: None,
             sort_hint: 0,
             created_at: String::new(),
             updated_at: String::new(),
@@ -1394,6 +1402,7 @@ mod tests {
             position: 0,
             text: "Managed volunteer outreach and data tracking".into(),
             exclude: false,
+            exclude_from_portfolio: None,
         })
         .unwrap();
         db.upsert_job(Job {
@@ -1447,6 +1456,7 @@ mod tests {
             keywords: vec![],
             tags: vec![],
             exclude: false,
+            exclude_from_portfolio: None,
             sort_hint: 2,
             created_at: String::new(),
             updated_at: String::new(),
@@ -1464,6 +1474,7 @@ mod tests {
             keywords: vec![],
             tags: vec![],
             exclude: false,
+            exclude_from_portfolio: None,
             sort_hint: 0,
             created_at: String::new(),
             updated_at: String::new(),
@@ -1481,6 +1492,7 @@ mod tests {
             keywords: vec![],
             tags: vec![],
             exclude: true,
+            exclude_from_portfolio: None,
             sort_hint: 0,
             created_at: String::new(),
             updated_at: String::new(),
@@ -1493,6 +1505,7 @@ mod tests {
             position: 0,
             text: "First bullet".into(),
             exclude: false,
+            exclude_from_portfolio: None,
         })
         .unwrap();
         db.upsert_bullet(Bullet {
@@ -1502,6 +1515,7 @@ mod tests {
             position: 0,
             text: "Should be skipped".into(),
             exclude: false,
+            exclude_from_portfolio: None,
         })
         .unwrap();
         db.upsert_job(Job {
@@ -1540,6 +1554,7 @@ mod tests {
             keywords: vec!["python".into(), "pytorch".into()],
             tags: vec![],
             exclude: false,
+            exclude_from_portfolio: None,
             sort_hint: 0,
             created_at: String::new(),
             updated_at: String::new(),
@@ -1556,6 +1571,7 @@ mod tests {
             keywords: vec!["rust".into()],
             tags: vec![],
             exclude: false,
+            exclude_from_portfolio: None,
             sort_hint: 0,
             created_at: String::new(),
             updated_at: String::new(),
@@ -1572,6 +1588,7 @@ mod tests {
             keywords: vec!["docker".into()],
             tags: vec![],
             exclude: false,
+            exclude_from_portfolio: None,
             sort_hint: 0,
             created_at: String::new(),
             updated_at: String::new(),

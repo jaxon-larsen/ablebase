@@ -145,6 +145,10 @@ export async function exportLibraryZip(
   return tauriInvoke("export_library_zip", { path, includeJobs });
 }
 
+export async function exportLibraryJson(path: string): Promise<void> {
+  return tauriInvoke("export_library_json", { path });
+}
+
 export async function importLibraryZip(
   path: string,
   mode: "merge" | "replace",

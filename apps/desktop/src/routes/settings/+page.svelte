@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-  import { exportLibraryZip, getSettings, importLibraryZip, saveSettings, type LibrarySettings, type PaperSize } from "$lib/api";
+  import { exportLibraryJson, exportLibraryZip, getSettings, importLibraryZip, saveSettings, type LibrarySettings, type PaperSize } from "$lib/api";
 
   const archiveFilters = [{ name: "Ablebase backup", extensions: ["zip"] }];
   let settings = $state<LibrarySettings | null>(null);
@@ -60,6 +60,25 @@
     }
   }
 
+  async function exportLibrary() {
+    busy = true;
+    error = "";
+    status = "";
+    try {
+      const path = await saveDialog({
+        filters: [{ name: "Portfolio JSON", extensions: ["json"] }],
+        defaultPath: "ablebase.json",
+      });
+      if (!path) return;
+      await exportLibraryJson(path);
+      status = "Portfolio data exported.";
+    } catch (e) {
+      error = String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
   async function restore() {
     busy = true;
     error = "";
@@ -99,6 +118,12 @@
     {:else}
       <button type="button" onclick={load}>Retry</button>
     {/if}
+  </section>
+
+  <section class="panel" aria-labelledby="portfolio-heading">
+    <h2 id="portfolio-heading">Portfolio data</h2>
+    <p class="muted">Save a JSON file with the evidence visible on your portfolio.</p>
+    <button type="button" disabled={busy} onclick={exportLibrary}>Export library…</button>
   </section>
 
   <section class="panel" aria-labelledby="backup-heading">

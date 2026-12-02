@@ -5,6 +5,7 @@ use rusqlite::{Connection, OptionalExtension};
 use crate::error::{Error, Result};
 
 const MIGRATION_001: &str = include_str!("../migrations/001_init.sql");
+const MIGRATION_007: &str = include_str!("../migrations/007_portfolio_visibility.sql");
 
 const MIGRATION_006: &str = "
 CREATE TABLE IF NOT EXISTS library_revision (
@@ -74,7 +75,28 @@ impl Db {
     }
 
     fn migrate(&self) -> Result<()> {
-        let version: Option<String> = self
+        if self.read_schema_version()?.as_deref() == Some("7") {
+            return Ok(());
+        }
+        self.with_immediate_tx(|| {
+            match self.read_schema_version()?.as_deref() {
+                None => self.conn.execute_batch(MIGRATION_001)?,
+                Some("5") => self.conn.execute_batch(MIGRATION_006)?,
+                Some("6") => {}
+                Some("7") => return Ok(()),
+                Some(other) => {
+                    return Err(Error::Internal(format!(
+                        "unsupported db schema_version: {other}"
+                    )));
+                }
+            }
+            self.conn.execute_batch(MIGRATION_007)?;
+            Ok(())
+        })
+    }
+
+    fn read_schema_version(&self) -> Result<Option<String>> {
+        match self
             .conn
             .query_row(
                 "SELECT value FROM meta WHERE key = 'schema_version'",
@@ -82,45 +104,15 @@ impl Db {
                 |r| r.get(0),
             )
             .optional()
-            .or_else(|e| {
-                // meta table missing → fresh DB
-                if e.sqlite_error_code() == Some(rusqlite::ErrorCode::Unknown) {
-                    Ok(None)
-                } else {
-                    // also catch "no such table"
-                    let msg = e.to_string();
-                    if msg.contains("no such table") {
-                        Ok(None)
-                    } else {
-                        Err(e)
-                    }
-                }
-            })?;
-
-        match version.as_deref() {
-            None => {
-                self.conn.execute_batch(MIGRATION_001)?;
-            }
-            Some("5") => {
-                self.conn.execute_batch(MIGRATION_006)?;
-            }
-            Some("6") => {}
-            Some(other) => {
-                return Err(Error::Internal(format!(
-                    "unsupported db schema_version: {other}"
-                )));
-            }
+        {
+            Err(e) if e.to_string().contains("no such table: meta") => Ok(None),
+            result => Ok(result?),
         }
-        Ok(())
     }
 
     pub fn schema_version(&self) -> Result<String> {
-        let v: String = self.conn.query_row(
-            "SELECT value FROM meta WHERE key = 'schema_version'",
-            [],
-            |r| r.get(0),
-        )?;
-        Ok(v)
+        self.read_schema_version()?
+            .ok_or_else(|| Error::Internal("missing db schema_version".into()))
     }
 }
 
@@ -131,11 +123,47 @@ mod tests {
     #[test]
     fn migrate_fresh_in_memory() {
         let db = Db::open_in_memory().unwrap();
-        assert_eq!(db.schema_version().unwrap(), "6");
+        assert_eq!(db.schema_version().unwrap(), "7");
     }
 
     #[test]
-    fn migrates_v5_to_v6_idempotently() {
+    fn migrates_v6_visibility_without_reapplying_it_on_reopen() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATION_001).unwrap();
+        conn.execute_batch(
+            "INSERT INTO skill (id, name, exclude, created_at, updated_at) VALUES
+               ('skills/private', 'Private', 1, '', ''), ('skills/public', 'Public', 0, '', '');
+             INSERT INTO bullet (id, entity_id, entity_kind, position, text, exclude) VALUES
+               ('projects/demo:0', 'projects/demo', 'project', 0, 'Private detail', 1);",
+        )
+        .unwrap();
+        let db = Db { conn };
+        db.migrate().unwrap();
+        let mut skill = db.get_skill("skills/private").unwrap();
+        assert!(skill.exclude);
+        assert_eq!(skill.exclude_from_portfolio, Some(true));
+        assert_eq!(
+            db.get_skill("skills/public")
+                .unwrap()
+                .exclude_from_portfolio,
+            Some(false)
+        );
+        assert_eq!(
+            db.get_bullet("projects/demo:0")
+                .unwrap()
+                .exclude_from_portfolio,
+            Some(true)
+        );
+        skill.exclude_from_portfolio = Some(false);
+        db.upsert_skill(skill).unwrap();
+        db.migrate().unwrap();
+        let skill = db.get_skill("skills/private").unwrap();
+        assert!(skill.exclude);
+        assert_eq!(skill.exclude_from_portfolio, Some(false));
+    }
+
+    #[test]
+    fn migrates_v5_to_current_schema_idempotently() {
         let conn = Connection::open_in_memory().unwrap();
         let v5_sql = include_str!("../migrations/001_init.sql")
             .replace("'6'", "'5'")
@@ -152,10 +180,10 @@ mod tests {
         .unwrap();
         let db = Db { conn };
         db.migrate().unwrap();
-        assert_eq!(db.schema_version().unwrap(), "6");
+        assert_eq!(db.schema_version().unwrap(), "7");
         assert_eq!(db.get_skill("skills/rust").unwrap().name, "Rust");
-        // Idempotent when opened again at v6
+        // Idempotent when opened at the current schema.
         db.migrate().unwrap();
-        assert_eq!(db.schema_version().unwrap(), "6");
+        assert_eq!(db.schema_version().unwrap(), "7");
     }
 }

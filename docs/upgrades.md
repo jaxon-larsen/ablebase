@@ -1,6 +1,6 @@
 # Potential Upgrades
 
-These are candidates for future Ablebase releases. They build on a local evidence library, user-confirmed claims, and deterministic resume selection. See the [architecture](architecture.md) for the current product design.
+These are candidates for future Ablebase releases. They build on a local evidence library, user-confirmed claims, and deterministic resume selection. The [Skillsbase cutover scope](architecture.md#skillsbase-cutover) takes precedence over this backlog.
 
 ## Suggested Starting Points
 
@@ -44,12 +44,11 @@ Ablebase currently provides one calibrated template with layout presets, PDF and
 - **Add distinct templates.** Offer layouts for different uses, such as a compact technical resume and an academic CV. Show representative previews and calibrate the page budget for each supported layout. [RenderCV themes](https://docs.rendercv.com/user_guide/yaml_input_structure/design/) · [Reactive Resume templates](https://rxresu.me/)
 - **Expose presentation controls in desktop.** Let users adjust section order and titles, density, font, and accent color in the relevant library or draft view. Consider custom sections for evidence such as volunteering or memberships and locale-aware formatting for different application markets. [Europass profiles](https://europass.europa.eu/en/europass-digital-tools) · [Europass CV editor](https://europass.europa.eu/en/about-europass)
 - **Add portable output formats.** Explore HTML for browser viewing, plain text or Markdown for application forms, and JSON Resume for structured interchange. [Reactive Resume export options](https://rxresu.me/)
-- **Move portfolio export into desktop.** Let users preview which evidence will be published, choose a resume to attach, and optionally use a configured rule to select it. Reuse the existing portfolio snapshot exporter.
-- **Explore shareable resume pages.** Publish a selected draft to local HTML or an optional hosted link. Consider access choices such as a password, an expiry date, or revocation when the hosting setup supports them. [Reactive Resume sharing](https://rxresu.me/) · [Europass profile sharing](https://europass.europa.eu/en/faq?page=2)
+- **Preview the portfolio export.** Show the evidence and relationships that will appear in the local JSON file before saving it from Settings.
 
-## Application Workflow
+## Private Companion Candidates
 
-Ablebase saves job descriptions and their related drafts. The following candidates extend that workflow through application and follow-up.
+The private companion and its agents own the application workflow. Ablebase supplies evidence, resume drafts, and rendered files through its existing interfaces.
 
 - **Capture job postings faster.** Import a posting from a URL or a browser extension, retain the original URL, and let users review the title, company, description, and deadline before saving. [Huntr browser extension](https://help.huntr.co/en/articles/9859408-the-huntr-chrome-extension)
 - **Track applications and follow-ups.** Add stages, deadlines, contacts, notes, and reminders. Record which draft or export was sent so the application record keeps its context. Consider board and list views and basic funnel reporting. [Huntr Job Tracker](https://help.huntr.co/en/collections/10297189-job-tracker)

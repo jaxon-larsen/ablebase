@@ -190,6 +190,7 @@ mod tests {
             keywords: vec![],
             tags: vec![],
             exclude: false,
+            exclude_from_portfolio: None,
             sort_hint: 0,
             created_at: String::new(),
             updated_at: String::new(),

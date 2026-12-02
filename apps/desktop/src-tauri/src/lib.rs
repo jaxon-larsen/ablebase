@@ -72,6 +72,22 @@ fn export_library_zip(
 }
 
 #[tauri::command]
+fn export_library_json(state: tauri::State<'_, Arc<AppState>>, path: String) -> Result<(), String> {
+    let path = Path::new(&path);
+    if !path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+    {
+        return Err("Choose a filename ending in .json.".into());
+    }
+    with_app(&state, |h| {
+        ablebase_core::site_export::write_site_export(&h.app.db, path, false)?;
+        Ok(())
+    })
+}
+
+#[tauri::command]
 fn import_library_zip(
     state: tauri::State<'_, Arc<AppState>>,
     path: String,
@@ -104,46 +120,64 @@ fn api(
 #[tauri::command]
 fn build_resume(
     state: tauri::State<'_, Arc<AppState>>,
-    mut job: Job,
+    job: Job,
     page_target: u8,
     density: Density,
     label: Option<String>,
     file_kind: ResumeFileKind,
 ) -> Result<Value, String> {
-    job.jd_text = job.jd_text.trim().to_owned();
-    if job.jd_text.is_empty() {
-        return Err("Paste a job description first.".into());
+    let options = ablebase_optimize::PackOptions {
+        density: Some(density),
+        label,
+        file_kind: Some(file_kind),
+    };
+    let guard = state.inner.lock();
+    let selection_id = build_resume_draft(&guard.app.db, job, page_target, options)?;
+    Ok(json!({ "selection_id": selection_id }))
+}
+
+fn build_resume_draft(
+    db: &ablebase_core::Db,
+    mut job: Job,
+    page_target: u8,
+    options: ablebase_optimize::PackOptions,
+) -> Result<String, String> {
+    if job.mode == "general" {
+        job.jd_text.clear();
+        if !(2..=10).contains(&page_target) {
+            return Err("Choose a target from two to ten pages.".into());
+        }
+    } else {
+        job.jd_text = job.jd_text.trim().to_owned();
+        if job.jd_text.is_empty() {
+            return Err("Paste a job description first.".into());
+        }
+        if !matches!(page_target, 1 | 2) {
+            return Err("Choose a one- or two-page target.".into());
+        }
     }
-    if !matches!(page_target, 1 | 2) {
-        return Err("Choose a one- or two-page target.".into());
-    }
-    with_app(&state, |h| {
-        let db = &h.app.db;
-        db.with_immediate_tx(|| {
-            let job_id = db.upsert_job(job)?;
-            let options = ablebase_optimize::PackOptions {
-                density: Some(density),
-                label,
-                file_kind: Some(file_kind),
-            };
-            ablebase_optimize::pack_job_with_options(
-                db,
-                &job_id,
-                f32::from(page_target),
-                None,
-                options,
-            )?;
-            if file_kind == ResumeFileKind::Pdf {
-                let sel = db.get_selection(&format!("selection/{job_id}"))?;
-                if let Some(snap) = sel.score_snapshot {
-                    if let Ok(scores) = serde_json::from_value::<ablebase_core::ScoreResult>(snap) {
-                        ablebase_render::fit_selection_pdf(db, &sel.id, &scores)?;
-                    }
+    let fit_pdf = options.file_kind == Some(ResumeFileKind::Pdf);
+    db.with_immediate_tx(|| {
+        let job_id = db.upsert_job(job)?;
+        let selection_id = format!("selection/{job_id}");
+        ablebase_optimize::pack_job_with_options(
+            db,
+            &job_id,
+            f32::from(page_target),
+            None,
+            options,
+        )?;
+        if fit_pdf {
+            let sel = db.get_selection(&selection_id)?;
+            if let Some(snap) = sel.score_snapshot {
+                if let Ok(scores) = serde_json::from_value::<ablebase_core::ScoreResult>(snap) {
+                    ablebase_render::fit_selection_pdf(db, &selection_id, &scores)?;
                 }
             }
-            Ok(json!({ "selection_id": format!("selection/{job_id}") }))
-        })
+        }
+        Ok(selection_id)
     })
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -228,6 +262,7 @@ pub fn run() {
             library_info,
             open_db,
             export_library_zip,
+            export_library_json,
             import_library_zip,
             api,
             build_resume,
@@ -251,16 +286,80 @@ pub fn run() {
 mod tests {
     use super::*;
 
+    fn seed_demo_library(app: &mut App) {
+        for line in include_str!("../../../../fixtures/demo/seed.jsonl").lines() {
+            app.handle(serde_json::from_str(line).unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn desktop_builds_comprehensive_resume_without_a_job_description() {
+        let mut app = App {
+            db: ablebase_core::Db::open_in_memory().unwrap(),
+        };
+        seed_demo_library(&mut app);
+        for position in 3..35 {
+            app.db
+                .upsert_bullet(ablebase_core::Bullet {
+                    id: format!("experience/northwind:{position}"),
+                    entity_id: "experience/northwind".into(),
+                    entity_kind: "experience".into(),
+                    position,
+                    text: format!("Documented data pipeline {position} and verified recovery from ingestion failures using integration tests."),
+                    exclude: position == 3,
+                    exclude_from_portfolio: None,
+                })
+                .unwrap();
+        }
+        let mut job: Job = serde_json::from_value(json!({ "id": "job/comprehensive" })).unwrap();
+        assert_eq!(
+            build_resume_draft(&app.db, job.clone(), 1, Default::default()).unwrap_err(),
+            "Paste a job description first."
+        );
+        job.mode = "general".into();
+        let selection_id = build_resume_draft(
+            &app.db,
+            job,
+            4,
+            ablebase_optimize::PackOptions {
+                density: Some(Density::Standard),
+                file_kind: Some(ResumeFileKind::Pdf),
+                label: Some("Comprehensive resume".into()),
+            },
+        )
+        .unwrap();
+        let selection = app.db.get_selection(&selection_id).unwrap();
+        assert_eq!(selection.page_target, 4.0);
+        assert_eq!(selection.label.as_deref(), Some("Comprehensive resume"));
+        assert_eq!(app.db.get_job(&selection.job_id).unwrap().mode, "general");
+        assert!(!selection
+            .included
+            .bullets
+            .iter()
+            .any(|id| id == "experience/northwind:3"));
+
+        let out = tempfile::tempdir().unwrap();
+        let pdf = out.path().join("comprehensive.pdf");
+        let report = save_resume_file(&app.db, &selection_id, &pdf, ResumeFileKind::Pdf)
+            .unwrap()
+            .unwrap();
+        assert!((2..=4).contains(&report.page_count));
+        assert!(std::fs::read(pdf).unwrap().starts_with(b"%PDF-"));
+
+        let docx = out.path().join("comprehensive.docx");
+        assert!(
+            save_resume_file(&app.db, &selection_id, &docx, ResumeFileKind::Docx)
+                .unwrap()
+                .is_none()
+        );
+        assert!(std::fs::read(docx).unwrap().starts_with(b"PK"));
+    }
+
     #[test]
     fn save_pdf_reports_evidence_trimmed_from_word_draft() {
         let out = tempfile::tempdir().unwrap();
         let mut handle = open_handle(Some(&out.path().join("library.db"))).unwrap();
-        for line in include_str!("../../../../fixtures/demo/seed.jsonl").lines() {
-            handle
-                .app
-                .handle(serde_json::from_str(line).unwrap())
-                .unwrap();
-        }
+        seed_demo_library(&mut handle.app);
 
         let selection_id = "selection/overflow";
         let trimmed_bullet = "experience/northwind:1";

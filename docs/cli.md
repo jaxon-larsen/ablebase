@@ -63,6 +63,8 @@ Error: `{ "schema_version": 1, "id": "req-1", "ok": false, "error": { "code": "n
 | `revision.list` | optional `target_id`, optional `limit` (default `50`) | `{ "items": [...] }` |
 | `revision.revert` | `id` (integer revision id) | `{ "reverted": id, "action": "...", "target_kind": "...", "target_id": "..." }` |
 
+`site.export` writes the library snapshot to the supplied `.json` path or to `src/data/ablebase.json` under a supplied site directory. `include_excluded` includes records and bullets marked `exclude_from_portfolio`. Optional resume destinations render existing selections to local files. The consuming website owns publishing and deployment.
+
 ### Entity & Link CRUD
 
 Kinds: `experience`, `education`, `project`, `skill`, `award`, `certification`, `class`, `publication`, `bullet`, `profile`.
@@ -77,7 +79,7 @@ Kinds: `experience`, `education`, `project`, `skill`, `award`, `certification`, 
 | `link.upsert` | `from_id`, `to_id`, optional `rel` | `{ "ok": true }` |
 | `link.delete` | `from_id`, `to_id`, optional `rel` | `{ "deleted": n }` |
 
-Entity JSON uses [schema.md](schema.md) field names in snake_case with friendly collection names (`keywords`, `tags`, `links`, `coauthors`).
+Entity JSON uses [schema.md](schema.md) field names in snake_case with friendly collection names (`keywords`, `tags`, `links`, `coauthors`). `exclude` controls resume selection. `exclude_from_portfolio` controls public library export. When an upsert omits `exclude_from_portfolio`, existing records keep their portfolio setting and new records inherit `exclude`.
 
 ### Job / Score / Pack / Edit / Render
 
@@ -125,4 +127,4 @@ Notes:
 3. Pack selection: `pack` → `selection/{job_id}`
 4. Optional edits: `selection.patch` or `resume.edit`
 5. Compile PDF & outline: `render` → `pdf_path`, `page_count`, `document_map`, `*.map.json`
-6. Optional publish: `site.export` / `ablebase export-site --out <site-root>`
+6. Optional portfolio data export with `site.export` or `ablebase export-site --out <site-root>`.

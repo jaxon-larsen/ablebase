@@ -44,6 +44,7 @@
       id: String(e.id ?? ""),
       keywords: listToCsv(e.keywords),
       exclude: e.exclude ? "true" : "false",
+      exclude_from_portfolio: String(e.exclude_from_portfolio ?? Boolean(e.exclude)),
       sort_hint: String(e.sort_hint ?? 0),
     };
     if (kind === "profile") {
@@ -213,7 +214,7 @@
       form.id = id;
     }
 
-    const common = { id, keywords, tags, exclude, sort_hint };
+    const common = { id, keywords, tags, exclude, exclude_from_portfolio: form.exclude_from_portfolio === "true", sort_hint };
 
     if (kind === "experience") {
       return {
@@ -529,7 +530,17 @@
           form.exclude = e.currentTarget.checked ? "true" : "false";
         }}
       />
-      <span>Exclude from automatic selection and portfolio export</span>
+      <span>Exclude from resume selection</span>
+    </label>
+    <label class="check">
+      <input
+        type="checkbox"
+        checked={form.exclude_from_portfolio === "true"}
+        onchange={(e) => {
+          form.exclude_from_portfolio = e.currentTarget.checked ? "true" : "false";
+        }}
+      />
+      <span>Hide from portfolio export</span>
     </label>
   {/if}
 

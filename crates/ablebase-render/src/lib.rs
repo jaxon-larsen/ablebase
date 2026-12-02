@@ -2131,6 +2131,7 @@ mod tests {
             keywords: vec![],
             tags: vec![],
             exclude: false,
+            exclude_from_portfolio: None,
             sort_hint: 0,
             created_at: String::new(),
             updated_at: String::new(),
@@ -2143,6 +2144,7 @@ mod tests {
             position: 0,
             text: "Delivered scalable distributed services".into(),
             exclude: false,
+            exclude_from_portfolio: None,
         })
         .unwrap();
         db.upsert_selection(ablebase_core::Selection {
@@ -2227,6 +2229,7 @@ mod tests {
             keywords: vec![],
             tags: vec![],
             exclude: false,
+            exclude_from_portfolio: None,
             sort_hint: 0,
             created_at: String::new(),
             updated_at: String::new(),
@@ -2239,6 +2242,7 @@ mod tests {
             position: 0,
             text: "Managed $100K budgets & #1 client accounts".into(),
             exclude: false,
+            exclude_from_portfolio: None,
         })
         .unwrap();
         db.upsert_selection(ablebase_core::Selection {
@@ -2308,6 +2312,7 @@ mod tests {
             keywords: vec![],
             tags: vec![],
             exclude: false,
+            exclude_from_portfolio: None,
             sort_hint: 0,
             created_at: String::new(),
             updated_at: String::new(),
@@ -2326,6 +2331,7 @@ mod tests {
             keywords: vec![],
             tags: vec![],
             exclude: false,
+            exclude_from_portfolio: None,
             sort_hint: 0,
             created_at: String::new(),
             updated_at: String::new(),
@@ -2343,6 +2349,7 @@ mod tests {
             keywords: vec![],
             tags: vec![],
             exclude: false,
+            exclude_from_portfolio: None,
             sort_hint: 0,
             created_at: String::new(),
             updated_at: String::new(),
@@ -2355,6 +2362,7 @@ mod tests {
             position: 0,
             text: "Built C++ // Rust /* parser */ with `backticks` and a_b*c=d~e".into(),
             exclude: false,
+            exclude_from_portfolio: None,
         })
         .unwrap();
         let mut pres = PresentationOverrides::default();
@@ -2424,6 +2432,7 @@ mod tests {
             keywords: vec![],
             tags: vec![],
             exclude: false,
+            exclude_from_portfolio: None,
             sort_hint: 0,
             created_at: String::new(),
             updated_at: String::new(),
@@ -2501,6 +2510,7 @@ mod tests {
             keywords: vec![],
             tags: vec![],
             exclude: false,
+            exclude_from_portfolio: None,
             sort_hint: 0,
             created_at: String::new(),
             updated_at: String::new(),
@@ -2517,6 +2527,7 @@ mod tests {
                 text: "Built distributed data pipelines and improved throughput across services. "
                     .repeat(2),
                 exclude: false,
+                exclude_from_portfolio: None,
             })
             .unwrap();
             bullet_ids.push(bid);
@@ -2606,6 +2617,7 @@ mod tests {
             keywords: vec![],
             tags: vec![],
             exclude: false,
+            exclude_from_portfolio: None,
             sort_hint: 0,
             created_at: String::new(),
             updated_at: String::new(),
@@ -2619,6 +2631,7 @@ mod tests {
             position: 0,
             text: "Built Rust backend services and REST APIs.".into(),
             exclude: false,
+            exclude_from_portfolio: None,
         })
         .unwrap();
         db.upsert_bullet(ablebase_core::models::Bullet {
@@ -2628,6 +2641,7 @@ mod tests {
             position: 1,
             text: "Very long architectural achievement spanning multiple subsystems and operational initiatives. ".repeat(95),
             exclude: false,
+            exclude_from_portfolio: None,
         })
         .unwrap();
         db.upsert_bullet(ablebase_core::models::Bullet {
@@ -2637,6 +2651,7 @@ mod tests {
             position: 2,
             text: "Automated CI deployment checks.".into(),
             exclude: false,
+            exclude_from_portfolio: None,
         })
         .unwrap();
         for (id, name) in [
@@ -2656,6 +2671,7 @@ mod tests {
                 keywords: vec![],
                 tags: vec![],
                 exclude: false,
+                exclude_from_portfolio: None,
                 sort_hint: 0,
                 created_at: String::new(),
                 updated_at: String::new(),
