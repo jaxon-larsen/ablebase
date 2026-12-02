@@ -3,8 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::db::Db;
+use crate::entity::join_entity_text;
 use crate::error::Result;
-use crate::models::{ScoreResult, ScoringSettings};
+use crate::models::{EntityKind, ScoreResult, ScoringSettings};
 
 const NOISE: &[&str] = &[
     "office",
@@ -53,13 +54,19 @@ fn contains_term(hay: &str, term: &str) -> bool {
     // word-boundary-ish: not alphanumeric on either side. Advance by char
     // boundaries so multi-byte punctuation (e.g. en-dash) never panics.
     let bytes = hay.as_bytes();
+    let term_ends_alnum = term
+        .as_bytes()
+        .last()
+        .is_some_and(u8::is_ascii_alphanumeric);
     for (i, _) in hay.char_indices() {
         if !hay[i..].starts_with(term.as_str()) {
             continue;
         }
         let before_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
         let after = i + term.len();
-        let after_ok = after >= bytes.len() || !bytes[after].is_ascii_alphanumeric();
+        let after_ok = after >= bytes.len()
+            || (!bytes[after].is_ascii_alphanumeric()
+                && !(term_ends_alnum && matches!(bytes[after], b'+' | b'#')));
         if before_ok && after_ok {
             return true;
         }
@@ -212,7 +219,7 @@ fn wanted_terms(
         .split(['\n', ';'])
         .flat_map(|p| p.split(". "))
         .map(str::trim)
-        .filter(|p| p.len() >= 20)
+        .filter(|p| !p.is_empty())
         .collect();
 
     for part in parts {
@@ -555,22 +562,6 @@ fn score_entity_bullets(
     Ok(())
 }
 
-fn join_entity_text(parts: &[&str], keywords: &[String]) -> String {
-    let mut out = parts
-        .iter()
-        .copied()
-        .filter(|p| !p.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    if !keywords.is_empty() {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(&keywords.join(" "));
-    }
-    out
-}
-
 fn score_text(db: &Db, jd: &str) -> Result<ScoreResult> {
     let settings = db.get_settings()?;
     let scoring = &settings.scoring;
@@ -711,12 +702,49 @@ fn score_text(db: &Db, jd: &str) -> Result<ScoreResult> {
         score_entity_bullets(db, &mut ctx, &p.id, e_score, &mut bullet_raw, None)?;
     }
 
+    const SKILL_DIRECT_REQUIRED: f32 = 40.0;
+    const SKILL_DIRECT_PREFERRED: f32 = 32.0;
+    const SKILL_DIRECT_CONTEXT: f32 = 28.0;
+    const SKILL_AUX_DIRECT_CAP: f32 = 6.0;
+    const SKILL_INDIRECT_CAP: f32 = 10.0;
+
     for s in db.list_skills()? {
         if s.exclude {
             continue;
         }
-        let text = join_entity_text(&[&s.name, s.notes.as_deref().unwrap_or("")], &s.keywords);
-        let (mut score, _) = score_text_fields(&mut ctx, &text, 1.0);
+        let canon_name = canonicalize(&s.name, &scoring.aliases);
+        let name_weight = wanted.get(&canon_name).copied().unwrap_or(0);
+        let aux_text = join_entity_text(&[s.notes.as_deref().unwrap_or("")], &s.keywords);
+        let mut aux_hits = matched_terms(&aux_text, ctx.wanted_set, ctx.aliases);
+        aux_hits.remove(&canon_name);
+
+        let aux_sum: f32 = aux_hits
+            .iter()
+            .map(|t| *ctx.wanted.get(t).unwrap_or(&0) as f32)
+            .sum();
+
+        let mut score = if name_weight > 0 {
+            ctx.all_matched.insert(canon_name);
+            ctx.all_matched.extend(aux_hits.iter().cloned());
+            let direct_base = if name_weight >= WEIGHT_REQUIRED {
+                SKILL_DIRECT_REQUIRED
+            } else if name_weight >= WEIGHT_PREFERRED {
+                SKILL_DIRECT_PREFERRED
+            } else {
+                SKILL_DIRECT_CONTEXT
+            };
+            direct_base + (aux_sum * 0.5).min(SKILL_AUX_DIRECT_CAP)
+        } else if !aux_hits.is_empty() {
+            ctx.all_matched.extend(aux_hits.iter().cloned());
+            let aux_req_hits = aux_hits
+                .iter()
+                .filter(|t| *ctx.wanted.get(*t).unwrap_or(&0) >= WEIGHT_REQUIRED)
+                .count();
+            ((tier_bonus(aux_req_hits, aux_hits.len()) + aux_sum) * 0.25).min(SKILL_INDIRECT_CAP)
+        } else {
+            0.0
+        };
+
         if tech_jd {
             score *= soft_skill_penalty(
                 s.category.as_deref().unwrap_or(""),
@@ -814,7 +842,7 @@ fn apply_entity_link_skill_boost(
     }
     for (bref, score) in bullet_scores {
         if *score > 0.0 {
-            if let Some(eid) = bref.split(':').next() {
+            if let Some(eid) = crate::BulletRef::entity_id_of(bref) {
                 let entry = entity_strength.entry(eid.to_string()).or_insert(0.0);
                 if *score > *entry {
                     *entry = *score;
@@ -858,7 +886,7 @@ fn apply_entity_link_skill_boost(
         }
         if boost > 0.0 {
             let base = skill_scores.get(&s.id).copied().unwrap_or(0.0);
-            let next = ((base + boost).min(1.0) * 1000.0).round() / 1000.0;
+            let next = ((base + boost * (1.0 - base)).min(1.0) * 1000.0).round() / 1000.0;
             skill_scores.insert(s.id, next);
         }
     }
@@ -895,9 +923,6 @@ fn blend_with_embeddings(
                 continue;
             }
             let bref = format!("{}:{}", e.id, b.position);
-            if !bullet_scores.contains_key(&bref) && tech_jd {
-                // still embed zero lexical bullets? skip zeros already dropped from map
-            }
             if bullet_scores.contains_key(&bref) {
                 keys.push(bref);
                 texts.push(format!("{} {} | {}", e.title, e.organization, b.text));
@@ -935,96 +960,17 @@ fn blend_with_embeddings(
         }
     }
     for (id, _) in entity_scores.clone() {
-        if id.starts_with("experience/") {
-            if let Ok(e) = db.get_experience(&id) {
+        if let Some(kind) = EntityKind::from_id(&id) {
+            if let Ok(entity) = db.get_entity(kind, &id) {
                 keys.push(format!("entity:{id}"));
-                texts.push(join_entity_text(
-                    &[&e.title, &e.organization, e.notes.as_deref().unwrap_or("")],
-                    &e.keywords,
-                ));
-            }
-        } else if id.starts_with("projects/") || id.starts_with("project/") {
-            if let Ok(p) = db.get_project(&id) {
-                keys.push(format!("entity:{id}"));
-                texts.push(join_entity_text(
-                    &[&p.name, p.notes.as_deref().unwrap_or("")],
-                    &p.keywords,
-                ));
-            }
-        } else if id.starts_with("education/") {
-            if let Ok(e) = db.get_education(&id) {
-                keys.push(format!("entity:{id}"));
-                texts.push(join_entity_text(
-                    &[
-                        &e.institution,
-                        e.degree.as_deref().unwrap_or(""),
-                        e.minor.as_deref().unwrap_or(""),
-                        e.notes.as_deref().unwrap_or(""),
-                    ],
-                    &e.keywords,
-                ));
-            }
-        } else if id.starts_with("awards/") || id.starts_with("award/") {
-            if let Ok(a) = db.get_award(&id) {
-                keys.push(format!("entity:{id}"));
-                texts.push(join_entity_text(
-                    &[
-                        &a.name,
-                        a.issuer.as_deref().unwrap_or(""),
-                        a.notes.as_deref().unwrap_or(""),
-                    ],
-                    &a.keywords,
-                ));
-            }
-        } else if id.starts_with("certifications/") || id.starts_with("certification/") {
-            if let Ok(c) = db.get_certification(&id) {
-                keys.push(format!("entity:{id}"));
-                texts.push(join_entity_text(
-                    &[
-                        &c.name,
-                        c.issuer.as_deref().unwrap_or(""),
-                        c.notes.as_deref().unwrap_or(""),
-                    ],
-                    &c.keywords,
-                ));
-            }
-        } else if id.starts_with("classes/") || id.starts_with("class/") {
-            if let Ok(cls) = db.get_class(&id) {
-                keys.push(format!("entity:{id}"));
-                texts.push(join_entity_text(
-                    &[
-                        &cls.code,
-                        &cls.name,
-                        cls.semester.as_deref().unwrap_or(""),
-                        cls.institution.as_deref().unwrap_or(""),
-                        cls.notes.as_deref().unwrap_or(""),
-                    ],
-                    &cls.keywords,
-                ));
-            }
-        } else if id.starts_with("publications/") || id.starts_with("publication/") {
-            if let Ok(p) = db.get_publication(&id) {
-                keys.push(format!("entity:{id}"));
-                let coauthors = p.coauthors.join(" ");
-                texts.push(join_entity_text(
-                    &[
-                        &p.title,
-                        p.venue.as_deref().unwrap_or(""),
-                        &coauthors,
-                        p.notes.as_deref().unwrap_or(""),
-                    ],
-                    &p.keywords,
-                ));
+                texts.push(entity.scoring_text());
             }
         }
     }
     for (id, _) in skill_scores.clone() {
-        if let Ok(s) = db.get_skill(&id) {
+        if let Ok(entity) = db.get_entity(EntityKind::Skill, &id) {
             keys.push(format!("skill:{id}"));
-            texts.push(join_entity_text(
-                &[&s.name, s.notes.as_deref().unwrap_or("")],
-                &s.keywords,
-            ));
+            texts.push(entity.scoring_text());
         }
     }
 
@@ -1127,7 +1073,7 @@ fn blend_with_embeddings(
             // Apply soft-role penalty on tech JDs after semantic score too.
             let mut s = sim;
             if tech_jd {
-                if let Some(eid) = key.split(':').next() {
+                if let Some(eid) = crate::BulletRef::entity_id_of(key) {
                     if let Ok(e) = db.get_experience(eid) {
                         s *= soft_role_penalty(&e.title, &e.organization, "", &e.tags, scoring);
                     }
@@ -1185,7 +1131,7 @@ fn blend_with_embeddings(
             if *v >= 0.08 {
                 return true;
             }
-            if let Some(eid) = k.split(':').next() {
+            if let Some(eid) = crate::BulletRef::entity_id_of(k) {
                 if let Ok(e) = db.get_experience(eid) {
                     return soft_role_penalty(&e.title, &e.organization, "", &e.tags, scoring)
                         >= 1.0;
@@ -1626,6 +1572,170 @@ mod tests {
                 .copied()
                 .unwrap_or(0.0),
             0.0
+        );
+    }
+
+    #[test]
+    fn direct_skill_name_matches_beat_unmentioned_notes_and_keyword_hits() {
+        std::env::set_var("ABLEBASE_LEXICAL_ONLY", "1");
+        let db = Db::open_in_memory().unwrap();
+        let settings = LibrarySettings::preset("tech-starter").unwrap();
+        db.upsert_settings(&settings).unwrap();
+
+        db.upsert_experience(Experience {
+            id: "experience/backend".into(),
+            title: "Backend Intern".into(),
+            organization: "Acme".into(),
+            location: None,
+            start_date: Some("2025-05".into()),
+            end_date: Some("present".into()),
+            employment_type: None,
+            notes: None,
+            keywords: vec![
+                "python".into(),
+                "go".into(),
+                "sql".into(),
+                "postgresql".into(),
+                "docker".into(),
+                "git".into(),
+                "linux".into(),
+                "pytest".into(),
+                "aws".into(),
+            ],
+            tags: vec![],
+            exclude: false,
+            exclude_from_portfolio: None,
+            sort_hint: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+
+        let direct_skills = [
+            ("skills/languages/python", "Python", "languages"),
+            ("skills/languages/go", "Go", "languages"),
+            ("skills/languages/sql", "SQL", "languages"),
+            ("tools/databases/postgresql", "PostgreSQL", "databases"),
+            ("tools/developer-tools/docker", "Docker", "developer-tools"),
+            ("tools/developer-tools/git", "Git", "developer-tools"),
+            ("tools/platforms/linux", "Linux", "platforms"),
+            ("tools/developer-tools/pytest", "Pytest", "developer-tools"),
+            ("tools/platforms/aws", "AWS", "platforms"),
+        ];
+        for (id, name, cat) in direct_skills {
+            db.upsert_skill(Skill {
+                id: id.into(),
+                name: name.into(),
+                category: Some(cat.into()),
+                skill_kind: "skill".into(),
+                years: None,
+                started: None,
+                notes: None,
+                keywords: vec![],
+                tags: vec![],
+                exclude: false,
+                exclude_from_portfolio: None,
+                sort_hint: 0,
+                created_at: String::new(),
+                updated_at: String::new(),
+            })
+            .unwrap();
+            db.upsert_entity_link(EntityLink {
+                from_id: id.into(),
+                to_id: "experience/backend".into(),
+                rel: "skills".into(),
+            })
+            .unwrap();
+        }
+
+        let incidental_skills = [
+            (
+                "tools/editors-agents/neovim",
+                "Neovim",
+                "tools",
+                Some("Editor with automated keybindings"),
+                vec!["automation", "linux", "git"],
+            ),
+            (
+                "tools/developer-tools/cmake",
+                "CMake",
+                "developer-tools",
+                Some("Build system generator"),
+                vec!["build automation", "automation"],
+            ),
+            (
+                "tools/analytics/matplotlib",
+                "Matplotlib",
+                "analytics",
+                Some("Python plotting library"),
+                vec!["python", "data visualization"],
+            ),
+            (
+                "tools/analytics/pandas",
+                "Pandas",
+                "analytics",
+                Some("Python tabular data library"),
+                vec!["python", "sql"],
+            ),
+            (
+                "skills/languages/powershell",
+                "PowerShell",
+                "languages",
+                Some("Scripting and automation shell"),
+                vec!["automation", "linux"],
+            ),
+        ];
+        for (id, name, cat, notes, kws) in &incidental_skills {
+            db.upsert_skill(Skill {
+                id: (*id).into(),
+                name: (*name).into(),
+                category: Some((*cat).into()),
+                skill_kind: "tool".into(),
+                years: None,
+                started: None,
+                notes: notes.map(str::to_string),
+                keywords: kws.iter().map(|s| (*s).to_string()).collect(),
+                tags: vec![],
+                exclude: false,
+                exclude_from_portfolio: None,
+                sort_hint: 0,
+                created_at: String::new(),
+                updated_at: String::new(),
+            })
+            .unwrap();
+            db.upsert_entity_link(EntityLink {
+                from_id: (*id).into(),
+                to_id: "experience/backend".into(),
+                rel: "skills".into(),
+            })
+            .unwrap();
+        }
+
+        db.upsert_job(Job {
+            id: "job/backend".into(),
+            title: Some("Software Engineer Intern".into()),
+            company: None,
+            source_url: None,
+            jd_text: "Responsibilities:\n- Build automated backend services with Go, Docker, Git, Linux.\nRequirements:\n- Experience with Python, SQL, PostgreSQL, Pytest, and AWS.".into(),
+            mode: "job".into(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+
+        let s = score_job(&db, "job/backend").unwrap();
+        let min_direct = direct_skills
+            .iter()
+            .map(|(id, _, _)| s.skill_scores[*id])
+            .fold(f32::INFINITY, f32::min);
+        let max_incidental = incidental_skills
+            .iter()
+            .map(|(id, _, _, _, _)| s.skill_scores[*id])
+            .fold(0.0_f32, f32::max);
+        assert!(
+            min_direct > max_incidental,
+            "every direct JD skill ({min_direct}) must outscore every unmentioned skill ({max_incidental}): {:?}",
+            s.skill_scores
         );
     }
 }

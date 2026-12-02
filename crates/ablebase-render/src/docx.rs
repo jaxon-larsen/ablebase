@@ -3,9 +3,15 @@ use std::fs;
 use std::io::{Cursor, Write};
 use std::path::Path;
 
-use ablebase_core::{Density, DocumentBlock, Error, FontPreset, PaperSize, RenderSettings, Result};
+use ablebase_core::models::DocumentBlock;
+use ablebase_core::{Density, Error, FontPreset, PaperSize, RenderSettings, Result};
 use serde::Serialize;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
+
+use crate::document::{
+    join_parts, CredentialEntry, EducationEntry, ExperienceEntry, ProjectEntry, PublicationEntry,
+    ResumeDocument, ResumeSection, SkillRow,
+};
 
 const WORD_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const OFFICE_RELS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -87,29 +93,261 @@ pub struct DocxPreview {
     pub accent_color: String,
 }
 
-/// Collected alongside the Typst body so both formats use the same evidence and ordering.
-#[derive(Default)]
-pub(crate) struct WordBody(pub(crate) Option<Vec<Paragraph>>);
+fn push_text(paragraphs: &mut Vec<Paragraph>, kind: ParagraphKind, text: &str, id: Option<&str>) {
+    if !text.trim().is_empty() {
+        paragraphs.push(Paragraph {
+            kind,
+            runs: vec![TextRun::new(text, id)],
+        });
+    }
+}
 
-impl WordBody {
-    pub(crate) fn text(&mut self, kind: ParagraphKind, text: &str, id: Option<&str>) {
-        if let Some(paragraphs) = &mut self.0 {
-            if !text.trim().is_empty() {
-                paragraphs.push(Paragraph {
-                    kind,
-                    runs: vec![TextRun::new(text, id)],
-                });
+fn push_line(paragraphs: &mut Vec<Paragraph>, kind: ParagraphKind, runs: Vec<TextRun>) {
+    if !runs.is_empty() {
+        paragraphs.push(Paragraph { kind, runs });
+    }
+}
+
+fn separated_runs(runs: impl IntoIterator<Item = TextRun>, separator: &str) -> Vec<TextRun> {
+    let mut separated = Vec::new();
+    for run in runs {
+        if !separated.is_empty() {
+            separated.push(TextRun::new(separator, None));
+        }
+        separated.push(run);
+    }
+    separated
+}
+
+fn word_bullets(paragraphs: &mut Vec<Paragraph>, bullets: &[DocumentBlock]) {
+    for block in bullets {
+        push_text(
+            paragraphs,
+            ParagraphKind::Bullet,
+            &block.text,
+            Some(&block.id),
+        );
+    }
+}
+
+fn emit_skills_row(paragraphs: &mut Vec<Paragraph>, row: &SkillRow) {
+    let mut runs = vec![TextRun::new(&format!("{}: ", row.heading), None)];
+    runs.extend(separated_runs(
+        row.skills
+            .iter()
+            .map(|(id, name)| TextRun::new(name, Some(id))),
+        ", ",
+    ));
+    push_line(paragraphs, ParagraphKind::Body, runs);
+}
+
+fn emit_credential_line(paragraphs: &mut Vec<Paragraph>, entry: &CredentialEntry) {
+    let issuer_suffix = entry
+        .issuer
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|v| format!(" — {v}"));
+    let date_suffix = entry
+        .date
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|v| format!(" ({})", crate::document::format_month_year(v)));
+    let mut runs = vec![TextRun::new(&entry.name, Some(&entry.id))];
+    if let Some(iss) = issuer_suffix {
+        runs.push(TextRun::new(&iss, None));
+    }
+    if let Some(d) = date_suffix {
+        runs.push(TextRun::new(&d, None));
+    }
+    push_line(paragraphs, ParagraphKind::Body, runs);
+}
+
+fn emit_education(paragraphs: &mut Vec<Paragraph>, e: &EducationEntry, show_gpa: bool) {
+    let grad = e
+        .graduation
+        .as_deref()
+        .map(crate::document::format_month_year)
+        .filter(|g| !g.is_empty());
+    let dates = join_parts(&[e.location.as_deref(), grad.as_deref()]);
+    let mut title = vec![TextRun::new(&e.institution, Some(&e.id))];
+    if !dates.is_empty() {
+        title.push(TextRun::new(&format!(" · {dates}"), None));
+    }
+    let degree = e.degree.as_deref().filter(|value| !value.trim().is_empty());
+    let minor = e.minor.as_ref().map(|minor| format!("Minor in {minor}"));
+    let gpa = show_gpa
+        .then(|| e.gpa.as_ref().map(|gpa| format!("GPA: {gpa}")))
+        .flatten();
+    let details = join_parts(&[degree, minor.as_deref(), gpa.as_deref()]);
+    push_line(
+        paragraphs,
+        if details.is_empty() {
+            ParagraphKind::Body
+        } else {
+            ParagraphKind::Entry
+        },
+        title,
+    );
+    push_text(paragraphs, ParagraphKind::Detail, &details, None);
+}
+
+fn emit_experience(paragraphs: &mut Vec<Paragraph>, e: &ExperienceEntry) {
+    push_text(paragraphs, ParagraphKind::Entry, &e.title, Some(&e.id));
+    push_text(
+        paragraphs,
+        ParagraphKind::Detail,
+        &join_parts(&[
+            Some(e.organization.as_str()),
+            Some(e.location.as_str()),
+            Some(e.dates.as_str()),
+        ]),
+        None,
+    );
+    word_bullets(paragraphs, &e.bullets);
+}
+
+fn emit_project(paragraphs: &mut Vec<Paragraph>, p: &ProjectEntry) {
+    push_text(paragraphs, ParagraphKind::Entry, &p.name, Some(&p.id));
+    let metadata = join_parts(&[Some(p.stack.as_str()), Some(p.dates.as_str())]);
+    let details = (!metadata.is_empty()).then(|| TextRun::new(&metadata, None));
+    let links = p.links.iter().map(|(label, url)| TextRun::link(label, url));
+    push_line(
+        paragraphs,
+        ParagraphKind::Detail,
+        separated_runs(details.into_iter().chain(links), " · "),
+    );
+    word_bullets(paragraphs, &p.bullets);
+}
+
+fn emit_publication(paragraphs: &mut Vec<Paragraph>, p: &PublicationEntry) {
+    let details = join_parts(&[p.venue.as_deref(), p.dates.as_deref(), p.authors.as_deref()]);
+    let mut runs = vec![TextRun::new(&p.title, Some(&p.id))];
+    if !details.is_empty() {
+        runs.push(TextRun::new(&format!(" · {details}"), None));
+    }
+    if let Some(u) = &p.url {
+        runs.push(TextRun::new(" · ", None));
+        runs.push(TextRun::link("Paper", u));
+    }
+    push_line(
+        paragraphs,
+        if p.bullets.is_empty() {
+            ParagraphKind::Body
+        } else {
+            ParagraphKind::Entry
+        },
+        runs,
+    );
+    word_bullets(paragraphs, &p.bullets);
+}
+
+/// Emit Word paragraphs from a format-neutral resume document.
+pub fn emit_docx(doc: &ResumeDocument) -> Vec<Paragraph> {
+    let mut paragraphs = Vec::new();
+    push_text(
+        &mut paragraphs,
+        ParagraphKind::Title,
+        &doc.header.display_name,
+        Some("profile"),
+    );
+    push_text(
+        &mut paragraphs,
+        ParagraphKind::Contact,
+        &join_parts(&[
+            doc.header.email.as_deref(),
+            doc.header.phone.as_deref(),
+            doc.header.location.as_deref(),
+        ]),
+        None,
+    );
+    push_line(
+        &mut paragraphs,
+        ParagraphKind::Contact,
+        separated_runs(
+            doc.header
+                .links
+                .iter()
+                .map(|(label, url)| TextRun::link(label, url)),
+            " · ",
+        ),
+    );
+
+    for section in &doc.sections {
+        match section {
+            ResumeSection::Education { title, entries } => {
+                let id = "section/education";
+                push_text(&mut paragraphs, ParagraphKind::Heading, title, Some(id));
+                for e in entries {
+                    emit_education(&mut paragraphs, e, doc.layout.show_gpa);
+                }
+            }
+            ResumeSection::Skills { title, rows } => {
+                let id = "section/skills";
+                push_text(&mut paragraphs, ParagraphKind::Heading, title, Some(id));
+                for row in rows {
+                    emit_skills_row(&mut paragraphs, row);
+                }
+            }
+            ResumeSection::Experience { title, entries } => {
+                let id = "section/experience";
+                push_text(&mut paragraphs, ParagraphKind::Heading, title, Some(id));
+                for e in entries {
+                    emit_experience(&mut paragraphs, e);
+                }
+            }
+            ResumeSection::Projects { title, entries } => {
+                let id = "section/projects";
+                push_text(&mut paragraphs, ParagraphKind::Heading, title, Some(id));
+                for p in entries {
+                    emit_project(&mut paragraphs, p);
+                }
+            }
+            ResumeSection::Publications { title, entries } => {
+                let id = "section/publications";
+                push_text(&mut paragraphs, ParagraphKind::Heading, title, Some(id));
+                for p in entries {
+                    emit_publication(&mut paragraphs, p);
+                }
+            }
+            ResumeSection::Certifications { title, entries } => {
+                let id = "section/certifications";
+                push_text(&mut paragraphs, ParagraphKind::Heading, title, Some(id));
+                for c in entries {
+                    emit_credential_line(&mut paragraphs, c);
+                }
+            }
+            ResumeSection::Classes { title, entries } => {
+                let id = "section/classes";
+                push_text(&mut paragraphs, ParagraphKind::Heading, title, Some(id));
+                let mut word_runs = Vec::new();
+                for cls in entries {
+                    let prefix = if cls.code.trim().is_empty() {
+                        String::new()
+                    } else {
+                        format!("{}: ", cls.code)
+                    };
+                    if !word_runs.is_empty() {
+                        word_runs.push(TextRun::new(", ", None));
+                    }
+                    if !prefix.is_empty() {
+                        word_runs.push(TextRun::new(&prefix, None));
+                    }
+                    word_runs.push(TextRun::new(&cls.name, Some(&cls.id)));
+                }
+                push_line(&mut paragraphs, ParagraphKind::Body, word_runs);
+            }
+            ResumeSection::Awards { title, entries } => {
+                let id = "section/awards";
+                push_text(&mut paragraphs, ParagraphKind::Heading, title, Some(id));
+                for a in entries {
+                    emit_credential_line(&mut paragraphs, a);
+                }
             }
         }
     }
-
-    pub(crate) fn line(&mut self, kind: ParagraphKind, runs: Vec<TextRun>) {
-        if let Some(paragraphs) = &mut self.0 {
-            if !runs.is_empty() {
-                paragraphs.push(Paragraph { kind, runs });
-            }
-        }
-    }
+    paragraphs
 }
 
 pub(crate) fn write_docx(

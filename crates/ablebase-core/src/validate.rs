@@ -1,13 +1,21 @@
 //! Configurable resume validation rules — Phase 6.3.
+//!
+//! [`RuleContext`] is the shared seam for validate / pack / fit: load once from
+//! library settings + presentation overrides, then ask "can I add this?" or
+//! validate a full selection.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::db::Db;
-use crate::error::Result;
-use crate::models::{LibrarySettings, RulesSettings, Selection, Skill, SkillLinkMode};
+use crate::error::{Error, Result};
+use crate::models::{
+    EntityKind, LibrarySettings, PresentationOverrides, PresentationSettings, RulesSettings,
+    Selection, Skill, SkillLinkMode,
+};
 use crate::presentation::resolve_skill_heading;
+use crate::BulletRef;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ValidationIssue {
@@ -96,6 +104,345 @@ pub fn skills_conflict(a: &Skill, b: &Skill, aliases: &BTreeMap<String, String>)
     is_token_subset(&ta, &tb) || is_token_subset(&tb, &ta)
 }
 
+pub fn effective_rules(
+    settings: &LibrarySettings,
+    presentation: &PresentationOverrides,
+) -> RulesSettings {
+    match presentation.enforce_rules {
+        Some(false) => RulesSettings::default(),
+        Some(true) => {
+            let mut rules = settings.rules.clone();
+            rules.enforce_rules = true;
+            rules
+        }
+        None => settings.rules.clone(),
+    }
+}
+
+/// Shared rule evaluation context for pack, fit, and validate.
+#[derive(Debug, Clone, Default)]
+pub struct RuleContext {
+    pub rules: RulesSettings,
+    pub aliases: BTreeMap<String, String>,
+    pub presentation_prefs: PresentationSettings,
+    pub skill_headings: BTreeMap<String, String>,
+    pub skill_details: HashMap<String, Skill>,
+    pub skill_links: HashMap<String, HashSet<String>>,
+    pub library_evidence_ids: HashSet<String>,
+    pub course_numbers: BTreeMap<String, u32>,
+}
+
+/// Outcome of a prospective skill add during packing / fit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkillGate {
+    Allow,
+    Defer,
+    Reject(&'static str),
+}
+
+impl RuleContext {
+    /// Effective rules for pack/fit gates (`presentation.enforce_rules` may neutralize).
+    pub fn load(
+        db: &Db,
+        settings: &LibrarySettings,
+        presentation: &PresentationOverrides,
+    ) -> Result<Self> {
+        Self::load_with_rules(
+            db,
+            settings,
+            presentation,
+            effective_rules(settings, presentation),
+        )
+    }
+
+    /// Explicit rule set (validate uses library rules for advisory warnings).
+    pub fn load_with_rules(
+        db: &Db,
+        settings: &LibrarySettings,
+        presentation: &PresentationOverrides,
+        rules: RulesSettings,
+    ) -> Result<Self> {
+        let mut skill_headings = BTreeMap::new();
+        let mut skill_details = HashMap::new();
+        for skill in db.list_skills()? {
+            let heading = resolve_skill_heading(&skill, presentation, &settings.presentation);
+            skill_headings.insert(skill.id.clone(), heading);
+            skill_details.insert(skill.id.clone(), skill);
+        }
+        let mut skill_links: HashMap<String, HashSet<String>> = HashMap::new();
+        if rules.skill_link_mode != SkillLinkMode::Off {
+            for link in db.list_entity_links(None)? {
+                if skill_details.contains_key(&link.from_id) {
+                    skill_links
+                        .entry(link.from_id.clone())
+                        .or_default()
+                        .insert(link.to_id.clone());
+                }
+                if skill_details.contains_key(&link.to_id) {
+                    skill_links
+                        .entry(link.to_id)
+                        .or_default()
+                        .insert(link.from_id);
+                }
+            }
+        }
+        let library_evidence_ids = if rules.skill_link_mode == SkillLinkMode::Library {
+            non_excluded_evidence_ids(db)?
+        } else {
+            HashSet::new()
+        };
+        let mut course_numbers = BTreeMap::new();
+        for cls in db.list_classes()? {
+            if let Some(num) = parse_course_number(&cls.code) {
+                course_numbers.insert(cls.id, num);
+            }
+        }
+        Ok(Self {
+            rules,
+            aliases: settings.scoring.aliases.clone(),
+            presentation_prefs: settings.presentation.clone(),
+            skill_headings,
+            skill_details,
+            skill_links,
+            library_evidence_ids,
+            course_numbers,
+        })
+    }
+
+    pub fn skill_is_linked(&self, skill_id: &str, allowed_targets: &HashSet<String>) -> bool {
+        self.skill_links
+            .get(skill_id)
+            .is_some_and(|targets| targets.iter().any(|t| allowed_targets.contains(t)))
+    }
+
+    /// Gate a skill add during pack/fit. Pinned skills always allow.
+    pub fn gate_skill(
+        &self,
+        skill_id: &str,
+        included: &[&Skill],
+        heading_count: usize,
+        active_entities: &HashSet<String>,
+        pinned: bool,
+        defer_unlinked_selection: bool,
+    ) -> SkillGate {
+        if pinned {
+            return SkillGate::Allow;
+        }
+        match self.rules.skill_link_mode {
+            SkillLinkMode::Off => {}
+            SkillLinkMode::Library => {
+                if !self.skill_is_linked(skill_id, &self.library_evidence_ids) {
+                    return SkillGate::Reject("rule_unlinked_skill");
+                }
+            }
+            SkillLinkMode::Selection => {
+                if !self.skill_is_linked(skill_id, active_entities) {
+                    return if defer_unlinked_selection {
+                        SkillGate::Defer
+                    } else {
+                        SkillGate::Reject("rule_unlinked_skill")
+                    };
+                }
+            }
+        }
+        if self.rules.detect_duplicate_skills {
+            if let Some(cand) = self.skill_details.get(skill_id) {
+                if included
+                    .iter()
+                    .any(|existing| skills_conflict(cand, existing, &self.aliases))
+                {
+                    return SkillGate::Reject("rule_duplicate_skill");
+                }
+            }
+        }
+        if let Some(max) = self.rules.max_skills_per_heading {
+            if heading_count >= max {
+                return SkillGate::Reject("rule_max_skills_per_heading");
+            }
+        }
+        SkillGate::Allow
+    }
+
+    pub fn is_class_allowed(&self, class_id: &str, pinned: bool) -> bool {
+        if pinned {
+            return true;
+        }
+        let Some(min_num) = self.rules.min_course_number else {
+            return true;
+        };
+        match self.course_numbers.get(class_id) {
+            Some(&num) => num >= min_num,
+            None => true,
+        }
+    }
+
+    pub fn validate(&self, db: &Db, sel: &Selection, strict: bool) -> Result<ValidateResult> {
+        let rules = &self.rules;
+        let hidden: HashSet<&str> = sel.presentation.hidden.iter().map(String::as_str).collect();
+        let mut issues: Vec<ValidationIssue> = Vec::new();
+
+        let pinned_entities: HashSet<&str> = sel
+            .presentation
+            .pinned_entities
+            .iter()
+            .map(String::as_str)
+            .collect();
+
+        let mut active_skills: Vec<Skill> = Vec::new();
+        for sid in &sel.included.skills {
+            if hidden.contains(sid.as_str()) {
+                continue;
+            }
+            if let Ok(skill) = db.get_skill(sid) {
+                if !skill.exclude {
+                    active_skills.push(skill);
+                }
+            }
+        }
+        let unpinned_skills: Vec<&Skill> = active_skills
+            .iter()
+            .filter(|s| !pinned_entities.contains(s.id.as_str()))
+            .collect();
+
+        if rules.skill_link_mode != SkillLinkMode::Off && !unpinned_skills.is_empty() {
+            let allowed_targets = match rules.skill_link_mode {
+                SkillLinkMode::Off => HashSet::new(),
+                SkillLinkMode::Library => self.library_evidence_ids.clone(),
+                SkillLinkMode::Selection => active_selection_entity_ids(sel),
+            };
+            for skill in &unpinned_skills {
+                if !self.skill_is_linked(&skill.id, &allowed_targets) {
+                    let mode_str = match rules.skill_link_mode {
+                        SkillLinkMode::Library => "library",
+                        SkillLinkMode::Selection => "selection",
+                        SkillLinkMode::Off => "off",
+                    };
+                    issues.push(ValidationIssue {
+                        code: "unlinked_skill".into(),
+                        message: format!(
+                            "Skill '{}' has no entity_link to an eligible {} evidence item",
+                            skill.name, mode_str
+                        ),
+                        target: Some(skill.id.clone()),
+                    });
+                }
+            }
+        }
+
+        if let Some(max) = rules.max_skills_per_heading {
+            let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+            for skill in &unpinned_skills {
+                let heading =
+                    resolve_skill_heading(skill, &sel.presentation, &self.presentation_prefs);
+                *counts.entry(heading).or_insert(0) += 1;
+            }
+            for (heading, count) in counts {
+                if count > max {
+                    issues.push(ValidationIssue {
+                        code: "max_skills_per_heading".into(),
+                        message: format!("Heading '{heading}' has {count} skills (limit is {max})"),
+                        target: Some(heading),
+                    });
+                }
+            }
+        }
+
+        if rules.detect_duplicate_skills && active_skills.len() > 1 {
+            for i in 0..active_skills.len() {
+                for j in (i + 1)..active_skills.len() {
+                    if pinned_entities.contains(active_skills[i].id.as_str())
+                        && pinned_entities.contains(active_skills[j].id.as_str())
+                    {
+                        continue;
+                    }
+                    if skills_conflict(&active_skills[i], &active_skills[j], &self.aliases) {
+                        let target_id = if pinned_entities.contains(active_skills[j].id.as_str()) {
+                            active_skills[i].id.clone()
+                        } else {
+                            active_skills[j].id.clone()
+                        };
+                        issues.push(ValidationIssue {
+                            code: "duplicate_skill".into(),
+                            message: format!(
+                                "Skills '{}' ({}) and '{}' ({}) overlap or duplicate each other",
+                                active_skills[i].name,
+                                active_skills[i].id,
+                                active_skills[j].name,
+                                active_skills[j].id
+                            ),
+                            target: Some(target_id),
+                        });
+                    }
+                }
+            }
+        }
+
+        if let Some(min_num) = rules.min_course_number {
+            for eid in &sel.included.entities {
+                if hidden.contains(eid.as_str()) || pinned_entities.contains(eid.as_str()) {
+                    continue;
+                }
+                if !EntityKind::Class.id_matches(eid) {
+                    continue;
+                }
+                if let Some(&num) = self.course_numbers.get(eid) {
+                    if num < min_num {
+                        let (name, code) = match db.get_class(eid) {
+                            Ok(cls) => (cls.name, cls.code),
+                            Err(_) => (eid.clone(), String::new()),
+                        };
+                        issues.push(ValidationIssue {
+                            code: "min_course_number".into(),
+                            message: format!(
+                                "Class '{name}' ({code}) has course number {num} below minimum {min_num}"
+                            ),
+                            target: Some(eid.clone()),
+                        });
+                    }
+                }
+            }
+        }
+
+        self.finish_validate(sel, issues, strict || self.rules.enforce_rules)
+    }
+
+    fn finish_validate(
+        &self,
+        sel: &Selection,
+        issues: Vec<ValidationIssue>,
+        enforced: bool,
+    ) -> Result<ValidateResult> {
+        let (errors, warnings) = if enforced {
+            (issues, Vec::new())
+        } else {
+            (Vec::new(), issues)
+        };
+        Ok(ValidateResult {
+            ok: errors.is_empty(),
+            selection_id: sel.id.clone(),
+            enforced,
+            errors,
+            warnings,
+        })
+    }
+
+    /// When `rules.enforce_rules`, fail with a formatted message; otherwise Ok.
+    pub fn require_ok(&self, db: &Db, sel: &Selection) -> Result<()> {
+        if !self.rules.enforce_rules {
+            return Ok(());
+        }
+        let val = self.validate(db, sel, false)?;
+        if val.ok {
+            return Ok(());
+        }
+        let msgs: Vec<&str> = val.errors.iter().map(|e| e.message.as_str()).collect();
+        Err(Error::Conflict(format!(
+            "resume validation failed: {}",
+            msgs.join("; ")
+        )))
+    }
+}
+
 pub fn validate_selection(db: &Db, selection_id: &str, strict: bool) -> Result<ValidateResult> {
     let sel = db.get_selection(selection_id)?;
     let settings = db.get_settings()?;
@@ -108,144 +455,27 @@ pub fn validate_selection_record(
     settings: &LibrarySettings,
     strict: bool,
 ) -> Result<ValidateResult> {
-    let rules: &RulesSettings = &settings.rules;
-    let hidden: HashSet<&str> = sel.presentation.hidden.iter().map(String::as_str).collect();
-    let mut issues: Vec<ValidationIssue> = Vec::new();
-
-    // Active skills (included and not hidden)
-    let mut active_skills: Vec<Skill> = Vec::new();
-    for sid in &sel.included.skills {
-        if hidden.contains(sid.as_str()) {
-            continue;
-        }
-        if let Ok(skill) = db.get_skill(sid) {
-            if !skill.exclude {
-                active_skills.push(skill);
-            }
-        }
-    }
-
-    // Rule 1: skill_link_mode
-    if rules.skill_link_mode != SkillLinkMode::Off && !active_skills.is_empty() {
-        let allowed_targets = match rules.skill_link_mode {
-            SkillLinkMode::Off => HashSet::new(),
-            SkillLinkMode::Library => non_excluded_evidence_ids(db)?,
-            SkillLinkMode::Selection => active_selection_entity_ids(sel, &hidden),
-        };
-        let links = db.list_entity_links(None)?;
-        for skill in &active_skills {
-            let linked = links.iter().any(|l| {
-                (l.from_id == skill.id && allowed_targets.contains(&l.to_id))
-                    || (l.to_id == skill.id && allowed_targets.contains(&l.from_id))
-            });
-            if !linked {
-                let mode_str = match rules.skill_link_mode {
-                    SkillLinkMode::Library => "library",
-                    SkillLinkMode::Selection => "selection",
-                    SkillLinkMode::Off => "off",
-                };
-                issues.push(ValidationIssue {
-                    code: "unlinked_skill".into(),
-                    message: format!(
-                        "Skill '{}' has no entity_link to an eligible {} evidence item",
-                        skill.name, mode_str
-                    ),
-                    target: Some(skill.id.clone()),
-                });
-            }
-        }
-    }
-
-    // Rule 2: max_skills_per_heading
-    if let Some(max) = rules.max_skills_per_heading {
-        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-        for skill in &active_skills {
-            let heading = resolve_skill_heading(skill, &sel.presentation, &settings.presentation);
-            *counts.entry(heading).or_insert(0) += 1;
-        }
-        for (heading, count) in counts {
-            if count > max {
-                issues.push(ValidationIssue {
-                    code: "max_skills_per_heading".into(),
-                    message: format!("Heading '{heading}' has {count} skills (limit is {max})"),
-                    target: Some(heading),
-                });
-            }
-        }
-    }
-
-    // Rule 3: detect_duplicate_skills
-    if rules.detect_duplicate_skills && active_skills.len() > 1 {
-        for i in 0..active_skills.len() {
-            for j in (i + 1)..active_skills.len() {
-                if skills_conflict(
-                    &active_skills[i],
-                    &active_skills[j],
-                    &settings.scoring.aliases,
-                ) {
-                    issues.push(ValidationIssue {
-                        code: "duplicate_skill".into(),
-                        message: format!(
-                            "Skills '{}' ({}) and '{}' ({}) overlap or duplicate each other",
-                            active_skills[i].name,
-                            active_skills[i].id,
-                            active_skills[j].name,
-                            active_skills[j].id
-                        ),
-                        target: Some(active_skills[j].id.clone()),
-                    });
-                }
-            }
-        }
-    }
-
-    // Rule 4: min_course_number
-    if let Some(min_num) = rules.min_course_number {
-        let pinned_entities: HashSet<&str> = sel
+    // Advisory validate always checks library rules; packing may have opted out via
+    // presentation.enforce_rules, which only affects whether issues are errors vs warnings
+    // (and whether pack/fit call require_ok).
+    let ctx =
+        RuleContext::load_with_rules(db, settings, &sel.presentation, settings.rules.clone())?;
+    let mut result = ctx.validate(db, sel, false)?;
+    let enforced = strict
+        || sel
             .presentation
-            .pinned_entities
-            .iter()
-            .map(String::as_str)
-            .collect();
-        for eid in &sel.included.entities {
-            if hidden.contains(eid.as_str()) || pinned_entities.contains(eid.as_str()) {
-                continue;
-            }
-            if !(eid.starts_with("classes/") || eid.starts_with("class/")) {
-                continue;
-            }
-            if let Ok(cls) = db.get_class(eid) {
-                if let Some(num) = parse_course_number(&cls.code) {
-                    if num < min_num {
-                        issues.push(ValidationIssue {
-                            code: "min_course_number".into(),
-                            message: format!(
-                                "Class '{}' ({}) has course number {num} below minimum {min_num}",
-                                cls.name, cls.code
-                            ),
-                            target: Some(cls.id),
-                        });
-                    }
-                }
-            }
-        }
+            .enforce_rules
+            .unwrap_or(settings.rules.enforce_rules);
+    if enforced == result.enforced {
+        return Ok(result);
     }
-
-    let enforced = strict || rules.enforce_rules;
-    let (errors, warnings) = if enforced {
-        (issues, Vec::new())
+    let issues = if result.enforced {
+        result.errors
     } else {
-        (Vec::new(), issues)
+        result.warnings
     };
-    let ok = errors.is_empty();
-
-    Ok(ValidateResult {
-        ok,
-        selection_id: sel.id.clone(),
-        enforced,
-        errors,
-        warnings,
-    })
+    result = ctx.finish_validate(sel, issues, enforced)?;
+    Ok(result)
 }
 
 pub fn non_excluded_evidence_ids(db: &Db) -> Result<HashSet<String>> {
@@ -275,22 +505,40 @@ pub fn non_excluded_evidence_ids(db: &Db) -> Result<HashSet<String>> {
             ids.insert(pub_row.id);
         }
     }
+    for cert in db.list_certifications()? {
+        if !cert.exclude {
+            ids.insert(cert.id);
+        }
+    }
+    for award in db.list_awards()? {
+        if !award.exclude {
+            ids.insert(award.id);
+        }
+    }
     Ok(ids)
 }
 
-fn active_selection_entity_ids(sel: &Selection, hidden: &HashSet<&str>) -> HashSet<String> {
-    let mut ids: HashSet<String> = sel
-        .included
+/// Visible entity ids for a selection (included entities + bullet parents, minus hidden).
+pub fn active_selection_entity_ids(sel: &Selection) -> HashSet<String> {
+    active_selection_entity_ids_for(&sel.included, &sel.presentation)
+}
+
+pub fn active_selection_entity_ids_for(
+    included: &crate::models::Included,
+    presentation: &PresentationOverrides,
+) -> HashSet<String> {
+    let hidden: HashSet<&str> = presentation.hidden.iter().map(String::as_str).collect();
+    let mut ids: HashSet<String> = included
         .entities
         .iter()
         .filter(|id| !hidden.contains(id.as_str()))
         .cloned()
         .collect();
-    for bref in &sel.included.bullets {
+    for bref in &included.bullets {
         if hidden.contains(bref.as_str()) {
             continue;
         }
-        if let Some(eid) = bref.split(':').next() {
+        if let Some(eid) = BulletRef::entity_id_of(bref) {
             if !hidden.contains(eid) {
                 ids.insert(eid.to_string());
             }
@@ -450,5 +698,32 @@ mod tests {
         db.upsert_selection(sel).unwrap();
         let res2 = validate_selection(&db, "selection/test", false).unwrap();
         assert!(!res2.errors.iter().any(|e| e.code == "min_course_number"));
+
+        // Pinning the unlinked skill exempts it from unlinked_skill and max_skills_per_heading;
+        // duplicate_skill still flags the remaining unpinned duplicate unless also pinned.
+        let mut sel = db.get_selection("selection/test").unwrap();
+        sel.presentation
+            .pinned_entities
+            .push("skills/linux-admin".into());
+        db.upsert_selection(sel).unwrap();
+        let res3 = validate_selection(&db, "selection/test", false).unwrap();
+        assert!(!res3.errors.iter().any(|e| e.code == "unlinked_skill"));
+        assert!(!res3
+            .errors
+            .iter()
+            .any(|e| e.code == "max_skills_per_heading"));
+        assert_eq!(res3.errors.len(), 1);
+        assert_eq!(res3.errors[0].code, "duplicate_skill");
+        assert_eq!(res3.errors[0].target.as_deref(), Some("skills/linux"));
+
+        let mut sel = db.get_selection("selection/test").unwrap();
+        sel.presentation.pinned_entities.push("skills/linux".into());
+        db.upsert_selection(sel).unwrap();
+        let res4 = validate_selection(&db, "selection/test", false).unwrap();
+        assert!(
+            res4.ok,
+            "expected all-pinned skills to pass validation: {:?}",
+            res4.errors
+        );
     }
 }

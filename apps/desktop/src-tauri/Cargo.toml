@@ -22,6 +22,7 @@ tauri-build = { version = "2", features = [] }
 ablebase-core = { workspace = true }
 ablebase-optimize = { workspace = true }
 ablebase-render = { workspace = true }
+ablebase-build = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tauri = { version = "2", features = ["protocol-asset"] }

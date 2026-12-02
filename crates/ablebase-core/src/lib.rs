@@ -1,10 +1,15 @@
 pub mod api;
+pub mod command;
 pub mod config;
 pub mod db;
 pub mod embed;
+pub mod entity;
 pub mod error;
+pub mod evidence;
+pub mod form_schema;
 pub mod interchange;
 pub mod library;
+pub mod links;
 pub mod models;
 pub mod presentation;
 pub mod revision;
@@ -14,7 +19,12 @@ pub mod timeutil;
 pub mod validate;
 
 pub use api::{App, Request, Response, SCHEMA_VERSION};
+pub use command::{
+    Command, LibraryExportParams, LibraryImportParams, PackParams, RenderParams, SiteExportParams,
+    SiteResumeSpec,
+};
 pub use config::{app_data_db_path, app_local_output_dir, app_state_path, Config, HostState};
 pub use db::Db;
+pub use entity::{BulletRef, Entity};
 pub use error::{Error, Result};
 pub use models::*;

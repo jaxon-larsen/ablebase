@@ -1,11 +1,9 @@
 //! Greedy packer — docs/packer.md
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
-use ablebase_core::models::{
-    Density, Included, PaperSize, ResumeFileKind, RulesSettings, ScoreResult, Skill, SkillLinkMode,
-};
+use ablebase_core::models::{Density, Included, PaperSize, ResumeFileKind, ScoreResult, Skill};
 use ablebase_core::{Db, Error, Result};
 use thiserror::Error;
 
@@ -51,13 +49,7 @@ pub struct PackInput {
     pub bullet_lengths: HashMap<String, usize>,
     pub layout_scale: f32,
     pub section_order: Vec<String>,
-    pub rules: RulesSettings,
-    pub skill_headings: BTreeMap<String, String>,
-    pub skill_details: HashMap<String, Skill>,
-    pub skill_aliases: BTreeMap<String, String>,
-    pub skill_links: HashMap<String, HashSet<String>>,
-    pub library_evidence_ids: HashSet<String>,
-    pub course_numbers: BTreeMap<String, u32>,
+    pub rule_ctx: ablebase_core::validate::RuleContext,
 }
 
 pub fn layout_budget_scale(density: Density, paper_size: PaperSize) -> f32 {
@@ -175,7 +167,7 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
         .scores
         .entity_scores
         .iter()
-        .filter(|(id, _)| id.starts_with("education/"))
+        .filter(|(id, _)| ablebase_core::EntityKind::Education.id_matches(id))
         .map(|(id, s)| (id.clone(), *s))
         .collect();
     edu.sort_by(|a, b| {
@@ -244,18 +236,12 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
             });
             continue;
         }
-        let entity_id = bref.split(':').next().unwrap_or("").to_string();
-        let section = if entity_id.starts_with("experience/") {
-            "experience"
-        } else if entity_id.starts_with("projects/") || entity_id.starts_with("project/") {
-            "projects"
-        } else if entity_id.starts_with("publications/") || entity_id.starts_with("publication/") {
-            "publications"
-        } else if entity_id.starts_with("education/") {
-            "education"
-        } else {
-            "experience"
-        };
+        let entity_id = ablebase_core::BulletRef::entity_id_of(&bref)
+            .unwrap_or("")
+            .to_string();
+        let section = ablebase_core::EntityKind::from_id(&entity_id)
+            .and_then(|k| k.section())
+            .unwrap_or("experience");
 
         let b_len = input.bullet_lengths.get(&bref).copied();
         let b_cost = match b_len {
@@ -338,69 +324,30 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
             });
             return SkillAttemptOutcome::Dropped;
         }
-        if !pinned {
-            match state.input.rules.skill_link_mode {
-                SkillLinkMode::Off => {}
-                SkillLinkMode::Library => {
-                    let linked = state.input.skill_links.get(&sid).is_some_and(|targets| {
-                        targets
-                            .iter()
-                            .any(|t| state.input.library_evidence_ids.contains(t))
-                    });
-                    if !linked {
-                        state.dropped.push(DroppedItem {
-                            id: sid,
-                            reason: "rule_unlinked_skill".into(),
-                        });
-                        return SkillAttemptOutcome::Dropped;
-                    }
-                }
-                SkillLinkMode::Selection => {
-                    let linked =
-                        state.input.skill_links.get(&sid).is_some_and(|targets| {
-                            targets.iter().any(|t| active_entities.contains(t))
-                        });
-                    if !linked {
-                        if defer_selection {
-                            return SkillAttemptOutcome::Deferred;
-                        }
-                        state.dropped.push(DroppedItem {
-                            id: sid,
-                            reason: "rule_unlinked_skill".into(),
-                        });
-                        return SkillAttemptOutcome::Dropped;
-                    }
-                }
-            }
-            if state.input.rules.detect_duplicate_skills {
-                if let Some(cand) = state.input.skill_details.get(&sid) {
-                    if state.included_skill_objs.iter().any(|existing| {
-                        ablebase_core::validate::skills_conflict(
-                            cand,
-                            existing,
-                            &state.input.skill_aliases,
-                        )
-                    }) {
-                        state.dropped.push(DroppedItem {
-                            id: sid,
-                            reason: "rule_duplicate_skill".into(),
-                        });
-                        return SkillAttemptOutcome::Dropped;
-                    }
-                }
-            }
-        }
         let heading = state
             .input
+            .rule_ctx
             .skill_headings
             .get(&sid)
             .cloned()
             .unwrap_or_else(|| "Other".into());
-        if let Some(max) = state.input.rules.max_skills_per_heading {
-            if !pinned && state.heading_counts.get(&heading).copied().unwrap_or(0) >= max {
+        let heading_count = state.heading_counts.get(&heading).copied().unwrap_or(0);
+        match state.input.rule_ctx.gate_skill(
+            &sid,
+            state.included_skill_objs,
+            heading_count,
+            active_entities,
+            pinned,
+            defer_selection,
+        ) {
+            ablebase_core::validate::SkillGate::Allow => {}
+            ablebase_core::validate::SkillGate::Defer => {
+                return SkillAttemptOutcome::Deferred;
+            }
+            ablebase_core::validate::SkillGate::Reject(reason) => {
                 state.dropped.push(DroppedItem {
                     id: sid,
-                    reason: "rule_max_skills_per_heading".into(),
+                    reason: reason.into(),
                 });
                 return SkillAttemptOutcome::Dropped;
             }
@@ -417,7 +364,7 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
                 *state.used += COST_SKILL_CHIP;
             }
             *state.heading_counts.entry(heading).or_insert(0) += 1;
-            if let Some(obj) = state.input.skill_details.get(&sid) {
+            if let Some(obj) = state.input.rule_ctx.skill_details.get(&sid) {
                 state.included_skill_objs.push(obj);
             }
             state.included_skills.push(sid);
@@ -471,36 +418,24 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
     pack_scored_entities(
         &input.scores,
         &input.pinned,
-        |id| id.starts_with("publications/") || id.starts_with("publication/"),
+        |id| ablebase_core::EntityKind::Publication.id_matches(id),
         COST_PUBLICATION,
         &mut used,
         &mut out,
     );
     let class_filter = |id: &str| {
-        if !(id.starts_with("classes/") || id.starts_with("class/")) {
+        if !ablebase_core::EntityKind::Class.id_matches(id) {
             return false;
         }
-        if let Some(min_num) = input.rules.min_course_number {
-            let pinned = input.pinned.iter().any(|p| p == id);
-            if !pinned
-                && input
-                    .course_numbers
-                    .get(id)
-                    .is_some_and(|&num| num < min_num)
-            {
-                return false;
-            }
-        }
-        true
+        let pinned = input.pinned.iter().any(|p| p == id);
+        input.rule_ctx.is_class_allowed(id, pinned)
     };
-    if let Some(min_num) = input.rules.min_course_number {
+    if input.rule_ctx.rules.min_course_number.is_some() {
         for id in input.scores.entity_scores.keys() {
-            if (id.starts_with("classes/") || id.starts_with("class/"))
-                && !input.pinned.iter().any(|p| p == id)
-                && input
-                    .course_numbers
-                    .get(id)
-                    .is_some_and(|&num| num < min_num)
+            if ablebase_core::EntityKind::Class.id_matches(id)
+                && !input
+                    .rule_ctx
+                    .is_class_allowed(id, input.pinned.iter().any(|p| p == id))
             {
                 out.dropped.push(DroppedItem {
                     id: id.clone(),
@@ -514,6 +449,22 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
         &input.pinned,
         class_filter,
         COST_CLASS,
+        &mut used,
+        &mut out,
+    );
+    pack_scored_entities(
+        &input.scores,
+        &input.pinned,
+        |id| ablebase_core::EntityKind::Certification.id_matches(id),
+        COST_CERTIFICATION,
+        &mut used,
+        &mut out,
+    );
+    pack_scored_entities(
+        &input.scores,
+        &input.pinned,
+        |id| ablebase_core::EntityKind::Award.id_matches(id),
+        COST_AWARD,
         &mut used,
         &mut out,
     );
@@ -533,22 +484,6 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
             try_pack_skill(&mut skill_state, sid, score, &active_with_trailing, false);
         }
     }
-    pack_scored_entities(
-        &input.scores,
-        &input.pinned,
-        |id| id.starts_with("certifications/") || id.starts_with("certification/"),
-        COST_CERTIFICATION,
-        &mut used,
-        &mut out,
-    );
-    pack_scored_entities(
-        &input.scores,
-        &input.pinned,
-        |id| id.starts_with("awards/") || id.starts_with("award/"),
-        COST_AWARD,
-        &mut used,
-        &mut out,
-    );
     out.used_units = used;
     Ok(out)
 }
@@ -570,11 +505,12 @@ pub fn pack_job(
     )
 }
 
-#[derive(Default)]
+#[derive(Debug, Clone, Default)]
 pub struct PackOptions {
     pub density: Option<Density>,
     pub label: Option<String>,
     pub file_kind: Option<ResumeFileKind>,
+    pub enforce_rules: Option<bool>,
 }
 
 pub fn pack_job_with_options(
@@ -585,6 +521,7 @@ pub fn pack_job_with_options(
     options: PackOptions,
 ) -> Result<PackOutput> {
     let settings = db.get_settings()?;
+    let job = db.get_job(job_id)?;
     let scores = ablebase_core::scoring::score_job(db, job_id)?;
     let mut bullet_lengths = std::collections::HashMap::new();
     if let Ok(all_bullets) = db.list_bullets(None) {
@@ -610,51 +547,13 @@ pub fn pack_job_with_options(
     if let Some(file_kind) = options.file_kind {
         presentation.file_kind = Some(file_kind);
     }
-    let mut skill_headings = BTreeMap::new();
-    let mut skill_details = HashMap::new();
-    if let Ok(skills) = db.list_skills() {
-        for skill in skills {
-            let heading = ablebase_core::presentation::resolve_skill_heading(
-                &skill,
-                &presentation,
-                &settings.presentation,
-            );
-            skill_headings.insert(skill.id.clone(), heading);
-            skill_details.insert(skill.id.clone(), skill);
-        }
+    if let Some(enforce_rules) = options.enforce_rules {
+        presentation.enforce_rules = Some(enforce_rules);
+    } else if job.mode == "general" && presentation.enforce_rules.is_none() {
+        // Comprehensive/general builds are exempt from per-heading skill caps and strict rules by default.
+        presentation.enforce_rules = Some(false);
     }
-    let mut skill_links: HashMap<String, HashSet<String>> = HashMap::new();
-    if settings.rules.skill_link_mode != SkillLinkMode::Off {
-        if let Ok(links) = db.list_entity_links(None) {
-            for link in links {
-                if skill_details.contains_key(&link.from_id) {
-                    skill_links
-                        .entry(link.from_id.clone())
-                        .or_default()
-                        .insert(link.to_id.clone());
-                }
-                if skill_details.contains_key(&link.to_id) {
-                    skill_links
-                        .entry(link.to_id)
-                        .or_default()
-                        .insert(link.from_id);
-                }
-            }
-        }
-    }
-    let library_evidence_ids = if settings.rules.skill_link_mode == SkillLinkMode::Library {
-        ablebase_core::validate::non_excluded_evidence_ids(db)?
-    } else {
-        HashSet::new()
-    };
-    let mut course_numbers = BTreeMap::new();
-    if let Ok(classes) = db.list_classes() {
-        for cls in classes {
-            if let Some(num) = ablebase_core::validate::parse_course_number(&cls.code) {
-                course_numbers.insert(cls.id, num);
-            }
-        }
-    }
+    let rule_ctx = ablebase_core::validate::RuleContext::load(db, &settings, &presentation)?;
     let mut pinned = presentation.pinned_bullets.clone();
     pinned.extend(presentation.pinned_entities.clone());
 
@@ -668,13 +567,7 @@ pub fn pack_job_with_options(
             settings.render.paper_size,
         ),
         section_order: settings.presentation.section_order.clone(),
-        rules: settings.rules.clone(),
-        skill_headings,
-        skill_details,
-        skill_aliases: settings.scoring.aliases.clone(),
-        skill_links,
-        library_evidence_ids,
-        course_numbers,
+        rule_ctx: rule_ctx.clone(),
     })?;
 
     let created_at = existing
@@ -695,16 +588,10 @@ pub fn pack_job_with_options(
         created_at,
         updated_at: now,
     };
-    if settings.rules.enforce_rules {
-        let val = ablebase_core::validate::validate_selection_record(db, &sel, &settings, false)?;
-        if !val.ok {
-            let msgs: Vec<&str> = val.errors.iter().map(|e| e.message.as_str()).collect();
-            return Err(Error::Pack(format!(
-                "resume validation failed: {}",
-                msgs.join("; ")
-            )));
-        }
-    }
+    rule_ctx.require_ok(db, &sel).map_err(|e| match e {
+        Error::Conflict(msg) => Error::Pack(msg),
+        other => other,
+    })?;
     db.upsert_selection(sel)?;
     Ok(output)
 }
@@ -712,7 +599,7 @@ pub fn pack_job_with_options(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ablebase_core::models::ScoreResult;
+    use ablebase_core::models::{RulesSettings, ScoreResult, SkillLinkMode};
     use std::collections::BTreeMap;
 
     #[test]
@@ -737,13 +624,7 @@ mod tests {
             bullet_lengths: std::collections::HashMap::new(),
             layout_scale: 1.0,
             section_order: vec![],
-            rules: RulesSettings::default(),
-            skill_headings: BTreeMap::new(),
-            skill_details: HashMap::new(),
-            skill_aliases: BTreeMap::new(),
-            skill_links: HashMap::new(),
-            library_evidence_ids: HashSet::new(),
-            course_numbers: BTreeMap::new(),
+            rule_ctx: ablebase_core::validate::RuleContext::default(),
         };
         let out = pack_greedy(input).unwrap();
         assert!(out.used_units <= out.budget_units + 0.01);
@@ -777,13 +658,7 @@ mod tests {
             bullet_lengths: std::collections::HashMap::new(),
             layout_scale: 1.0,
             section_order: vec![],
-            rules: RulesSettings::default(),
-            skill_headings: BTreeMap::new(),
-            skill_details: HashMap::new(),
-            skill_aliases: BTreeMap::new(),
-            skill_links: HashMap::new(),
-            library_evidence_ids: HashSet::new(),
-            course_numbers: BTreeMap::new(),
+            rule_ctx: ablebase_core::validate::RuleContext::default(),
         })
         .unwrap();
         assert!(
@@ -819,13 +694,7 @@ mod tests {
             bullet_lengths,
             layout_scale: 1.0,
             section_order: vec![],
-            rules: RulesSettings::default(),
-            skill_headings: BTreeMap::new(),
-            skill_details: HashMap::new(),
-            skill_aliases: BTreeMap::new(),
-            skill_links: HashMap::new(),
-            library_evidence_ids: HashSet::new(),
-            course_numbers: BTreeMap::new(),
+            rule_ctx: ablebase_core::validate::RuleContext::default(),
         })
         .unwrap();
 
@@ -856,14 +725,29 @@ mod tests {
         skill_scores.insert("skills/lang/rust".into(), 0.9);
         skill_scores.insert("skills/tools/docker".into(), 0.8);
 
-        let mut skill_headings = BTreeMap::new();
-        skill_headings.insert("skills/lang/python".into(), "Languages".into());
-        skill_headings.insert("skills/lang/rust".into(), "Languages".into());
-        skill_headings.insert("skills/tools/docker".into(), "Tools".into());
-
-        let mut course_numbers = BTreeMap::new();
-        course_numbers.insert("classes/cs1420".into(), 1420);
-        course_numbers.insert("classes/cs3520".into(), 3520);
+        let mut rule_ctx = ablebase_core::validate::RuleContext {
+            rules: RulesSettings {
+                max_skills_per_heading: Some(1),
+                min_course_number: Some(3000),
+                ..RulesSettings::default()
+            },
+            ..Default::default()
+        };
+        rule_ctx
+            .skill_headings
+            .insert("skills/lang/python".into(), "Languages".into());
+        rule_ctx
+            .skill_headings
+            .insert("skills/lang/rust".into(), "Languages".into());
+        rule_ctx
+            .skill_headings
+            .insert("skills/tools/docker".into(), "Tools".into());
+        rule_ctx
+            .course_numbers
+            .insert("classes/cs1420".into(), 1420);
+        rule_ctx
+            .course_numbers
+            .insert("classes/cs3520".into(), 3520);
 
         let out = pack_greedy(PackInput {
             page_target: 1.0,
@@ -881,17 +765,7 @@ mod tests {
             bullet_lengths: HashMap::new(),
             layout_scale: 1.0,
             section_order: vec![],
-            rules: RulesSettings {
-                max_skills_per_heading: Some(1),
-                min_course_number: Some(3000),
-                ..RulesSettings::default()
-            },
-            skill_headings,
-            skill_details: HashMap::new(),
-            skill_aliases: BTreeMap::new(),
-            skill_links: HashMap::new(),
-            library_evidence_ids: HashSet::new(),
-            course_numbers,
+            rule_ctx,
         })
         .unwrap();
 

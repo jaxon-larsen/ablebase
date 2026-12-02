@@ -1,10 +1,9 @@
 <script lang="ts">
   import {
     api,
-    getSettings,
-    saveSettings,
     type EntityKind,
-    type LibrarySettings,
+    type FormField,
+    type KindDescriptor,
   } from "$lib/api";
   import { csvToList, listToCsv, newEntityId } from "$lib/slug";
 
@@ -37,6 +36,8 @@
   ]);
   let headingOverride = $state("");
   let savedHeading = $state<string | null>(null);
+  let kindFields = $state<FormField[]>([]);
+  let descriptorsLoaded = $state(false);
 
   function syncFromEntity() {
     const e = entity ?? {};
@@ -142,11 +143,18 @@
   async function loadSkillOverride(skillId: string) {
     if (kind !== "skill") return;
     try {
-      const settings = await getSettings();
+      const settings = await api<{
+        presentation: {
+          skill_headings: string[];
+          skill_heading_overrides: Record<string, string>;
+        };
+      }>("settings.get");
       const currentId = isNew ? "" : String(entity?.id ?? "");
       if (kind !== "skill" || currentId !== skillId) return;
       skillHeadings = settings.presentation.skill_headings;
-      headingOverride = skillId ? (settings.presentation.skill_heading_overrides[skillId] ?? "") : "";
+      headingOverride = skillId
+        ? (settings.presentation.skill_heading_overrides[skillId] ?? "")
+        : "";
       savedHeading = headingOverride;
     } catch {
       const currentId = isNew ? "" : String(entity?.id ?? "");
@@ -157,7 +165,24 @@
   }
 
   let lastKey = $state("");
+  let lastKind = $state("");
   $effect(() => {
+    if (kind !== lastKind) {
+      lastKind = kind;
+      descriptorsLoaded = false;
+      kindFields = [];
+      void (async () => {
+        try {
+          const { items } = await api<{ items: KindDescriptor[] }>("entity.kinds");
+          if (kind !== lastKind) return;
+          const match = items.find((item) => item.kind === kind);
+          if (match) kindFields = match.fields;
+          descriptorsLoaded = true;
+        } catch (e) {
+          if (kind === lastKind) error = String(e);
+        }
+      })();
+    }
     const key = `${kind}:${isNew ? "new" : String(entity?.id ?? "")}`;
     if (key !== lastKey) {
       lastKey = key;
@@ -254,12 +279,13 @@
       };
     }
     if (kind === "skill") {
+      const parsedYears = form.years.trim() ? Number(form.years) : NaN;
       return {
         ...common,
         name: form.name.trim() || "Skill",
         category: opt(form.category),
         skill_kind: form.skill_kind.trim() || "skill",
-        years: form.years.trim() ? Number(form.years) : null,
+        years: Number.isFinite(parsedYears) ? parsedYears : null,
         started: opt(form.started),
         notes: opt(form.notes),
       };
@@ -315,16 +341,10 @@
       await api("entity.upsert", { kind, entity: payload });
       const savedId = String(payload.id);
       if (kind === "skill" && savedHeading !== null && headingOverride !== savedHeading) {
-        const settings: LibrarySettings = await getSettings();
-        const existing = settings.presentation.skill_heading_overrides[savedId] ?? "";
-        if (headingOverride !== existing) {
-          if (headingOverride) {
-            settings.presentation.skill_heading_overrides[savedId] = headingOverride;
-          } else {
-            delete settings.presentation.skill_heading_overrides[savedId];
-          }
-          await saveSettings(settings);
-        }
+        await api("skill.set_heading", {
+          skill_id: savedId,
+          heading: headingOverride || null,
+        });
         savedHeading = headingOverride;
       }
       const got = await api<Record<string, unknown>>("entity.get", {
@@ -353,11 +373,7 @@
       await api("entity.delete", { kind, id });
       if (kind === "skill") {
         try {
-          const settings = await getSettings();
-          if (id in settings.presentation.skill_heading_overrides) {
-            delete settings.presentation.skill_heading_overrides[id];
-            await saveSettings(settings);
-          }
+          await api("skill.set_heading", { skill_id: id, heading: null });
         } catch {
           // Non-fatal cleanup
         }
@@ -370,109 +386,10 @@
     }
   }
 
-  function field(name: string, label: string, opts?: { multiline?: boolean; detail?: boolean }) {
-    return { name, label, ...opts };
-  }
-
-  const fields = $derived.by(() => {
-    if (kind === "profile") {
-      return [
-        field("full_name", "Full name"),
-        field("email", "Email"),
-        field("phone", "Phone"),
-        field("location", "Location"),
-        field("github", "GitHub URL"),
-        field("linkedin", "LinkedIn URL"),
-        field("website", "Website"),
-        field("headline", "Headline", { detail: true }),
-        field("summary", "Summary", { detail: true, multiline: true }),
-      ];
-    }
-    if (kind === "experience") {
-      return [
-        field("title", "Title"),
-        field("organization", "Organization"),
-        field("location", "Location"),
-        field("start_date", "Start (YYYY-MM)"),
-        field("end_date", "End (YYYY-MM or present)"),
-        field("employment_type", "Employment type", { detail: true }),
-        field("notes", "Notes", { detail: true, multiline: true }),
-      ];
-    }
-    if (kind === "education") {
-      return [
-        field("institution", "Institution"),
-        field("degree", "Degree"),
-        field("minor", "Minor"),
-        field("gpa", "GPA"),
-        field("graduation", "Graduation"),
-        field("status", "Status", { detail: true }),
-        field("location", "Location"),
-        field("notes", "Notes", { detail: true, multiline: true }),
-      ];
-    }
-    if (kind === "project") {
-      return [
-        field("name", "Name"),
-        field("project_type", "Type", { detail: true }),
-        field("status", "Status", { detail: true }),
-        field("date", "Date"),
-        field("url", "URL"),
-        field("github", "GitHub"),
-        field("notes", "Notes", { detail: true, multiline: true }),
-      ];
-    }
-    if (kind === "skill") {
-      return [
-        field("name", "Name"),
-        field("category", "Category", { detail: true }),
-        field("skill_kind", "Kind", { detail: true }),
-        field("years", "Years", { detail: true }),
-        field("started", "Started", { detail: true }),
-        field("notes", "Notes", { detail: true, multiline: true }),
-      ];
-    }
-    if (kind === "award") {
-      return [
-        field("name", "Name"),
-        field("issuer", "Issuer"),
-        field("date", "Date"),
-        field("notes", "Notes", { detail: true, multiline: true }),
-      ];
-    }
-    if (kind === "class") {
-      return [
-        field("code", "Course code (e.g. CS 3520)"),
-        field("name", "Name"),
-        field("semester", "Semester", { detail: true }),
-        field("institution", "Institution", { detail: true }),
-        field("notes", "Notes", { detail: true, multiline: true }),
-      ];
-    }
-    if (kind === "publication") {
-      return [
-        field("title", "Title"),
-        field("pub_type", "Publication type", { detail: true }),
-        field("venue", "Venue"),
-        field("date", "Date"),
-        field("url", "URL"),
-        field("coauthors", "Coauthors (comma-separated)"),
-        field("notes", "Notes", { detail: true, multiline: true }),
-      ];
-    }
-    return [
-      field("name", "Name"),
-      field("issuer", "Issuer"),
-      field("date", "Date"),
-      field("expires", "Expires", { detail: true }),
-      field("credential_id", "Credential ID", { detail: true }),
-      field("url", "URL"),
-      field("notes", "Notes", { detail: true, multiline: true }),
-    ];
-  });
+  const fields = $derived(kindFields);
 </script>
 
-{#snippet inputField(f: ReturnType<typeof field>)}
+{#snippet inputField(f: FormField)}
     <label>
       <span>{f.label}</span>
       {#if f.multiline}
@@ -545,7 +462,7 @@
   {/if}
 
   <div class="actions">
-    <button class="primary" type="button" disabled={busy} onclick={save}>
+    <button class="primary" type="button" disabled={busy || !descriptorsLoaded} onclick={save}>
       {busy ? "Saving…" : "Save"}
     </button>
     {#if oncancel}

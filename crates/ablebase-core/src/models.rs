@@ -386,6 +386,9 @@ pub struct PresentationOverrides {
     pub density: Option<Density>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_kind: Option<ResumeFileKind>,
+    /// Per-selection rule enforcement override (`None` inherits library settings).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enforce_rules: Option<bool>,
     #[serde(default)]
     pub section_order: Option<Vec<String>>,
     /// skill id → resume heading (Languages | Libraries | Tools | Platforms | Other)

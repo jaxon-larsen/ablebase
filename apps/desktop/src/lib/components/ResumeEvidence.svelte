@@ -3,16 +3,11 @@
   import { SvelteSet } from "svelte/reactivity";
   import {
     api,
-    ENTITY_KINDS,
-    entityTitle,
-    labelForKind,
+    type EvidenceCatalog,
     type EvidencePatch,
     type IncludedEvidence,
-    type ResumeSelection,
   } from "$lib/api";
 
-  type Entity = Record<string, unknown> & { id: string; exclude?: boolean };
-  type Bullet = { entity_id: string; position: number; text: string; exclude?: boolean };
   type Choice = { id: string; text: string; kind: keyof IncludedEvidence; parentId?: string };
   type Group = { id: string; title: string; choice?: Choice; bullets: Choice[] };
   type Section = { title: string; groups: Group[] };
@@ -69,68 +64,34 @@
     loading = true;
     error = "";
     try {
-      const kinds = ENTITY_KINDS.filter((kind) => kind !== "profile");
-      const [selection, { items: bullets }, lists] = await Promise.all([
-        api<ResumeSelection>("selection.get", { id: selectionId }),
-        api<{ items: Bullet[] }>("entity.list", { kind: "bullet" }),
-        Promise.all(kinds.map((kind) => api<{ items: Entity[] }>("entity.list", { kind }))),
-      ]);
-      const hidden = new Set(selection.presentation.hidden ?? []);
-      const { entities, bullets: includedBullets, skills } = selection.included;
+      const catalog = await api<EvidenceCatalog>("selection.evidence", { id: selectionId });
       original.clear();
       chosen.clear();
-      for (const id of entities) {
-        if (!hidden.has(id)) {
-          original.add(id);
-          chosen.add(id);
-        }
+      for (const id of catalog.included_ids) {
+        original.add(id);
+        chosen.add(id);
       }
-      for (const id of includedBullets) {
-        const sep = id.indexOf(":");
-        const parentHidden = sep !== -1 && hidden.has(id.slice(0, sep));
-        if (!hidden.has(id) && !parentHidden) {
-          original.add(id);
-          chosen.add(id);
-        }
-      }
-      for (const id of skills) {
-        if (!hidden.has(id)) {
-          original.add(id);
-          chosen.add(id);
-        }
-      }
-
-      const byParent = new Map<string, Bullet[]>();
-      for (const bullet of bullets) {
-        const group = byParent.get(bullet.entity_id);
-        if (group) group.push(bullet);
-        else byParent.set(bullet.entity_id, [bullet]);
-      }
-
-      sections = kinds.map((kind, index) => ({
-        title: labelForKind(kind),
-        groups: lists[index].items.flatMap((entity): Group[] => {
-          const id = entity.id;
-          const needsBullet = kind === "experience" || kind === "project";
-          const title = selection.presentation.text[id] ?? entityTitle(kind, entity);
-          const bullets: Choice[] = needsBullet || kind === "publication"
-            ? (byParent.get(id) ?? []).flatMap((bullet): Choice[] => {
-                const ref = `${id}:${bullet.position}`;
-                if ((entity.exclude || bullet.exclude) && !original.has(ref)) return [];
-                return [{
-                  id: ref,
-                  text: selection.presentation.text[ref] ?? bullet.text,
-                  kind: "bullets",
-                  parentId: id,
-                }];
-              })
-            : [];
-          const choice: Choice | undefined = !needsBullet && (!entity.exclude || original.has(id))
-            ? { id, text: title, kind: kind === "skill" ? "skills" : "entities" }
-            : undefined;
-          return choice || bullets.length ? [{ id, title, choice, bullets }] : [];
-        }),
-      })).filter((section) => section.groups.length);
+      sections = catalog.sections.map((section) => ({
+        title: section.title,
+        groups: section.groups.map((group) => ({
+          id: group.id,
+          title: group.title,
+          choice: group.choice
+            ? {
+                id: group.choice.id,
+                text: group.choice.text,
+                kind: group.choice.kind,
+                parentId: group.choice.parent_id,
+              }
+            : undefined,
+          bullets: group.bullets.map((bullet) => ({
+            id: bullet.id,
+            text: bullet.text,
+            kind: "bullets" as const,
+            parentId: bullet.parent_id,
+          })),
+        })),
+      }));
     } catch (e) {
       error = String(e);
     } finally {

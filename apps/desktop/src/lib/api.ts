@@ -182,6 +182,7 @@ export async function buildResume(options: {
   density: Density;
   label: string | null;
   fileKind: ResumeFileKind;
+  enforceRules?: boolean | null;
 }): Promise<{ selection_id: string }> {
   return tauriInvoke("build_resume", options);
 }
@@ -232,6 +233,46 @@ export const ENTITY_KINDS = [
 ] as const;
 
 export type EntityKind = (typeof ENTITY_KINDS)[number];
+
+export type FormField = {
+  name: string;
+  label: string;
+  detail?: boolean;
+  multiline?: boolean;
+};
+
+export type KindDescriptor = {
+  kind: string;
+  label: string;
+  id_prefix: string;
+  has_bullets: boolean;
+  fields: FormField[];
+};
+
+export type EvidenceCatalog = {
+  selection_id: string;
+  included_ids: string[];
+  sections: Array<{
+    title: string;
+    kind: string;
+    groups: Array<{
+      id: string;
+      title: string;
+      choice?: {
+        id: string;
+        text: string;
+        kind: keyof IncludedEvidence;
+        parent_id?: string;
+      };
+      bullets: Array<{
+        id: string;
+        text: string;
+        kind: "bullets";
+        parent_id?: string;
+      }>;
+    }>;
+  }>;
+};
 
 export function labelForKind(kind: string): string {
   switch (kind) {

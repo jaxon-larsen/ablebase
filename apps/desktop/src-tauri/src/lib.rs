@@ -108,12 +108,15 @@ fn api(
     params: Value,
 ) -> Result<Value, String> {
     with_app(&state, |h| {
-        h.app.handle(Request {
-            schema_version: SCHEMA_VERSION,
-            id: None,
-            command,
-            params,
-        })
+        ablebase_build::handle_request(
+            &mut h.app,
+            Request {
+                schema_version: SCHEMA_VERSION,
+                id: None,
+                command,
+                params,
+            },
+        )
     })
 }
 
@@ -125,11 +128,13 @@ fn build_resume(
     density: Density,
     label: Option<String>,
     file_kind: ResumeFileKind,
+    enforce_rules: Option<bool>,
 ) -> Result<Value, String> {
     let options = ablebase_optimize::PackOptions {
         density: Some(density),
         label,
         file_kind: Some(file_kind),
+        enforce_rules,
     };
     let guard = state.inner.lock();
     let selection_id = build_resume_draft(&guard.app.db, job, page_target, options)?;
@@ -138,46 +143,25 @@ fn build_resume(
 
 fn build_resume_draft(
     db: &ablebase_core::Db,
-    mut job: Job,
+    job: Job,
     page_target: u8,
     options: ablebase_optimize::PackOptions,
 ) -> Result<String, String> {
-    if job.mode == "general" {
-        job.jd_text.clear();
-        if !(2..=10).contains(&page_target) {
-            return Err("Choose a target from two to ten pages.".into());
-        }
-    } else {
-        job.jd_text = job.jd_text.trim().to_owned();
-        if job.jd_text.is_empty() {
-            return Err("Paste a job description first.".into());
-        }
-        if !matches!(page_target, 1 | 2) {
-            return Err("Choose a one- or two-page target.".into());
-        }
-    }
-    let fit_pdf = options.file_kind == Some(ResumeFileKind::Pdf);
-    db.with_immediate_tx(|| {
-        let job_id = db.upsert_job(job)?;
-        let selection_id = format!("selection/{job_id}");
-        ablebase_optimize::pack_job_with_options(
-            db,
-            &job_id,
-            f32::from(page_target),
-            None,
+    let report = ablebase_build::build_resume(
+        db,
+        ablebase_build::BuildRequest {
+            job: ablebase_build::JobSource::Upsert(job),
+            page_target: f32::from(page_target),
+            selection_id: None,
             options,
-        )?;
-        if fit_pdf {
-            let sel = db.get_selection(&selection_id)?;
-            if let Some(snap) = sel.score_snapshot {
-                if let Ok(scores) = serde_json::from_value::<ablebase_core::ScoreResult>(snap) {
-                    ablebase_render::fit_selection_pdf(db, &selection_id, &scores)?;
-                }
-            }
-        }
-        Ok(selection_id)
-    })
-    .map_err(|e| e.to_string())
+            strict_page_target: true,
+        },
+    )
+    .map_err(|e| match e {
+        ablebase_core::Error::InvalidParams(msg) => msg,
+        other => other.to_string(),
+    })?;
+    Ok(report.selection_id)
 }
 
 #[tauri::command]
@@ -311,6 +295,31 @@ mod tests {
                 })
                 .unwrap();
         }
+        let mut settings = app.db.get_settings().unwrap();
+        settings.rules.max_skills_per_heading = Some(1);
+        settings.rules.enforce_rules = true;
+        app.db.upsert_settings(&settings).unwrap();
+        for (id, name) in [("skills/lang/rust", "Rust"), ("skills/lang/go", "Go")] {
+            app.db
+                .upsert_skill(ablebase_core::Skill {
+                    id: id.into(),
+                    name: name.into(),
+                    category: Some("languages".into()),
+                    skill_kind: "skill".into(),
+                    years: None,
+                    started: None,
+                    notes: None,
+                    keywords: vec![],
+                    tags: vec![],
+                    exclude: false,
+                    exclude_from_portfolio: None,
+                    sort_hint: 0,
+                    created_at: String::new(),
+                    updated_at: String::new(),
+                })
+                .unwrap();
+        }
+
         let mut job: Job = serde_json::from_value(json!({ "id": "job/comprehensive" })).unwrap();
         assert_eq!(
             build_resume_draft(&app.db, job.clone(), 1, Default::default()).unwrap_err(),
@@ -325,10 +334,23 @@ mod tests {
                 density: Some(Density::Standard),
                 file_kind: Some(ResumeFileKind::Pdf),
                 label: Some("Comprehensive resume".into()),
+                enforce_rules: None,
             },
         )
         .unwrap();
         let selection = app.db.get_selection(&selection_id).unwrap();
+        assert_eq!(selection.presentation.enforce_rules, Some(false));
+        let lang_count = selection
+            .included
+            .skills
+            .iter()
+            .filter(|id| id.starts_with("skills/lang") || *id == "skills/python")
+            .count();
+        assert!(
+            lang_count > 1,
+            "comprehensive build must be exempt from max_skills_per_heading=1, got {:?}",
+            selection.included.skills
+        );
         assert_eq!(selection.page_target, 4.0);
         assert_eq!(selection.label.as_deref(), Some("Comprehensive resume"));
         assert_eq!(app.db.get_job(&selection.job_id).unwrap().mode, "general");

@@ -239,76 +239,40 @@ impl Db {
     }
 
     fn clear_library(&self) -> Result<()> {
-        for table in [
-            "render",
-            "selection",
-            "job",
-            "entity_link",
-            "bullet",
-            "publication",
-            "class",
-            "certification",
-            "award",
-            "skill",
-            "project",
-            "education",
-            "experience",
-            "profile",
+        // Order: dependents first, then entity tables from EntityKind.
+        let mut tables = vec![
+            "render".to_string(),
+            "selection".to_string(),
+            "job".to_string(),
+            "entity_link".to_string(),
+            "bullet".to_string(),
+        ];
+        for kind in [
+            EntityKind::Publication,
+            EntityKind::Class,
+            EntityKind::Certification,
+            EntityKind::Award,
+            EntityKind::Skill,
+            EntityKind::Project,
+            EntityKind::Education,
+            EntityKind::Experience,
+            EntityKind::Profile,
         ] {
+            if let Some(table) = kind.table() {
+                tables.push(table.to_string());
+            }
+        }
+        for table in tables {
             self.conn()
                 .execute(&format!("DELETE FROM {table}"), [])
                 .map_err(Error::from)?;
         }
         Ok(())
     }
-
-    pub fn list_jobs(&self) -> Result<Vec<Job>> {
-        let mut stmt = self.conn().prepare(
-            "SELECT id, title, company, source_url, jd_text, mode, created_at, updated_at FROM job ORDER BY id",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(Job {
-                id: r.get(0)?,
-                title: r.get(1)?,
-                company: r.get(2)?,
-                source_url: r.get(3)?,
-                jd_text: r.get(4)?,
-                mode: r.get(5)?,
-                created_at: r.get(6)?,
-                updated_at: r.get(7)?,
-            })
-        })?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(Error::from)
-    }
-
-    pub fn list_selections(&self) -> Result<Vec<Selection>> {
-        let mut stmt = self.conn().prepare(
-            "SELECT id, job_id, label, page_target, included_json, score_snapshot, presentation_json, created_at, updated_at
-             FROM selection ORDER BY id",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            let included_s: String = r.get(4)?;
-            let score_s: Option<String> = r.get(5)?;
-            let presentation_s: String = r.get(6)?;
-            Ok(Selection {
-                id: r.get(0)?,
-                job_id: r.get(1)?,
-                label: r.get(2)?,
-                page_target: r.get(3)?,
-                included: serde_json::from_str(&included_s).unwrap_or_default(),
-                score_snapshot: score_s.and_then(|s| serde_json::from_str(&s).ok()),
-                presentation: serde_json::from_str(&presentation_s).unwrap_or_default(),
-                created_at: r.get(7)?,
-                updated_at: r.get(8)?,
-            })
-        })?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(Error::from)
-    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ImportMode {
     Merge,
     Replace,

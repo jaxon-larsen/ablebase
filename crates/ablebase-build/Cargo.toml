@@ -1,0 +1,17 @@
+[package]
+name = "ablebase-build"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Resume build orchestration (pack + optional PDF fit)"
+
+[dependencies]
+ablebase-core = { workspace = true }
+ablebase-optimize = { workspace = true }
+ablebase-render = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

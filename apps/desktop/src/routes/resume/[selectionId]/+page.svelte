@@ -185,11 +185,9 @@
     const retainedBullets = documentMap
       ?.filter((block) => block.kind === "bullet" && !patch.exclude.includes(block.id))
       .map((block) => block.id) ?? [];
-    await api("selection.patch", {
+    await api("selection.apply_evidence", {
       id: selectionId,
       ...patch,
-      pin_bullets: patch.include.bullets,
-      pin_entities: patch.include.entities,
     });
     showEvidence = false;
     evidenceNotice = "";

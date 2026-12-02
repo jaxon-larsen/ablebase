@@ -18,6 +18,56 @@ fn parse_value(s: &str) -> Value {
     serde_json::from_str(s).unwrap_or(json!({}))
 }
 
+fn row_to_experience(r: &rusqlite::Row<'_>) -> rusqlite::Result<Experience> {
+    Ok(Experience {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        organization: r.get(2)?,
+        location: r.get(3)?,
+        start_date: r.get(4)?,
+        end_date: r.get(5)?,
+        employment_type: r.get(6)?,
+        notes: r.get(7)?,
+        keywords: parse_list(&r.get::<_, String>(8)?),
+        tags: parse_list(&r.get::<_, String>(9)?),
+        exclude: r.get::<_, i64>(10)? != 0,
+        exclude_from_portfolio: Some(r.get("exclude_from_portfolio")?),
+        sort_hint: r.get(11)?,
+        created_at: r.get(12)?,
+        updated_at: r.get(13)?,
+    })
+}
+
+fn row_to_job(r: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
+    Ok(Job {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        company: r.get(2)?,
+        source_url: r.get(3)?,
+        jd_text: r.get(4)?,
+        mode: r.get(5)?,
+        created_at: r.get(6)?,
+        updated_at: r.get(7)?,
+    })
+}
+
+fn row_to_selection(r: &rusqlite::Row<'_>) -> rusqlite::Result<Selection> {
+    let included_s: String = r.get(4)?;
+    let score_s: Option<String> = r.get(5)?;
+    let presentation_s: String = r.get(6)?;
+    Ok(Selection {
+        id: r.get(0)?,
+        job_id: r.get(1)?,
+        label: r.get(2)?,
+        page_target: r.get(3)?,
+        included: serde_json::from_str(&included_s).unwrap_or_default(),
+        score_snapshot: score_s.and_then(|s| serde_json::from_str(&s).ok()),
+        presentation: serde_json::from_str(&presentation_s).unwrap_or_default(),
+        created_at: r.get(7)?,
+        updated_at: r.get(8)?,
+    })
+}
+
 fn row_to_class(r: &rusqlite::Row<'_>) -> rusqlite::Result<Class> {
     Ok(Class {
         id: r.get(0)?,
@@ -149,25 +199,7 @@ impl Db {
                  notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio
                  FROM experience WHERE id=?1",
                 params![id],
-                |r| {
-                    Ok(Experience {
-                        id: r.get(0)?,
-                        title: r.get(1)?,
-                        organization: r.get(2)?,
-                        location: r.get(3)?,
-                        start_date: r.get(4)?,
-                        end_date: r.get(5)?,
-                        employment_type: r.get(6)?,
-                        notes: r.get(7)?,
-                        keywords: parse_list(&r.get::<_, String>(8)?),
-                        tags: parse_list(&r.get::<_, String>(9)?),
-                        exclude: r.get::<_, i64>(10)? != 0,
-                        exclude_from_portfolio: Some(r.get("exclude_from_portfolio")?),
-                        sort_hint: r.get(11)?,
-                        created_at: r.get(12)?,
-                        updated_at: r.get(13)?,
-                    })
-                },
+                row_to_experience,
             )
             .optional()?
             .ok_or_else(|| Error::NotFound(format!("experience:{id}")))
@@ -179,25 +211,7 @@ impl Db {
              notes, keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio
              FROM experience ORDER BY sort_hint, id",
         )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(Experience {
-                id: r.get(0)?,
-                title: r.get(1)?,
-                organization: r.get(2)?,
-                location: r.get(3)?,
-                start_date: r.get(4)?,
-                end_date: r.get(5)?,
-                employment_type: r.get(6)?,
-                notes: r.get(7)?,
-                keywords: parse_list(&r.get::<_, String>(8)?),
-                tags: parse_list(&r.get::<_, String>(9)?),
-                exclude: r.get::<_, i64>(10)? != 0,
-                exclude_from_portfolio: Some(r.get("exclude_from_portfolio")?),
-                sort_hint: r.get(11)?,
-                created_at: r.get(12)?,
-                updated_at: r.get(13)?,
-            })
-        })?;
+        let rows = stmt.query_map([], row_to_experience)?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(Error::from)
     }
@@ -942,38 +956,21 @@ impl Db {
     }
 
     pub fn delete_entity(&self, kind: EntityKind, id: &str) -> Result<()> {
-        let table = match kind {
-            EntityKind::Profile => {
-                return Err(Error::InvalidParams(
-                    "cannot delete profile; upsert instead".into(),
-                ))
-            }
-            EntityKind::Experience => "experience",
-            EntityKind::Education => "education",
-            EntityKind::Project => "project",
-            EntityKind::Skill => "skill",
-            EntityKind::Award => "award",
-            EntityKind::Certification => "certification",
-            EntityKind::Class => "class",
-            EntityKind::Publication => "publication",
-            EntityKind::Bullet => "bullet",
-        };
+        if kind == EntityKind::Profile {
+            return Err(Error::InvalidParams(
+                "cannot delete profile; upsert instead".into(),
+            ));
+        }
+        let table = kind
+            .table()
+            .ok_or_else(|| Error::InvalidParams(format!("no table for kind {}", kind.as_str())))?;
         let n = self
             .conn()
             .execute(&format!("DELETE FROM {table} WHERE id=?1"), params![id])?;
         if n == 0 {
             return Err(Error::NotFound(format!("{}:{id}", kind.as_str())));
         }
-        if matches!(
-            kind,
-            EntityKind::Experience
-                | EntityKind::Education
-                | EntityKind::Project
-                | EntityKind::Award
-                | EntityKind::Certification
-                | EntityKind::Class
-                | EntityKind::Publication
-        ) {
+        if kind.has_bullets() {
             self.conn()
                 .execute("DELETE FROM bullet WHERE entity_id=?1", params![id])?;
         }
@@ -1026,21 +1023,19 @@ impl Db {
             .query_row(
                 "SELECT id, title, company, source_url, jd_text, mode, created_at, updated_at FROM job WHERE id=?1",
                 params![id],
-                |r| {
-                    Ok(Job {
-                        id: r.get(0)?,
-                        title: r.get(1)?,
-                        company: r.get(2)?,
-                        source_url: r.get(3)?,
-                        jd_text: r.get(4)?,
-                        mode: r.get(5)?,
-                        created_at: r.get(6)?,
-                        updated_at: r.get(7)?,
-                    })
-                },
+                row_to_job,
             )
             .optional()?
             .ok_or_else(|| Error::NotFound(format!("job:{id}")))
+    }
+
+    pub fn list_jobs(&self) -> Result<Vec<Job>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT id, title, company, source_url, jd_text, mode, created_at, updated_at FROM job ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], row_to_job)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Error::from)
     }
 
     pub fn upsert_selection(&self, selection: Selection) -> Result<String> {
@@ -1094,25 +1089,50 @@ impl Db {
                 "SELECT id, job_id, label, page_target, included_json, score_snapshot, presentation_json, created_at, updated_at
                  FROM selection WHERE id=?1",
                 params![id],
-                |r| {
-                    let included_s: String = r.get(4)?;
-                    let score_s: Option<String> = r.get(5)?;
-                    let presentation_s: String = r.get(6)?;
-                    Ok(Selection {
-                        id: r.get(0)?,
-                        job_id: r.get(1)?,
-                        label: r.get(2)?,
-                        page_target: r.get(3)?,
-                        included: serde_json::from_str(&included_s).unwrap_or_default(),
-                        score_snapshot: score_s.and_then(|s| serde_json::from_str(&s).ok()),
-                        presentation: serde_json::from_str(&presentation_s).unwrap_or_default(),
-                        created_at: r.get(7)?,
-                        updated_at: r.get(8)?,
-                    })
-                },
+                row_to_selection,
             )
             .optional()?
             .ok_or_else(|| Error::NotFound(format!("selection:{id}")))
+    }
+
+    pub fn list_selections(&self) -> Result<Vec<Selection>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT id, job_id, label, page_target, included_json, score_snapshot, presentation_json, created_at, updated_at
+             FROM selection ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], row_to_selection)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Error::from)
+    }
+
+    /// Persist a PDF/DOCX render receipt in the `render` table.
+    pub fn record_render(
+        &self,
+        id: &str,
+        selection_id: &str,
+        template_id: &str,
+        path: &str,
+        page_count: Option<i64>,
+        content_hash: &str,
+    ) -> Result<()> {
+        let created = now_iso();
+        self.conn().execute(
+            "INSERT INTO render (id, selection_id, template_id, pdf_path, page_count, typst_hash, created_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)
+             ON CONFLICT(id) DO UPDATE SET
+               pdf_path=excluded.pdf_path, page_count=excluded.page_count, typst_hash=excluded.typst_hash,
+               created_at=excluded.created_at",
+            params![
+                id,
+                selection_id,
+                template_id,
+                path,
+                page_count,
+                content_hash,
+                created
+            ],
+        )?;
+        Ok(())
     }
 
     pub fn has_settings(&self) -> Result<bool> {

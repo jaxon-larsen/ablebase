@@ -22,6 +22,9 @@
   let jd = $state("");
   let layout = $state<Density>("standard");
   let hasSpaciousDefault = $state(false);
+  let hasLibraryRules = $state(false);
+  let libraryEnforceRules = $state(false);
+  let enforceRules = $state({ job: true, general: false });
   let pageTargets = $state({ job: 1, general: 4 });
   const tailoredPageOptions = [1, 2];
   const comprehensivePageOptions = [2, 3, 4, 5, 6, 7, 8, 9, 10];
@@ -43,6 +46,11 @@
       layout = settings.render.density;
       hasSpaciousDefault = layout === "spacious";
       pageTargets.job = settings.pack.page_target > 1 ? 2 : 1;
+      const r = settings.rules;
+      hasLibraryRules = r.enforce_rules || r.skill_link_mode !== "off" || r.max_skills_per_heading !== null || r.detect_duplicate_skills || r.min_course_number !== null;
+      libraryEnforceRules = r.enforce_rules;
+      enforceRules.job = true;
+      enforceRules.general = false;
     }).catch((e) => (error = String(e))).finally(() => (loadingDefaults = false));
   });
 
@@ -84,6 +92,13 @@
     try {
       const label = name.trim() || (mode === "general" ? "Comprehensive resume" : null);
       const id = newEntityId("job", label || [company.trim(), title.trim()].filter(Boolean).join("-") || "resume");
+      const enforceOverride = !hasLibraryRules
+        ? null
+        : !enforceRules[mode]
+          ? false
+          : mode === "general" && libraryEnforceRules
+            ? true
+            : null;
       const built = await buildResume({
         job: {
           id,
@@ -96,6 +111,7 @@
         pageTarget: pageTargets[mode],
         label,
         fileKind,
+        enforceRules: enforceOverride,
       });
       await goto(`/resume/${encodeSelectionId(built.selection_id)}`);
     } catch (e) {
@@ -165,6 +181,12 @@
           {/if}
           <label><span>Draft name</span><input bind:value={name} /></label>
         </div>
+        {#if hasLibraryRules}
+          <label class="rule-toggle">
+            <input type="checkbox" bind:checked={enforceRules[mode]} disabled={busy || loadingDefaults} />
+            <span>Apply library resume rules (skill cap, course level, link checks)</span>
+          </label>
+        {/if}
       </details>
 
       {#if error}
@@ -290,6 +312,19 @@
 
   .labels {
     margin-top: 0.6rem;
+  }
+
+  .rule-toggle {
+    flex-direction: row;
+    align-items: center;
+    margin-top: 0.75rem;
+    font-weight: 500;
+  }
+
+  .rule-toggle input {
+    width: auto;
+    margin: 0;
+    accent-color: var(--accent);
   }
 
   .actions {

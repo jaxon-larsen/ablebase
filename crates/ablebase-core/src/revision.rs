@@ -129,59 +129,10 @@ impl Db {
     }
 
     pub fn snapshot_entity_json(&self, kind: EntityKind, id: &str) -> Result<Option<String>> {
-        let val = match kind {
-            EntityKind::Profile => match self.get_profile() {
-                Ok(v) => Some(serde_json::to_value(v).map_err(|e| Error::Internal(e.to_string()))?),
-                Err(Error::NotFound(_)) => None,
-                Err(e) => return Err(e),
-            },
-            EntityKind::Experience => match self.get_experience(id) {
-                Ok(v) => Some(serde_json::to_value(v).map_err(|e| Error::Internal(e.to_string()))?),
-                Err(Error::NotFound(_)) => None,
-                Err(e) => return Err(e),
-            },
-            EntityKind::Education => match self.get_education(id) {
-                Ok(v) => Some(serde_json::to_value(v).map_err(|e| Error::Internal(e.to_string()))?),
-                Err(Error::NotFound(_)) => None,
-                Err(e) => return Err(e),
-            },
-            EntityKind::Project => match self.get_project(id) {
-                Ok(v) => Some(serde_json::to_value(v).map_err(|e| Error::Internal(e.to_string()))?),
-                Err(Error::NotFound(_)) => None,
-                Err(e) => return Err(e),
-            },
-            EntityKind::Skill => match self.get_skill(id) {
-                Ok(v) => Some(serde_json::to_value(v).map_err(|e| Error::Internal(e.to_string()))?),
-                Err(Error::NotFound(_)) => None,
-                Err(e) => return Err(e),
-            },
-            EntityKind::Award => match self.get_award(id) {
-                Ok(v) => Some(serde_json::to_value(v).map_err(|e| Error::Internal(e.to_string()))?),
-                Err(Error::NotFound(_)) => None,
-                Err(e) => return Err(e),
-            },
-            EntityKind::Certification => match self.get_certification(id) {
-                Ok(v) => Some(serde_json::to_value(v).map_err(|e| Error::Internal(e.to_string()))?),
-                Err(Error::NotFound(_)) => None,
-                Err(e) => return Err(e),
-            },
-            EntityKind::Class => match self.get_class(id) {
-                Ok(v) => Some(serde_json::to_value(v).map_err(|e| Error::Internal(e.to_string()))?),
-                Err(Error::NotFound(_)) => None,
-                Err(e) => return Err(e),
-            },
-            EntityKind::Publication => match self.get_publication(id) {
-                Ok(v) => Some(serde_json::to_value(v).map_err(|e| Error::Internal(e.to_string()))?),
-                Err(Error::NotFound(_)) => None,
-                Err(e) => return Err(e),
-            },
-            EntityKind::Bullet => match self.get_bullet(id) {
-                Ok(v) => Some(serde_json::to_value(v).map_err(|e| Error::Internal(e.to_string()))?),
-                Err(Error::NotFound(_)) => None,
-                Err(e) => return Err(e),
-            },
-        };
-        Ok(val.map(|v| v.to_string()))
+        match self.get_entity_opt(kind, id)? {
+            Some(entity) => Ok(Some(entity.to_value()?.to_string())),
+            None => Ok(None),
+        }
     }
 
     pub fn snapshot_delete_json(&self, kind: EntityKind, id: &str) -> Result<String> {
@@ -209,58 +160,59 @@ impl Db {
     }
 
     pub fn upsert_entity_from_value(&self, kind: EntityKind, entity: &Value) -> Result<String> {
-        match kind {
+        let parsed = match kind {
             EntityKind::Profile => {
                 let p: Profile = serde_json::from_value(entity.clone())
                     .map_err(|e| Error::InvalidParams(e.to_string()))?;
-                self.upsert_profile(p)
+                crate::Entity::Profile(p)
             }
             EntityKind::Experience => {
                 let e: Experience = serde_json::from_value(entity.clone())
                     .map_err(|e| Error::InvalidParams(e.to_string()))?;
-                self.upsert_experience(e)
+                crate::Entity::Experience(e)
             }
             EntityKind::Education => {
                 let e: Education = serde_json::from_value(entity.clone())
                     .map_err(|e| Error::InvalidParams(e.to_string()))?;
-                self.upsert_education(e)
+                crate::Entity::Education(e)
             }
             EntityKind::Project => {
                 let e: Project = serde_json::from_value(entity.clone())
                     .map_err(|e| Error::InvalidParams(e.to_string()))?;
-                self.upsert_project(e)
+                crate::Entity::Project(e)
             }
             EntityKind::Skill => {
                 let e: Skill = serde_json::from_value(entity.clone())
                     .map_err(|e| Error::InvalidParams(e.to_string()))?;
-                self.upsert_skill(e)
+                crate::Entity::Skill(e)
             }
             EntityKind::Award => {
                 let e: Award = serde_json::from_value(entity.clone())
                     .map_err(|e| Error::InvalidParams(e.to_string()))?;
-                self.upsert_award(e)
+                crate::Entity::Award(e)
             }
             EntityKind::Certification => {
                 let e: Certification = serde_json::from_value(entity.clone())
                     .map_err(|e| Error::InvalidParams(e.to_string()))?;
-                self.upsert_certification(e)
+                crate::Entity::Certification(e)
             }
             EntityKind::Class => {
                 let e: Class = serde_json::from_value(entity.clone())
                     .map_err(|e| Error::InvalidParams(e.to_string()))?;
-                self.upsert_class(e)
+                crate::Entity::Class(e)
             }
             EntityKind::Publication => {
                 let e: Publication = serde_json::from_value(entity.clone())
                     .map_err(|e| Error::InvalidParams(e.to_string()))?;
-                self.upsert_publication(e)
+                crate::Entity::Publication(e)
             }
             EntityKind::Bullet => {
                 let e: Bullet = serde_json::from_value(entity.clone())
                     .map_err(|e| Error::InvalidParams(e.to_string()))?;
-                self.upsert_bullet(e)
+                crate::Entity::Bullet(e)
             }
-        }
+        };
+        self.upsert_entity(parsed)
     }
 
     pub fn revert_revision(&self, id: i64) -> Result<Value> {

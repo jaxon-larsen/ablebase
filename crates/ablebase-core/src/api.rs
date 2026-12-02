@@ -1,6 +1,9 @@
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::command::{Command, LibraryExportParams, LibraryImportParams};
 use crate::config::Config;
 use crate::db::Db;
 use crate::error::{Error, Result};
@@ -62,6 +65,17 @@ impl Response {
             }),
         }
     }
+
+    /// Shared envelope + process exit code for CLI / JSON hosts.
+    pub fn from_result(id: Option<String>, res: std::result::Result<Value, Error>) -> (Self, i32) {
+        match res {
+            Ok(v) => (Self::ok(id, v), 0),
+            Err(e) => {
+                let code = e.exit_code();
+                (Self::err(id, &e), code)
+            }
+        }
+    }
 }
 
 pub struct App {
@@ -81,30 +95,100 @@ impl App {
         if req.schema_version != SCHEMA_VERSION {
             return Err(Error::UnsupportedSchema(req.schema_version));
         }
-        match req.command.as_str() {
-            "entity.get" => self.entity_get(&req.params),
-            "entity.list" => self.entity_list(&req.params),
-            "entity.upsert" => self.entity_upsert(&req.params),
-            "entity.delete" => self.entity_delete(&req.params),
-            "link.list" => self.link_list(&req.params),
-            "link.upsert" => self.link_upsert(&req.params),
-            "link.delete" => self.link_delete(&req.params),
-            "job.upsert" => self.job_upsert(&req.params),
-            "job.get" => self.job_get(&req.params),
-            "job.list" => self.job_list(),
-            "score" => self.score(&req.params),
-            "selection.get" => self.selection_get(&req.params),
-            "selection.list" => self.selection_list(),
-            "selection.patch" => self.selection_patch(&req.params),
-            "resume.edit" => self.resume_edit(&req.params),
-            "validate" => self.validate(&req.params),
-            "revision.list" => self.revision_list(&req.params),
-            "revision.revert" => self.revision_revert(&req.params),
-            "settings.get" => self.settings_get(),
-            "settings.set" => self.settings_set(&req.params),
-            "settings.preset" => self.settings_preset(&req.params),
-            other => Err(Error::UnknownCommand(other.into())),
+        let cmd = Command::parse(&req.command, &req.params)?;
+        self.execute(cmd)
+    }
+
+    /// Run a parsed command. Host-only commands (`pack` / `render` / `site.export`)
+    /// must go through `ablebase_build::handle_request`.
+    pub fn execute(&mut self, cmd: Command) -> Result<Value> {
+        match cmd {
+            Command::EntityGet(p) => self.entity_get(&p),
+            Command::EntityList(p) => self.entity_list(&p),
+            Command::EntityUpsert(p) => self.entity_upsert(&p),
+            Command::EntityDelete(p) => self.entity_delete(&p),
+            Command::LinkList(p) => self.link_list(&p),
+            Command::LinkUpsert(p) => self.link_upsert(&p),
+            Command::LinkDelete(p) => self.link_delete(&p),
+            Command::JobUpsert(p) => self.job_upsert(&p),
+            Command::JobGet(p) => self.job_get(&p),
+            Command::JobList => self.job_list(),
+            Command::Score(p) => self.score(&p),
+            Command::SelectionGet(p) => self.selection_get(&p),
+            Command::SelectionList => self.selection_list(),
+            Command::SelectionPatch(p) => self.selection_patch(&p),
+            Command::SelectionEvidence(p) => self.selection_evidence(&p),
+            Command::SelectionApplyEvidence(p) => self.selection_apply_evidence(&p),
+            Command::ResumeEdit(p) => self.resume_edit(&p),
+            Command::Validate(p) => self.validate(&p),
+            Command::LinksCheck(p) => self.links_check(&p),
+            Command::RevisionList(p) => self.revision_list(&p),
+            Command::RevisionRevert(p) => self.revision_revert(&p),
+            Command::SettingsGet => self.settings_get(),
+            Command::SettingsSet(p) => self.settings_set(&p),
+            Command::SettingsPreset(p) => self.settings_preset(&p),
+            Command::SettingsPatch(p) => self.settings_patch(&p),
+            Command::SkillSetHeading(p) => self.skill_set_heading(&p),
+            Command::EntityKinds => self.entity_kinds(),
+            Command::LibraryExport(p) => self.library_export(&p),
+            Command::LibraryImport(p) => self.library_import(&p),
+            Command::Pack(_) | Command::Render(_) | Command::SiteExport(_) => {
+                Err(Error::UnknownCommand(
+                    "pack/render/site.export require ablebase_build::handle_request".into(),
+                ))
+            }
         }
+    }
+
+    fn entity_kinds(&self) -> Result<Value> {
+        Ok(json!({
+            "items": crate::form_schema::library_kind_descriptors(),
+        }))
+    }
+
+    fn selection_evidence(&self, params: &Value) -> Result<Value> {
+        let id = param_str(params, "id")?;
+        Ok(serde_json::to_value(crate::evidence::selection_evidence(
+            &self.db, id,
+        )?)?)
+    }
+
+    fn selection_apply_evidence(&self, params: &Value) -> Result<Value> {
+        let id = param_str(params, "id")?;
+        crate::evidence::apply_evidence(&self.db, id, params)
+    }
+
+    fn skill_set_heading(&self, params: &Value) -> Result<Value> {
+        let skill_id = param_str(params, "skill_id")?;
+        let heading = match params.get("heading") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.as_str()),
+            Some(_) => {
+                return Err(Error::InvalidParams(
+                    "heading must be a string or null".into(),
+                ))
+            }
+        };
+        crate::evidence::skill_set_heading(&self.db, skill_id, heading)
+    }
+
+    fn settings_patch(&self, params: &Value) -> Result<Value> {
+        crate::evidence::settings_patch(&self.db, params)
+    }
+
+    fn library_export(&self, params: &LibraryExportParams) -> Result<Value> {
+        crate::interchange::export_zip(&self.db, Path::new(&params.path), params.include_jobs)?;
+        Ok(json!({ "path": params.path }))
+    }
+
+    fn library_import(&self, params: &LibraryImportParams) -> Result<Value> {
+        let upserted = crate::interchange::import_zip(
+            &self.db,
+            Path::new(&params.path),
+            params.mode,
+            params.include_settings,
+        )?;
+        Ok(json!({ "upserted": upserted }))
     }
 
     fn validate(&self, params: &Value) -> Result<Value> {
@@ -115,6 +199,20 @@ impl App {
             .unwrap_or(false);
         let result = crate::validate::validate_selection(&self.db, selection_id, strict)?;
         Ok(serde_json::to_value(result)?)
+    }
+
+    fn links_check(&self, params: &Value) -> Result<Value> {
+        let selection_id = params.get("selection_id").and_then(|v| v.as_str());
+        let include_excluded = params
+            .get("include_excluded")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let strict = params
+            .get("strict")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let report = crate::links::check_links(&self.db, selection_id, include_excluded, strict)?;
+        Ok(serde_json::to_value(report)?)
     }
 
     fn revision_list(&self, params: &Value) -> Result<Value> {
@@ -194,19 +292,7 @@ impl App {
     fn entity_get(&self, params: &Value) -> Result<Value> {
         let kind = param_kind(params)?;
         let id = param_str(params, "id")?;
-        let v = match kind {
-            EntityKind::Profile => serde_json::to_value(self.db.get_profile()?)?,
-            EntityKind::Experience => serde_json::to_value(self.db.get_experience(id)?)?,
-            EntityKind::Education => serde_json::to_value(self.db.get_education(id)?)?,
-            EntityKind::Project => serde_json::to_value(self.db.get_project(id)?)?,
-            EntityKind::Skill => serde_json::to_value(self.db.get_skill(id)?)?,
-            EntityKind::Award => serde_json::to_value(self.db.get_award(id)?)?,
-            EntityKind::Certification => serde_json::to_value(self.db.get_certification(id)?)?,
-            EntityKind::Class => serde_json::to_value(self.db.get_class(id)?)?,
-            EntityKind::Publication => serde_json::to_value(self.db.get_publication(id)?)?,
-            EntityKind::Bullet => serde_json::to_value(self.db.get_bullet(id)?)?,
-        };
-        Ok(v)
+        self.db.get_entity(kind, id)?.to_value()
     }
 
     fn entity_list(&self, params: &Value) -> Result<Value> {
@@ -317,58 +403,7 @@ impl App {
         let id = param_str(params, "id")?;
         self.db.with_immediate_tx(|| {
             let mut sel = self.db.get_selection(id)?;
-            let include = params.get("include");
-            if let Some(typed) = include.filter(|value| value.is_object()) {
-                let typed: Included = serde_json::from_value(typed.clone())
-                    .map_err(|e| Error::InvalidParams(e.to_string()))?;
-                for (current, added) in [
-                    (&mut sel.included.entities, typed.entities),
-                    (&mut sel.included.bullets, typed.bullets),
-                    (&mut sel.included.skills, typed.skills),
-                ] {
-                    for id in added {
-                        if !current.contains(&id) {
-                            current.push(id);
-                        }
-                    }
-                }
-            } else if let Some(inc) = include.and_then(Value::as_array) {
-                for item in inc {
-                    if let Some(s) = item.as_str() {
-                        if s.contains(':') {
-                            if !sel.included.bullets.iter().any(|b| b == s) {
-                                sel.included.bullets.push(s.to_string());
-                            }
-                        } else if s.starts_with("skills/")
-                            || s.contains("/skills/")
-                            || s.starts_with("tools/")
-                            || s.contains("/tools/")
-                        {
-                            if !sel.included.skills.iter().any(|b| b == s) {
-                                sel.included.skills.push(s.to_string());
-                            }
-                        } else if !sel.included.entities.iter().any(|b| b == s) {
-                            sel.included.entities.push(s.to_string());
-                        }
-                    }
-                }
-            }
-            if let Some(exc) = params.get("exclude").and_then(|v| v.as_array()) {
-                for item in exc {
-                    if let Some(s) = item.as_str() {
-                        sel.included.bullets.retain(|b| b != s);
-                        sel.included.skills.retain(|b| b != s);
-                        sel.included.entities.retain(|b| b != s);
-                    }
-                }
-            }
-            if let Some(unhide) = params.get("unhide").and_then(Value::as_array) {
-                sel.presentation.hidden.retain(|id| {
-                    !unhide
-                        .iter()
-                        .any(|value| value.as_str() == Some(id.as_str()))
-                });
-            }
+            crate::evidence::apply_selection_patch_fields(&mut sel, params)?;
             let pinned = &mut sel.presentation.pinned_bullets;
             pinned.retain(|id| sel.included.bullets.contains(id));
             if let Some(pin_bullets) = params.get("pin_bullets").and_then(Value::as_array) {
@@ -438,7 +473,7 @@ impl App {
                     let new_text = text.as_deref().ok_or_else(|| {
                         Error::InvalidParams("library scope requires text/value".into())
                     })?;
-                    let (lib_kind, lib_id) = infer_library_target(target)?;
+                    let (lib_kind, lib_id) = crate::entity::infer_library_target(target)?;
                     let old_json = self.db.snapshot_entity_json(lib_kind, lib_id)?;
                     apply_library_edit(&self.db, target, field, new_text)?;
                     let new_json = self.db.snapshot_entity_json(lib_kind, lib_id)?;
@@ -472,34 +507,6 @@ impl App {
     }
 }
 
-fn infer_library_target(target: &str) -> Result<(EntityKind, &str)> {
-    if target.contains(':') {
-        Ok((EntityKind::Bullet, target))
-    } else if target.starts_with("skills/") || target.starts_with("tools/") {
-        Ok((EntityKind::Skill, target))
-    } else if target.starts_with("experience/") {
-        Ok((EntityKind::Experience, target))
-    } else if target.starts_with("projects/") || target.starts_with("project/") {
-        Ok((EntityKind::Project, target))
-    } else if target.starts_with("education/") {
-        Ok((EntityKind::Education, target))
-    } else if target.starts_with("awards/") || target.starts_with("award/") {
-        Ok((EntityKind::Award, target))
-    } else if target.starts_with("certifications/") || target.starts_with("certification/") {
-        Ok((EntityKind::Certification, target))
-    } else if target.starts_with("classes/") || target.starts_with("class/") {
-        Ok((EntityKind::Class, target))
-    } else if target.starts_with("publications/") || target.starts_with("publication/") {
-        Ok((EntityKind::Publication, target))
-    } else if target == "profile" || target.starts_with("profile.") {
-        Ok((EntityKind::Profile, "profile"))
-    } else {
-        Err(Error::InvalidParams(format!(
-            "cannot library-edit target: {target}"
-        )))
-    }
-}
-
 fn infer_edit_field(target: &str) -> &'static str {
     if target == "section_order" || target.starts_with("section_order") {
         "section_order"
@@ -515,9 +522,9 @@ fn infer_edit_field(target: &str) -> &'static str {
         }
     } else if target.starts_with("skill_category:") {
         "skill_category"
-    } else if target.contains(':') {
+    } else if crate::BulletRef::entity_id_of(target).is_some() {
         "text"
-    } else if target.starts_with("skills/") || target.starts_with("tools/") {
+    } else if EntityKind::Skill.id_matches(target) {
         "name"
     } else {
         "text"
@@ -639,95 +646,7 @@ fn apply_once_edit(
 
 fn apply_library_edit(db: &crate::Db, target: &str, field: &str, new_text: &str) -> Result<()> {
     let new_text = require_non_blank(Some(new_text), "library scope requires text/value")?;
-    if target.contains(':') {
-        // bullet
-        let mut b = db.get_bullet(target)?;
-        b.text = new_text.to_string();
-        db.upsert_bullet(b)?;
-        return Ok(());
-    }
-    if target.starts_with("skills/") || target.starts_with("tools/") {
-        let mut s = db.get_skill(target)?;
-        match field {
-            "name" | "text" => s.name = new_text.to_string(),
-            other => {
-                return Err(Error::InvalidParams(format!(
-                    "library skill edit field must be name, got {other}"
-                )));
-            }
-        }
-        db.upsert_skill(s)?;
-        return Ok(());
-    }
-    if target.starts_with("experience/") {
-        let mut e = db.get_experience(target)?;
-        e.title = new_text.to_string();
-        db.upsert_experience(e)?;
-        return Ok(());
-    }
-    if target.starts_with("projects/") || target.starts_with("project/") {
-        let mut p = db.get_project(target)?;
-        p.name = new_text.to_string();
-        db.upsert_project(p)?;
-        return Ok(());
-    }
-    if target.starts_with("education/") {
-        let mut e = db.get_education(target)?;
-        e.institution = new_text.to_string();
-        db.upsert_education(e)?;
-        return Ok(());
-    }
-    if target.starts_with("awards/") || target.starts_with("award/") {
-        let mut a = db.get_award(target)?;
-        a.name = new_text.to_string();
-        db.upsert_award(a)?;
-        return Ok(());
-    }
-    if target.starts_with("certifications/") || target.starts_with("certification/") {
-        let mut c = db.get_certification(target)?;
-        c.name = new_text.to_string();
-        db.upsert_certification(c)?;
-        return Ok(());
-    }
-    if target.starts_with("classes/") || target.starts_with("class/") {
-        let mut c = db.get_class(target)?;
-        c.name = new_text.to_string();
-        db.upsert_class(c)?;
-        return Ok(());
-    }
-    if target.starts_with("publications/") || target.starts_with("publication/") {
-        let mut p = db.get_publication(target)?;
-        p.title = new_text.to_string();
-        db.upsert_publication(p)?;
-        return Ok(());
-    }
-    if target == "profile" || target.starts_with("profile.") {
-        let mut p = db.get_profile().unwrap_or(Profile {
-            id: "profile".into(),
-            full_name: "Candidate".into(),
-            headline: None,
-            email: None,
-            phone: None,
-            location: None,
-            links: serde_json::json!({}),
-            summary: None,
-            updated_at: String::new(),
-        });
-        if target == "profile" || target == "profile.full_name" {
-            p.full_name = new_text.to_string();
-        } else if target == "profile.summary" {
-            p.summary = Some(new_text.to_string());
-        } else {
-            return Err(Error::InvalidParams(format!(
-                "unsupported profile target: {target}"
-            )));
-        }
-        db.upsert_profile(p)?;
-        return Ok(());
-    }
-    Err(Error::InvalidParams(format!(
-        "cannot library-edit target: {target}"
-    )))
+    db.apply_entity_primary_edit(target, field, &new_text)
 }
 
 fn param_kind(params: &Value) -> Result<EntityKind> {
@@ -752,6 +671,72 @@ impl From<serde_json::Error> for Error {
 mod tests {
     use super::*;
     use crate::db::Db;
+
+    #[test]
+    fn entity_kinds_and_skill_heading_and_settings_patch() {
+        let mut app = App {
+            db: Db::open_in_memory().unwrap(),
+        };
+        let kinds = app
+            .handle(Request {
+                schema_version: SCHEMA_VERSION,
+                id: None,
+                command: "entity.kinds".into(),
+                params: json!({}),
+            })
+            .unwrap();
+        let items = kinds["items"].as_array().unwrap();
+        assert!(items.iter().any(|k| k["kind"] == "skill"));
+        assert!(
+            items.iter().find(|k| k["kind"] == "experience").unwrap()["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["name"] == "title")
+        );
+
+        app.handle(Request {
+            schema_version: SCHEMA_VERSION,
+            id: None,
+            command: "entity.upsert".into(),
+            params: json!({
+                "kind": "skill",
+                "entity": { "id": "skills/lang/rust", "name": "Rust", "skill_kind": "skill" }
+            }),
+        })
+        .unwrap();
+        let set = app
+            .handle(Request {
+                schema_version: SCHEMA_VERSION,
+                id: None,
+                command: "skill.set_heading".into(),
+                params: json!({ "skill_id": "skills/lang/rust", "heading": "Languages" }),
+            })
+            .unwrap();
+        assert_eq!(set["heading"], "Languages");
+        let settings = app
+            .handle(Request {
+                schema_version: SCHEMA_VERSION,
+                id: None,
+                command: "settings.get".into(),
+                params: json!({}),
+            })
+            .unwrap();
+        assert_eq!(
+            settings["presentation"]["skill_heading_overrides"]["skills/lang/rust"],
+            "Languages"
+        );
+
+        let patched = app
+            .handle(Request {
+                schema_version: SCHEMA_VERSION,
+                id: None,
+                command: "settings.patch".into(),
+                params: json!({ "render": { "accent_color": "#112233" } }),
+            })
+            .unwrap();
+        assert_eq!(patched["render"]["accent_color"], "#112233");
+    }
 
     #[test]
     fn upsert_cert_omits_timestamps() {
