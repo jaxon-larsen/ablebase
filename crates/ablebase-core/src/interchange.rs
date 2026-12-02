@@ -188,12 +188,13 @@ impl Db {
                 self.upsert_entity_link(l.clone())?;
                 n += 1;
             }
+            let preserve_updated_at = mode == ImportMode::Replace;
             for e in &bundle.jobs {
-                self.upsert_job(e.clone())?;
+                self.write_job(e.clone(), preserve_updated_at)?;
                 n += 1;
             }
             for e in &bundle.selections {
-                self.upsert_selection(e.clone())?;
+                self.write_selection(e.clone(), preserve_updated_at)?;
                 n += 1;
             }
             if let Some(pre) = pre_replace_json {
@@ -482,5 +483,62 @@ mod tests {
 
         import_zip(&db_merge, &path, ImportMode::Merge, Some(true)).unwrap();
         assert_eq!(db_merge.get_settings().unwrap(), settings);
+    }
+
+    #[test]
+    fn backup_restore_preserves_saved_job_and_draft_dates() {
+        let db = Db::open_in_memory().unwrap();
+        let job: Job = serde_json::from_value(serde_json::json!({
+            "id": "job/example",
+            "jd_text": "Data engineer",
+            "created_at": "2025-04-01T00:00:00Z"
+        }))
+        .unwrap();
+        let draft: Selection = serde_json::from_value(serde_json::json!({
+            "id": "selection/example",
+            "job_id": "job/example",
+            "label": "Reviewed draft",
+            "page_target": 1,
+            "included": {},
+            "presentation": { "file_kind": "docx" },
+            "created_at": "2025-04-02T00:00:00Z"
+        }))
+        .unwrap();
+        db.upsert_job(job).unwrap();
+        db.upsert_selection(draft).unwrap();
+        db.conn()
+            .execute_batch(
+                "UPDATE job SET updated_at = '2025-04-03T00:00:00Z';
+                 UPDATE selection SET updated_at = '2025-04-04T00:00:00Z';",
+            )
+            .unwrap();
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("backup.zip");
+        export_zip(&db, &path, true).unwrap();
+        let restored = Db::open_in_memory().unwrap();
+        import_zip(&restored, &path, ImportMode::Replace, Some(true)).unwrap();
+
+        let job = restored.get_job("job/example").unwrap();
+        let draft = restored.get_selection("selection/example").unwrap();
+        assert_eq!(job.created_at, "2025-04-01T00:00:00Z");
+        assert_eq!(draft.created_at, "2025-04-02T00:00:00Z");
+        assert_eq!(job.updated_at, "2025-04-03T00:00:00Z");
+        assert_eq!(draft.updated_at, "2025-04-04T00:00:00Z");
+        assert_eq!(draft.presentation.file_kind, Some(ResumeFileKind::Docx));
+
+        restored.upsert_job(job).unwrap();
+        restored.upsert_selection(draft).unwrap();
+        assert_ne!(
+            restored.get_job("job/example").unwrap().updated_at,
+            "2025-04-03T00:00:00Z"
+        );
+        assert_ne!(
+            restored
+                .get_selection("selection/example")
+                .unwrap()
+                .updated_at,
+            "2025-04-04T00:00:00Z"
+        );
     }
 }

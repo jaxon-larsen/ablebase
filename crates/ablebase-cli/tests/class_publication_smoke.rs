@@ -2,7 +2,7 @@ use ablebase_core::db::Db;
 use ablebase_core::models::{Bullet, Class, Job, Profile, Publication};
 use ablebase_core::scoring::score_job;
 use ablebase_optimize::pack_job;
-use ablebase_render::render_selection;
+use ablebase_render::{preview_docx, render_selection};
 use serde_json::json;
 
 #[test]
@@ -83,6 +83,12 @@ fn class_and_publication_score_pack_and_render_with_exclude_and_general_mode() {
     })
     .unwrap();
 
+    let mut retrieval_course = db.get_class("classes/cs3520").unwrap();
+    retrieval_course.id = "classes/cs4620".into();
+    retrieval_course.code = "CS 4620".into();
+    retrieval_course.name = "Vector Retrieval".into();
+    db.upsert_class(retrieval_course).unwrap();
+
     db.upsert_job(Job {
         id: "job/systems".into(),
         title: Some("Systems Engineer".into()),
@@ -132,6 +138,42 @@ fn class_and_publication_score_pack_and_render_with_exclude_and_general_mode() {
     let doc_map_json = serde_json::to_string(&rendered.document_map).unwrap();
     assert!(doc_map_json.contains("publications/vector-paper"));
     assert!(doc_map_json.contains("classes/cs3520"));
+
+    let word = preview_docx(&db, "selection/job/systems").expect("Word preview");
+    let class_rows: Vec<_> = word
+        .paragraphs
+        .iter()
+        .filter(|paragraph| {
+            paragraph.runs.iter().any(|run| {
+                run.block_id
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with("classes/"))
+            })
+        })
+        .collect();
+    assert_eq!(class_rows.len(), 1, "classes should share a Word paragraph");
+    let row_text: String = class_rows[0]
+        .runs
+        .iter()
+        .map(|run| run.text.as_str())
+        .collect();
+    assert_eq!(
+        row_text,
+        "CS 3520: Database Theory, CS 4620: Vector Retrieval"
+    );
+    let editable_classes: Vec<_> = word
+        .document_map
+        .iter()
+        .filter(|block| block.section == "classes" && block.kind == "entity")
+        .map(|block| (block.id.as_str(), block.text.as_str()))
+        .collect();
+    assert_eq!(
+        editable_classes,
+        vec![
+            ("classes/cs3520", "Database Theory"),
+            ("classes/cs4620", "Vector Retrieval"),
+        ]
+    );
 
     // General mode scores non-excluded classes and publications uniformly and still omits excluded ones.
     db.upsert_job(Job {

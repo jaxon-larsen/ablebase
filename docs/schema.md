@@ -266,4 +266,4 @@ CREATE INDEX idx_library_revision_target ON library_revision(target_id);
 
 ## Zip Interchange
 
-`library.export` / `library.import` read and write zip archives (`format_version: 1`, manifest `ablebase-library.json`) containing all library entities, `bullets`, `links`, optional `settings`, and optional `jobs` + `selections`. Imports validate the full bundle upfront and execute inside a SQLite savepoint (`merge` upserts by slug; `replace` clears and repopulates tables atomically).
+`library.export` / `library.import` read and write zip archives (`format_version: 1`, manifest `ablebase-library.json`) containing all library entities, `bullets`, `links`, optional `settings`, and optional `jobs` + `selections`. Imports parse the manifest before writing and apply changes atomically in a SQLite transaction. `merge` upserts by slug. `replace` clears and repopulates the library and preserves the archived update dates for jobs and selections when present.

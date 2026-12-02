@@ -99,6 +99,12 @@ export type RenderResult = {
   svg?: string;
 };
 
+type PdfSaveResult = {
+  page_count: number;
+  overflow_pages: number;
+  trimmed: string[];
+};
+
 export type DocxPreview = {
   paragraphs: {
     kind: "title" | "contact" | "heading" | "entry" | "detail" | "bullet" | "body";
@@ -184,7 +190,7 @@ export async function previewDocx(selectionId: string): Promise<DocxPreview> {
   return tauriInvoke("preview_docx", { selectionId });
 }
 
-export async function saveResume(selectionId: string, path: string, fileKind: ResumeFileKind): Promise<number | null> {
+export async function saveResume(selectionId: string, path: string, fileKind: ResumeFileKind): Promise<PdfSaveResult | null> {
   return tauriInvoke("save_resume", { selectionId, path, fileKind });
 }
 

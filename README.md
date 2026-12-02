@@ -62,4 +62,4 @@ Set `ABLEBASE_LEXICAL_ONLY=1` to skip loading the ONNX embedding model in offlin
 
 Rust workspace (`ablebase-core`, `ablebase-optimize`, `ablebase-render`, `ablebase-cli`, `apps/desktop`) · SQLite · Typst 0.15 · Tauri 2 + SvelteKit
 
-[Architecture & config](docs/architecture.md) · [Schema](docs/schema.md) · [Scoring](docs/scoring.md) · [Packer](docs/packer.md) · [CLI & JSON API](docs/cli.md)
+[Architecture & config](docs/architecture.md) · [Schema](docs/schema.md) · [Scoring](docs/scoring.md) · [Packer](docs/packer.md) · [CLI & JSON API](docs/cli.md) · [Potential upgrades](docs/upgrades.md)

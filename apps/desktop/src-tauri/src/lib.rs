@@ -186,21 +186,28 @@ fn save_resume(
     selection_id: String,
     path: String,
     file_kind: ResumeFileKind,
-) -> Result<Option<usize>, String> {
+) -> Result<Option<ablebase_render::FitReport>, String> {
     with_app(&state, |h| {
-        let path = Path::new(&path);
-        match file_kind {
-            ResumeFileKind::Pdf => Ok(Some(ablebase_render::render_to_pdf_file(
-                &h.app.db,
-                &selection_id,
-                path,
-            )?)),
-            ResumeFileKind::Docx => {
-                ablebase_render::render_to_docx_file(&h.app.db, &selection_id, path)?;
-                Ok(None)
-            }
-        }
+        save_resume_file(&h.app.db, &selection_id, Path::new(&path), file_kind)
     })
+}
+
+fn save_resume_file(
+    db: &ablebase_core::Db,
+    selection_id: &str,
+    path: &Path,
+    file_kind: ResumeFileKind,
+) -> ablebase_core::Result<Option<ablebase_render::FitReport>> {
+    match file_kind {
+        ResumeFileKind::Pdf => {
+            ablebase_render::render_to_pdf_file_with_options(db, selection_id, path, false)
+                .map(Some)
+        }
+        ResumeFileKind::Docx => {
+            ablebase_render::render_to_docx_file(db, selection_id, path)?;
+            Ok(None)
+        }
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -238,4 +245,69 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running ablebase desktop");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_pdf_reports_evidence_trimmed_from_word_draft() {
+        let out = tempfile::tempdir().unwrap();
+        let mut handle = open_handle(Some(&out.path().join("library.db"))).unwrap();
+        for line in include_str!("../../../../fixtures/demo/seed.jsonl").lines() {
+            handle
+                .app
+                .handle(serde_json::from_str(line).unwrap())
+                .unwrap();
+        }
+
+        let selection_id = "selection/overflow";
+        let trimmed_bullet = "experience/northwind:1";
+        handle
+            .app
+            .db
+            .upsert_selection(ablebase_core::Selection {
+                id: selection_id.into(),
+                job_id: "job/demo-data-engineer".into(),
+                label: None,
+                page_target: 1.0,
+                included: ablebase_core::Included {
+                    section_order: vec!["experience".into()],
+                    entities: vec!["experience/northwind".into()],
+                    bullets: vec!["experience/northwind:0".into(), trimmed_bullet.into()],
+                    skills: vec![],
+                },
+                score_snapshot: None,
+                presentation: ablebase_core::PresentationOverrides {
+                    file_kind: Some(ResumeFileKind::Docx),
+                    ..Default::default()
+                },
+                created_at: String::new(),
+                updated_at: String::new(),
+            })
+            .unwrap();
+        handle
+            .app
+            .handle(Request {
+                schema_version: SCHEMA_VERSION,
+                id: None,
+                command: "resume.edit".into(),
+                params: json!({
+                    "selection_id": selection_id,
+                    "target": trimmed_bullet,
+                    "scope": "once",
+                    "text": "An edited evidence bullet. ".repeat(450),
+                }),
+            })
+            .unwrap();
+
+        let path = out.path().join("resume.pdf");
+        let report = save_resume_file(&handle.app.db, selection_id, &path, ResumeFileKind::Pdf);
+        let response = serde_json::to_value(report.unwrap()).unwrap();
+        assert!(std::fs::read(path).unwrap().starts_with(b"%PDF-"));
+        assert_eq!(response["page_count"], 1);
+        assert_eq!(response["overflow_pages"], 0);
+        assert_eq!(response["trimmed"], json!([trimmed_bullet]));
+    }
 }

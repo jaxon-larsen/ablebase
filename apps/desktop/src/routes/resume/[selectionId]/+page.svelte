@@ -234,17 +234,23 @@
         error = "Choose a filename ending in " + extension + ".";
         return;
       }
-      const pages = await saveResume(selectionId, path, kind);
-      if (kind === "pdf") {
-        if (fileKind === "docx" && word && pages !== null && pages > Math.ceil(word.page_target)) {
-          status = `PDF saved (${pages} pages — Word draft exceeded ${word.page_target} page target).`;
-        } else if (pages !== null) {
-          status = `PDF saved (${pages} ${pages === 1 ? "page" : "pages"}).`;
-        } else {
-          status = "PDF saved.";
-        }
-      } else {
-        status = "Word document saved.";
+      const report = await saveResume(selectionId, path, kind);
+      if (!report) {
+        status = fileKind === "pdf"
+          ? "Word document saved. Word may use more pages than the PDF preview."
+          : "Word document saved.";
+        return;
+      }
+
+      const pages = report.page_count;
+      const omitted = report.trimmed.length;
+      const overflow = report.overflow_pages;
+      status = `PDF saved (${pages} ${pages === 1 ? "page" : "pages"}).`;
+      if (omitted > 0) {
+        status += ` Omitted ${omitted} ${omitted === 1 ? "item" : "items"} during export.`;
+      }
+      if (overflow > 0) {
+        status += ` Exceeds the page target by ${overflow} ${overflow === 1 ? "page" : "pages"}.`;
       }
     } catch (e) {
       error = String(e);

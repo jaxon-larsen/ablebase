@@ -1896,31 +1896,32 @@ fn write_classes_section(
         return Ok(());
     }
     emit_section_heading("classes", prefs, out, map, word);
-    let items: Vec<String> = classes
-        .iter()
-        .map(|cls| {
-            let name = resolve_text(presentation, &cls.id, &cls.name).to_string();
-            let label = if cls.code.trim().is_empty() {
-                name.clone()
-            } else {
-                format!("{}: {name}", cls.code)
-            };
-            push_block(map, &cls.id, "entity", "classes", &name);
-            if word.0.is_some() {
-                let mut runs = Vec::new();
-                if !cls.code.trim().is_empty() {
-                    runs.push(TextRun::new(&format!("{}: ", cls.code), None));
-                }
-                runs.push(TextRun::new(&name, Some(&cls.id)));
-                word.line(WordKind::Body, runs);
+    let mut items = Vec::with_capacity(classes.len());
+    let mut word_runs = Vec::new();
+    for cls in &classes {
+        let name = resolve_text(presentation, &cls.id, &cls.name);
+        let prefix = if cls.code.trim().is_empty() {
+            String::new()
+        } else {
+            format!("{}: ", cls.code)
+        };
+        push_block(map, &cls.id, "entity", "classes", name);
+        if word.0.is_some() {
+            if !word_runs.is_empty() {
+                word_runs.push(TextRun::new(", ", None));
             }
-            format!(
-                "#block-link(\"{}\", [{}])",
-                escape_typst_string(&cls.id),
-                escape_typst(&label)
-            )
-        })
-        .collect();
+            if !prefix.is_empty() {
+                word_runs.push(TextRun::new(&prefix, None));
+            }
+            word_runs.push(TextRun::new(name, Some(&cls.id)));
+        }
+        items.push(format!(
+            "#block-link(\"{}\", [{}])",
+            escape_typst_string(&cls.id),
+            escape_typst(&format!("{prefix}{name}"))
+        ));
+    }
+    word.line(WordKind::Body, word_runs);
     out.push_str(&format!("#text(size: 10pt)[{}]\n\n", items.join(", ")));
     Ok(())
 }

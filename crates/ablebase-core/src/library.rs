@@ -951,12 +951,18 @@ impl Db {
         Ok(())
     }
 
-    pub fn upsert_job(&self, mut j: Job) -> Result<String> {
+    pub fn upsert_job(&self, job: Job) -> Result<String> {
+        self.write_job(job, false)
+    }
+
+    pub(crate) fn write_job(&self, mut j: Job, preserve_updated_at: bool) -> Result<String> {
         let now = now_iso();
         if j.created_at.is_empty() {
             j.created_at = now.clone();
         }
-        j.updated_at = now;
+        if !preserve_updated_at || j.updated_at.is_empty() {
+            j.updated_at = now;
+        }
         if j.mode.is_empty() {
             j.mode = "job".into();
         }
@@ -1002,12 +1008,22 @@ impl Db {
             .ok_or_else(|| Error::NotFound(format!("job:{id}")))
     }
 
-    pub fn upsert_selection(&self, mut s: Selection) -> Result<String> {
+    pub fn upsert_selection(&self, selection: Selection) -> Result<String> {
+        self.write_selection(selection, false)
+    }
+
+    pub(crate) fn write_selection(
+        &self,
+        mut s: Selection,
+        preserve_updated_at: bool,
+    ) -> Result<String> {
         let now = now_iso();
         if s.created_at.is_empty() {
             s.created_at = now.clone();
         }
-        s.updated_at = now;
+        if !preserve_updated_at || s.updated_at.is_empty() {
+            s.updated_at = now;
+        }
         let included = serde_json::to_string(&s.included).unwrap_or_else(|_| "{}".into());
         let score = s
             .score_snapshot
