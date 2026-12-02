@@ -3,9 +3,12 @@
 Ablebase is a **local evidence library** and **tailored resume builder**:
 
 - **Library (`ablebase-core`):** SQLite-backed evidence store (`profile`, `experience`, `education`, `project`, `skill`, `award`, `certification`, `class`, `publication`, `bullet`, `entity_link`), zip interchange (`library.export` / `library.import`), and public portfolio snapshot export (`site.export`).
+- **Entity identity (`ablebase-core::entity`):** `EntityKind::from_id` / `id_matches`, `BulletRef` (`entity:position`), and `Entity` primary/scoring text — one seam for kind↔prefix ladders used by API, scoring, pack, and render.
+- **Persistence:** `Db::record_render` owns the `render` table; `conn()` is crate-private. Job/selection lists live in `library.rs` with shared row mappers.
+- **Rules (`RuleContext`):** One load from `LibrarySettings` + selection presentation drives pack gates, fit prune/fill, and `validate` / `require_ok` so the three paths agree.
 - **Scoring (`ablebase-core`):** Hybrid lexical + `all-MiniLM-L6-v2` relevance ranking against job descriptions ([scoring.md](scoring.md)).
 - **Packer (`ablebase-optimize`):** Calibrated greedy page-budget selection emitting `selection` rows ([packer.md](packer.md)).
-- **Render (`ablebase-render`):** Typst compiles PDFs and SVG previews. The Word exporter uses the same selected evidence and presentation overrides to create editable DOCX files. Word determines DOCX pagination.
+- **Render (`ablebase-render`):** Builds a format-neutral `ResumeDocument` once (`document`), then sinks to Typst PDF/SVG (`typst`) and OOXML DOCX (`docx`); `fit` owns closed-loop page fitting and `output` owns public render entry points. Word determines DOCX pagination.
 - **Automation (`ablebase-cli`):** JSON stdin/stdout API plus thin subcommand wrappers ([cli.md](cli.md)).
 - **Desktop (`apps/desktop`):** Tauri 2 + SvelteKit shell calling the same engine.
 
@@ -13,21 +16,29 @@ Ablebase is a **local evidence library** and **tailored resume builder**:
 flowchart TB
   Desktop[Tauri + SvelteKit UI]
   CLI[ablebase-cli]
+  Build[ablebase-build]
   Core[ablebase-core]
   Opt[ablebase-optimize]
   Rend[ablebase-render]
   DB[(SQLite library.db)]
 
+  Desktop --> Build
   Desktop --> Core
   Desktop --> Opt
   Desktop --> Rend
+  CLI --> Build
   CLI --> Core
-  CLI --> Opt
-  CLI --> Rend
+  Build --> Core
+  Build --> Opt
+  Build --> Rend
   Core --> DB
   Opt --> Core
   Rend --> Core
 ```
+
+- **Build (`ablebase-build`):** Shared `build_resume` orchestration — job resolve/upsert, pack, optional PDF fit, dropped/trimmed merge — used by Desktop and CLI. Also owns unified JSON protocol dispatch (`handle_request` / `dispatch`) for `pack`, `render`, `site.export`, plus core commands.
+- **Protocol (`ablebase-core::command`):** Typed `Command` + params (`PackParams`, `RenderParams`, …). CLI JSON and Tauri `api` share one dispatch path.
+- **Desktop seams:** `entity.kinds` form descriptors; `selection.evidence` / `selection.apply_evidence` (eligibility + pin coupling); `skill.set_heading` (used by `EntityForm`) and `settings.patch` (partial settings updates).
 
 ## Resume Data Flow
 

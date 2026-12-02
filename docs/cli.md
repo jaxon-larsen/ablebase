@@ -14,10 +14,11 @@ Human subcommands wrap the same handlers:
 
 ```text
 ablebase score --job <id>
-ablebase pack [--job <id>] [--pages 1] [--selection <id>] [--general] [--density compact|standard|spacious] [--label <str>] [--format pdf|docx]
+ablebase pack [--job <id>] [--pages 1] [--selection <id>] [--general] [--density compact|standard|spacious] [--label <str>] [--format pdf|docx] [--no-rules | --enforce-rules]
 ablebase render --selection <id> [--out <dir>] [--format pdf|docx] [--no-trim]
 ablebase edit --selection <id> --target <ref> --scope once|library [--text <str>] [--field <name>] [--confirm-library] [--render] [--format pdf|docx] [--out <dir>]
-ablebase validate --selection <id> [--strict]
+ablebase validate --selection <id> [--strict] [--check-links]
+ablebase check-links [--selection <id>] [--include-excluded] [--strict]
 ablebase revision list [--target <id>] [--limit 50]
 ablebase revision revert --id <revision_id>
 ablebase export-site --out <json-or-site-root> [--include-excluded] [--resume <selection_id>=<dest_path>]...
@@ -58,7 +59,9 @@ Error: `{ "schema_version": 1, "id": "req-1", "ok": false, "error": { "code": "n
 | `library.import` | `path`, `mode` (`merge` \| `replace`, default `merge`), optional `include_settings` (bool) | `{ "upserted": n }` |
 | `settings.get` | _(none)_ | current DB `LibrarySettings` |
 | `settings.set` | `settings` (full `LibrarySettings` object) | updated `LibrarySettings` |
+| `settings.patch` | partial `LibrarySettings` fields (shallow-merged objects) | updated `LibrarySettings` |
 | `settings.preset` | `preset` (`"neutral"` \| `"tech-starter"`) | updated `LibrarySettings` |
+| `skill.set_heading` | `skill_id`, `heading` (string or `null` to clear) | `{ skill_id, heading, skill_headings, skill_heading_overrides }` |
 | `site.export` | `out` (JSON path or site root), optional `include_excluded` (bool), optional `resumes` (`[{ selection_id, pdf_path \| path }]`) | `{ "json_path": "...", "entity_count": n, "has_profile": bool, "pdfs": [...] }` (supports `.pdf` and `.docx` targets with `sha256`) |
 | `revision.list` | optional `target_id`, optional `limit` (default `50`) | `{ "items": [...] }` |
 | `revision.revert` | `id` (integer revision id) | `{ "reverted": id, "action": "...", "target_kind": "...", "target_id": "..." }` |
@@ -71,6 +74,7 @@ Kinds: `experience`, `education`, `project`, `skill`, `award`, `certification`, 
 
 | Command | Params | Result |
 |---|---|---|
+| `entity.kinds` | _(none)_ | `{ "items": [KindDescriptor…] }` form field maps for Desktop |
 | `entity.get` | `kind`, `id` | entity object |
 | `entity.list` | `kind`, optional filters | `{ "items": [...] }` |
 | `entity.upsert` | `kind`, `entity` (`id` fixed to `"profile"` for profile) | `{ "id": "..." }` |
@@ -91,14 +95,17 @@ Entity JSON uses [schema.md](schema.md) field names in snake_case with friendly 
 | `selection.list` | _(none)_ | `{ "items": [...] }` |
 | `selection.get` | `id` | selection object (includes `presentation`) |
 | `selection.patch` | `id`, optional `include` (ID list or `{ entities, bullets, skills }` lists), `exclude` / `unhide` (ID lists), `pin_bullets`, `pin_entities` | updated selection |
+| `selection.evidence` | `id` | evidence picker catalog (`included_ids`, section/group/choice tree with eligibility) |
+| `selection.apply_evidence` | `id`, `include` / `exclude` / `unhide` (same shape as patch) | updated selection (pins newly included bullets/entities) |
 | `score` | `job_id` | `ScoreResult` ([scoring.md](scoring.md)) |
-| `pack` | `job_id` (optional with `general: true`), optional `general`, `page_target`, `selection_id`, `density`, `label`, `file_kind` | `PackResult` (includes `trimmed`, `overflow_pages`, `fill_ratio`) |
+| `pack` | `job_id` (optional with `general: true`), optional `general`, `page_target`, `selection_id`, `density`, `label`, `file_kind`, `enforce_rules` (bool) | `PackResult` (includes `trimmed`, `overflow_pages`, `fill_ratio`) |
 | `resume.edit` | `selection_id`, `target`, `scope` (`once` \| `library`), optional `text` / `value`, optional `field`, `confirm_library` (required `true` for `library`) | `{ "selection", "scope", "target", "field" }` |
 | `validate` | `selection_id`, optional `strict` (bool) | `{ "ok", "selection_id", "enforced", "errors", "warnings" }` |
+| `links.check` | optional `selection_id`, optional `include_excluded` (bool), optional `strict` (bool) | `{ "ok", "checked", "broken", "inconclusive", "items": [...] }` |
 | `render` | `selection_id`, optional `out_dir` (default `output`; `--out` in CLI), optional `format` (`pdf` \| `docx`), optional `no_trim` (bool) | PDF returns `{ "render_id", "pdf_path", "page_count", "overflow_pages", "fill_ratio", "trimmed", "pdf_bytes", "pdf_sha256", "document_map", "document_map_path" }`. DOCX returns `{ "render_id", "docx_path", "docx_bytes", "docx_sha256", "document_map" }`. |
 
 Notes:
-- `pack` always re-scores (`scored: true`), defaults `selection_id` to `selection/{job_id}` (`selection/job/general` for `general: true`), preserves existing `presentation` when overwriting, and runs bounded PDF fitting when `file_kind != "docx"`.
+- `pack` always re-scores (`scored: true`), defaults `selection_id` to `selection/{job_id}` (`selection/job/general` for `general: true`), preserves existing `presentation` when overwriting, exempts `general: true` from library rules by default unless `enforce_rules: true` is passed, and runs bounded PDF fitting when `file_kind != "docx"`.
 - `resume.edit` with `scope: "once"` updates `selection.presentation_json` (or `label`); `scope: "library"` requires `confirm_library: true` (`--confirm-library`), logs a `library_revision` entry, updates the evidence row, and clears conflicting one-time text overrides. Valid `field` values: `text`, `name`, `skill_category`, `show_project_type`, `section_order`, `hidden`, `unhide` (`once`), `density` (`once`), `file_kind` (`once`), `label` (`once`).
 - `render` uses the DB `render` layout settings (`template`, `paper_size`, `density` unless overridden by `selection.presentation.density`, `font_preset`, `accent_color`), records SHA-256 hashes in `render.typst_hash`, and writes `*.map.json` beside PDFs.
 

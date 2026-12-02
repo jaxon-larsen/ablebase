@@ -226,7 +226,7 @@ CREATE TABLE selection (
   page_target       REAL NOT NULL DEFAULT 1.0,
   included_json     TEXT NOT NULL DEFAULT '{}',
   score_snapshot    TEXT,
-  presentation_json TEXT NOT NULL DEFAULT '{}',
+  presentation_json TEXT NOT NULL DEFAULT '{}', -- density, file_kind, enforce_rules, section_order, skill_categories, text, hidden, pinned_*
   created_at        TEXT NOT NULL,
   updated_at        TEXT NOT NULL
 );

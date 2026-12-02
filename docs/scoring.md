@@ -18,7 +18,7 @@ Deterministic, no-LLM relevance scoring of library evidence against a job descri
 
 1. Collect all entity `keywords`, skill names, skill keywords, and certification names (lowercased), normalized via `settings.scoring.aliases` (e.g. `js` → `javascript`, `k8s` → `kubernetes`).
 2. Drop noise stop words; retain 1-character tokens only when allowlisted (`SHORT_ALLOW`: `c`, `go`, `r`, `ai`, `ml`, `ui`, `ux`).
-3. Split JD into passages (`\n`, `;`, `. `), ignoring segments shorter than 20 characters, and assign passage weight:
+3. Split JD into passages (`\n`, `;`, `. `) and assign passage weight:
 
 | Priority | Weight | Triggers |
 |---|---|---|
@@ -30,7 +30,7 @@ Term JD weight = max weight across passages containing a word-boundary/alias mat
 
 When `"automation"` is enabled in `settings.scoring.boost_rules` and the JD matches `\bautomat(?:e|es|ed|ing|ion)\b`, canonical term `automation` gets at least weight `3`.
 
-> **Entity links:** `entity_link` rows apply a bounded relevance boost (`<= 0.12`) to skills connected to active/high-scoring entities (`>= 0.25`) in `score_job`.
+> **Entity links:** `entity_link` rows apply a diminishing headroom boost (`base + boost × (1 - base)`, `boost <= 0.12`) to skills connected to active/high-scoring entities (`>= 0.25`) in `score_job`, preserving rank order among direct matches.
 
 ## Lexical Score Formula
 
@@ -40,7 +40,7 @@ For each scorable entity (`experience`, `project`, `education`, `award`, `certif
 - **Tier bonus** = `15 + 3 × req_hits` if at least one required-weight (`≥ 4`) term matches, `4` if any term matches, else `0`
 - **Entity raw** = `tier_bonus + Σ(matched JD term weights in entity text)`
 - **Bullet raw** = `tier_bonus + 1.5 × Σ(weights of terms in bullet)` + `min(0.15 × entity_raw, 3.0)` if `entity_raw > 0` (bullets scored for `experience`, `project`, `publication`)
-- **Skill raw** = `tier_bonus + Σ(matched JD term weights across skill name + notes + keywords)`
+- **Skill raw** = direct canonical skill-name match tier (`40` required / `32` preferred / `28` context) + `min(0.5 × aux_weight_sum, 6.0)` across `notes` + `keywords`; skills not directly named in the JD are capped at `min((tier_bonus + aux_weight_sum) × 0.25, 10.0)` so incidental note/keyword hits never displace named JD skills
 
 Normalize bullet, entity, and skill scores independently to `[0, 1]` by dividing by each group's max raw score, rounded to 3 decimal places.
 
