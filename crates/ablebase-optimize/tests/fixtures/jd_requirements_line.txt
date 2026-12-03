@@ -1,0 +1,9 @@
+Data Platform Engineer (synthetic fixture)
+
+Requirements: Python, Pytest, PostgreSQL, Docker, Linux, Git, Kubernetes, FastAPI, SQL, Bash
+
+Responsibilities:
+- Own batch and streaming ingestion pipelines.
+- Partner with analysts on trustworthy datasets.
+
+Benefits: remote-first, learning stipend.

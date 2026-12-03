@@ -6,11 +6,12 @@ Ablebase is a **local evidence library** and **tailored resume builder**:
 - **Entity identity (`ablebase-core::entity`):** `EntityKind::from_id` / `id_matches`, `BulletRef` (`entity:position`), and `Entity` primary/scoring text — one seam for kind↔prefix ladders used by API, scoring, pack, and render.
 - **Persistence:** `Db::record_render` owns the `render` table; `conn()` is crate-private. Job/selection lists live in `library.rs` with shared row mappers.
 - **Rules (`RuleContext`):** One load from `LibrarySettings` + selection presentation drives pack gates, fit prune/fill, and `validate` / `require_ok` so the three paths agree.
-- **Scoring (`ablebase-core`):** Hybrid lexical + `all-MiniLM-L6-v2` relevance ranking against job descriptions ([scoring.md](scoring.md)).
-- **Packer (`ablebase-optimize`):** Calibrated greedy page-budget selection emitting `selection` rows ([packer.md](packer.md)).
-- **Render (`ablebase-render`):** Builds a format-neutral `ResumeDocument` once (`document`), then sinks to Typst PDF/SVG (`typst`) and OOXML DOCX (`docx`); `fit` owns closed-loop page fitting and `output` owns public render entry points. Word determines DOCX pagination.
+- **Scoring (`ablebase-core`):** Keyword tiers + low-weight local MiniLM (fail-closed for tailored runs; lazy download). Settings own stop terms, model choice, and sparse blend ([scoring.md](scoring.md)).
+- **Packer (`ablebase-optimize`):** Calibrated greedy page-budget selection emitting `selection` rows; eligibility gates always apply ([packer.md](packer.md)).
+- **Render (`ablebase-render`):** Builds a format-neutral `ResumeDocument` once (`document`), then sinks to Typst PDF/SVG (`typst`) and OOXML DOCX (`docx`); `fit` owns closed-loop page fitting and `output` owns public render entry points. Word determines DOCX pagination. Does not invent content (e.g. GPA scale).
 - **Automation (`ablebase-cli`):** JSON stdin/stdout API plus thin subcommand wrappers ([cli.md](cli.md)).
 - **Desktop (`apps/desktop`):** Tauri 2 + SvelteKit shell calling the same engine.
+- **Seams:** Content → library vocabulary → job → ranking policy → eligibility rules → selection → presentation → render. Keep concerns on the right seam.
 
 ```mermaid
 flowchart TB
@@ -96,18 +97,24 @@ Settings resolve **later wins**:
 | `presentation` | `category_map` | map<category, heading> | `{}` | Maps `skill.category` → heading (else case-insensitive match or `"Other"`) |
 | `presentation` | `skill_heading_overrides` | map<skill_id, heading> | `{}` | Permanent per-skill heading overrides |
 | `presentation` | `show_project_type` | bool | `false` | Show `project_type` under project title |
-| `presentation` | `show_gpa` | bool | `true` | Show GPA on education entries |
+| `presentation` | `show_gpa` | bool | `true` | Show GPA on education entries (stored text; no auto `/ 4.0`) |
+| `presentation` | `min_skills` / `max_skills` | usize / Option | `10` / `16` | Skills section pack/fit bounds |
 | `scoring` | `aliases` | map<string, string> | `{}` | Canonical synonym map |
-| `scoring` | `downrank_soft_roles` | bool | `false` | Dampen tagged/soft items on technical JDs |
-| `scoring` | `downranked_tags` | string[] | `[]` | Tags dampened when enabled |
-| `scoring` | `soft_markers` | string[] | `[]` | Title/name/bullet markers dampened when enabled |
-| `scoring` | `technical_jd_markers` | string[] | `[]` | JD cues enabling soft-role dampening |
+| `scoring` | `stop_terms` | string[] | built-in defaults | JD/vocab tokens ignored for match + missing reports |
+| `scoring` | `embedding_model` | string | `all-MiniLM-L6-v2-q` | Allowlisted MiniLM id (lazy download) |
+| `scoring` | `embed_weight_pct` / `sparse_blend_pct` | 0..=100 | `30` / `50` | Hybrid embed weight; sparse→general blend |
+| `scoring` | `semantic_only_floor_pct` / `semantic_only_ceiling_pct` | 0..=100 | `35` / `18` | Zero-lexical promote floor / score ceiling |
+| `scoring` | `sparse_fade_pcts` | `[u8; 3]` | `[100, 60, 30]` | Sparse→general fade at 0 / 1 / 2 direct skill hits |
+| `scoring` | `embedding_checksum` | hex \| null | built-in pin | Expected SHA-256 of model weights |
+| `scoring` | `downrank_soft_roles` / `downranked_tags` / `soft_markers` / `technical_jd_markers` / `boost_rules` | legacy | inert | Retained for settings/API compatibility; scoring ignores them |
 | `scoring` | `common_missing_terms` | string[] | `[]` | Diagnostic watchlist for `missing_critical_terms` |
-| `scoring` | `boost_rules` | string[] | `[]` | Optional lexical boosts (e.g. `"automation"`) |
-| `rules` | `skill_link_mode` | `"off"` \| `"library"` \| `"selection"` | `"off"` | Require `entity_link` backing for included skills |
-| `rules` | `max_skills_per_heading` | integer \| null | `null` | Cap skills per resolved heading in `pack` and `validate` |
-| `rules` | `detect_duplicate_skills` | bool | `false` | Flag alias/token-subset overlapping skills in `validate` |
-| `rules` | `min_course_number` | integer \| null | `null` | Filter/flag non-pinned classes below course number |
-| `rules` | `enforce_rules` | bool | `false` | Fail `pack`/`render`/`validate` on rule violations (else warnings only) |
+| `rules` | `require_evidence` | bool | `false` | Skills need library `entity_link` evidence (pack always gates) |
+| `rules` | `skill_link_mode` | deprecated | `"off"` | Migrates to `require_evidence` on normalize |
+| `rules` | `max_skills_per_heading` | integer \| null | `null` | Cap skills per resolved heading in `pack`/`validate` when `enforce_rules` is on |
+| `rules` | `max_umbrella_skills` / `umbrella_clouds` | usize / string[] | `3` / `aws,azure,gcp` | Cap indirect cloud-family skills when heading caps apply |
+| `rules` | `detect_duplicate_skills` | bool | `false` | Flag overlapping skills using `duplicate_skill_groups` + aliases |
+| `rules` | `min_course_number` | integer \| null | `null` | Drop/flag non-pinned classes below course number |
+| `rules` | `duplicate_skill_groups` | string[][] | `[]` | Editable groups of equivalent skill names |
+| `rules` | `enforce_rules` | bool | `false` | Strict validate / `require_ok`; also enables pack heading caps / umbrella |
 
-`settings.preset` supports `"neutral"` and `"tech-starter"` through the JSON API. Desktop **Settings** exposes paper size and full-library `.zip` backup and restore. Full backups include saved jobs, selections, and library settings.
+`settings.preset` supports `"neutral"` and `"tech-starter"` through the JSON API. Desktop **Settings** exposes paper size, ranking/embedding controls, and full-library `.zip` backup and restore. Use `embed.preflight` / `embed.status` to check the pinned MiniLM model. Full backups include saved jobs, selections, and library settings.

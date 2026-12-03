@@ -1,9 +1,40 @@
 //! Resume presentation defaults, section titles, and skill-heading resolution.
 //! Resolve order: selection override → library settings → built-in defaults → library text.
 
-use crate::models::{PresentationOverrides, PresentationSettings, Skill, KNOWN_SECTIONS};
+use crate::models::{
+    Density, PaperSize, PresentationOverrides, PresentationSettings, Skill, KNOWN_SECTIONS,
+};
 
 pub const SKILL_HEADINGS: &[&str] = &["Languages", "Libraries", "Tools", "Platforms", "Other"];
+
+pub fn layout_budget_scale(density: Density, paper_size: PaperSize) -> f32 {
+    let density_factor = match density {
+        Density::Compact => 1.15,
+        Density::Standard => 1.0,
+        Density::Spacious => 0.85,
+    };
+    let paper_factor = match paper_size {
+        PaperSize::UsLetter => 1.0,
+        PaperSize::A4 => 1.03,
+    };
+    density_factor * paper_factor
+}
+
+/// Target `(min_reserve, max_skills)` from presentation settings.
+/// For multi-page budgets (`page_target > 2`), drop the max cap so comprehensive resumes can grow.
+/// The reserve floor is always `min_skills` (no hidden 16-skill bump).
+pub fn skill_section_bounds_from_prefs(
+    prefs: &PresentationSettings,
+    page_target: f32,
+) -> (usize, Option<usize>) {
+    let min_skills = prefs.min_skills.max(1);
+    if page_target > 2.0 {
+        (min_skills, None)
+    } else {
+        let max_skills = prefs.max_skills.map(|m| m.max(min_skills));
+        (min_skills, max_skills)
+    }
+}
 
 pub fn default_section_order() -> Vec<String> {
     KNOWN_SECTIONS.iter().map(|s| (*s).to_string()).collect()
@@ -144,7 +175,7 @@ pub fn resolve_skill_heading(
                 return h;
             }
         }
-        if low.contains("tool") || low.contains("devops") || low.contains("developer") {
+        if low.contains("tool") || low.contains("developer") {
             if let Some(h) = find_heading(&headings, &["tools", "tool"]) {
                 return h;
             }

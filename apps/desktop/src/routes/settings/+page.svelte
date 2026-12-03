@@ -1,7 +1,19 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-  import { exportLibraryJson, exportLibraryZip, getSettings, importLibraryZip, saveSettings, type LibrarySettings, type PaperSize } from "$lib/api";
+  import {
+    EMBEDDING_MODELS,
+    embedPreflight,
+    embedStatus,
+    exportLibraryJson,
+    exportLibraryZip,
+    getSettings,
+    importLibraryZip,
+    saveSettings,
+    type EmbedderInfo,
+    type LibrarySettings,
+    type PaperSize,
+  } from "$lib/api";
 
   const archiveFilters = [{ name: "Ablebase backup", extensions: ["zip"] }];
   let settings = $state<LibrarySettings | null>(null);
@@ -10,11 +22,97 @@
   let error = $state("");
   let status = $state("");
 
+  let embedModel = $state("");
+  let embedWeight = $state(0);
+  let sparseBlend = $state(0);
+  let minSkills = $state(1);
+  let maxSkills = $state<number | null>(null);
+  let requireEvidence = $state(false);
+  let modelInfo = $state<EmbedderInfo | null>(null);
+
+  const modelOptions = $derived(
+    embedModel && !(EMBEDDING_MODELS as readonly string[]).includes(embedModel)
+      ? [embedModel, ...EMBEDDING_MODELS]
+      : [...EMBEDDING_MODELS],
+  );
+
+  function syncRanking(s: LibrarySettings) {
+    embedModel = s.scoring.embedding_model;
+    embedWeight = s.scoring.embed_weight_pct;
+    sparseBlend = s.scoring.sparse_blend_pct;
+    minSkills = s.presentation.min_skills;
+    maxSkills = s.presentation.max_skills ?? null;
+    requireEvidence = s.rules.require_evidence;
+  }
+
+  async function refreshModelStatus() {
+    try {
+      modelInfo = await embedStatus();
+    } catch (e) {
+      modelInfo = null;
+      error = String(e);
+    }
+  }
+
+  function clampPct(value: number): number {
+    return Number.isFinite(value) ? Math.min(100, Math.max(0, Math.round(value))) : 0;
+  }
+
+  async function saveRanking() {
+    if (!settings) return;
+    const max = maxSkills == null || String(maxSkills).trim() === "" ? null : Math.round(Number(maxSkills));
+    const min = Math.max(1, Math.round(Number(minSkills) || 1));
+    if (max !== null && (!Number.isFinite(max) || max < min)) {
+      error = "Max skills must be empty or at least the minimum.";
+      return;
+    }
+    busy = true;
+    error = "";
+    status = "";
+    const draft: LibrarySettings = {
+      ...settings,
+      scoring: {
+        ...settings.scoring,
+        embedding_model: embedModel,
+        embed_weight_pct: clampPct(embedWeight),
+        sparse_blend_pct: clampPct(sparseBlend),
+      },
+      presentation: { ...settings.presentation, min_skills: min, max_skills: max },
+      rules: { ...settings.rules, require_evidence: requireEvidence },
+    };
+    try {
+      settings = await saveSettings(draft);
+      syncRanking(settings);
+      status = "Ranking settings saved.";
+      await refreshModelStatus();
+    } catch (e) {
+      error = String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function checkModel() {
+    busy = true;
+    error = "";
+    status = "";
+    try {
+      modelInfo = await embedPreflight();
+      status = modelInfo.ready ? "Model is ready." : "Model is not ready.";
+    } catch (e) {
+      error = String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
   async function load() {
     busy = true;
     error = "";
     try {
       settings = await getSettings();
+      syncRanking(settings);
+      await refreshModelStatus();
     } catch (e) {
       error = String(e);
     } finally {
@@ -89,6 +187,8 @@
       if (!confirm("Restore this backup? It will replace the current library, saved resumes, and settings.")) return;
       await importLibraryZip(archive, "replace", true);
       settings = await getSettings();
+      syncRanking(settings);
+      await refreshModelStatus();
       status = "Library restored.";
     } catch (e) {
       error = String(e);
@@ -117,6 +217,63 @@
       <p class="muted" role="status">Loading settings…</p>
     {:else}
       <button type="button" onclick={load}>Retry</button>
+    {/if}
+  </section>
+
+  <section class="panel" aria-labelledby="ranking-heading">
+    <h2 id="ranking-heading">Ranking</h2>
+    {#if settings}
+      <p class="muted" role="status">
+        {#if modelInfo === null}
+          Model status unavailable.
+        {:else if modelInfo.ready}
+          Model ready: {modelInfo.model_id}
+        {:else}
+          Model not ready: {modelInfo.model_id}{modelInfo.error ? ` — ${modelInfo.error}` : ""}
+        {/if}
+      </p>
+      <form
+        class="ranking"
+        onsubmit={(event) => {
+          event.preventDefault();
+          void saveRanking();
+        }}
+      >
+        <label>
+          <span>Embedding model</span>
+          <select bind:value={embedModel} disabled={busy}>
+            {#each modelOptions as model (model)}
+              <option value={model}>{model}</option>
+            {/each}
+          </select>
+        </label>
+        <label>
+          <span>Embedding weight (%)</span>
+          <input type="number" min="0" max="100" step="1" bind:value={embedWeight} disabled={busy} />
+        </label>
+        <label>
+          <span>Sparse blend (%)</span>
+          <input type="number" min="0" max="100" step="1" bind:value={sparseBlend} disabled={busy} />
+        </label>
+        <label>
+          <span>Min skills</span>
+          <input type="number" min="1" step="1" bind:value={minSkills} disabled={busy} />
+        </label>
+        <label>
+          <span>Max skills (optional)</span>
+          <input type="number" min="1" step="1" bind:value={maxSkills} disabled={busy} placeholder="No limit" />
+        </label>
+        <label class="check">
+          <input type="checkbox" bind:checked={requireEvidence} disabled={busy} />
+          <span>Require evidence for skills</span>
+        </label>
+        <div class="actions wide">
+          <button type="submit" disabled={busy}>Save ranking</button>
+          <button type="button" disabled={busy} onclick={checkModel}>Check model</button>
+        </div>
+      </form>
+    {:else if busy}
+      <p class="muted" role="status">Loading settings…</p>
     {/if}
   </section>
 
@@ -159,6 +316,27 @@
     gap: 0.35rem;
     max-width: 13rem;
     margin-top: 0.65rem;
+  }
+
+  .ranking {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+    gap: 0.25rem 0.85rem;
+  }
+
+  .ranking label {
+    max-width: none;
+  }
+
+  .ranking .wide {
+    grid-column: 1 / -1;
+  }
+
+  .ranking .check {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    grid-column: 1 / -1;
   }
 
   .actions {

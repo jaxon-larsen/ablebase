@@ -1,0 +1,11 @@
+Backend Engineer (synthetic fixture)
+
+Preferred qualifications:
+- Bonus experience with JavaScript and frontend tooling.
+- Nice to have AWS familiarity.
+
+Responsibilities:
+- Ship reliable services with the platform team.
+- Review pull requests and mentor peers.
+
+About the role: collaborative environment, growth focused.

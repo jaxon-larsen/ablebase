@@ -24,7 +24,7 @@ mod tests {
     use super::*;
     use ablebase_core::models::{
         Bullet, Density, Education, Experience, FontPreset, Included, Job, LibrarySettings,
-        PaperSize, PresentationOverrides, Profile, ScoreResult, SkillLinkMode,
+        PaperSize, PresentationOverrides, Profile, ScoreResult,
     };
     use ablebase_core::Db;
     use std::collections::BTreeMap;
@@ -523,7 +523,7 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         let mut settings = LibrarySettings::preset("tech-starter").unwrap();
         settings.rules = ablebase_core::models::RulesSettings {
-            skill_link_mode: SkillLinkMode::Library,
+            require_evidence: true,
             max_skills_per_heading: Some(10),
             detect_duplicate_skills: true,
             min_course_number: Some(3000),
@@ -673,9 +673,12 @@ mod tests {
             bullet_scores,
             entity_scores: BTreeMap::new(),
             skill_scores,
+            required_skills: vec![],
             matched_terms: vec![],
             missing_critical_terms: vec![],
             fit_summary: String::new(),
+            embedding_model: None,
+            embedding_checksum: None,
         };
 
         let report = fit_selection_pdf(&db, "selection/h", &scores).unwrap();

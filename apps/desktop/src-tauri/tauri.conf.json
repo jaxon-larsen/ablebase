@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run stage:ort && npm run build",
     "frontendDist": "../build"
   },
   "app": {
@@ -36,6 +36,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis", "msi", "dmg", "app", "appimage", "deb"],
+    "resources": ["resources/*"],
     "category": "Productivity",
     "shortDescription": "Evidence library to job-tailored resumes",
     "longDescription": "Ablebase is a local tool to record skills, projects, and credentials, then build a one-page resume tailored to a job description — without inventing claims.",

@@ -816,14 +816,41 @@ impl Db {
     }
 
     pub fn upsert_entity_link(&self, link: EntityLink) -> Result<()> {
-        let rel = if link.rel.is_empty() {
+        let from_id = link.from_id.trim();
+        let to_id = link.to_id.trim();
+        if from_id.is_empty() || to_id.is_empty() {
+            return Err(Error::InvalidParams(
+                "link from_id and to_id must not be empty".into(),
+            ));
+        }
+        if from_id.chars().any(char::is_whitespace) || to_id.chars().any(char::is_whitespace) {
+            return Err(Error::InvalidParams(
+                "link ids must not contain whitespace".into(),
+            ));
+        }
+        if from_id == to_id {
+            return Err(Error::InvalidParams(
+                "cannot link an entity to itself".into(),
+            ));
+        }
+        for target in [from_id, to_id] {
+            let Some(kind) = EntityKind::from_id(target) else {
+                return Err(Error::InvalidParams(format!(
+                    "invalid link target id: {target}"
+                )));
+            };
+            if self.get_entity_opt(kind, target)?.is_none() {
+                return Err(Error::NotFound(format!("link target:{target}")));
+            }
+        }
+        let rel = if link.rel.trim().is_empty() {
             "related".to_string()
         } else {
-            link.rel
+            link.rel.trim().to_string()
         };
         self.conn().execute(
             "INSERT OR IGNORE INTO entity_link (from_id, to_id, rel) VALUES (?1, ?2, ?3)",
-            params![link.from_id, link.to_id, rel],
+            params![from_id, to_id, rel],
         )?;
         Ok(())
     }

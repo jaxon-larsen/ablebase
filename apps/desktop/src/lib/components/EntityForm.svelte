@@ -19,7 +19,7 @@
     entity: Record<string, unknown> | null;
     isNew?: boolean;
     onsaved: (entity: Record<string, unknown>) => void;
-    ondeleted?: () => void;
+    ondeleted?: (warnings?: string[]) => void;
     oncancel?: () => void;
   } = $props();
 
@@ -370,15 +370,8 @@
     busy = true;
     error = "";
     try {
-      await api("entity.delete", { kind, id });
-      if (kind === "skill") {
-        try {
-          await api("skill.set_heading", { skill_id: id, heading: null });
-        } catch {
-          // Non-fatal cleanup
-        }
-      }
-      ondeleted?.();
+      const res = await api<{ warnings?: string[] }>("entity.delete", { kind, id });
+      ondeleted?.(res.warnings);
     } catch (e) {
       error = String(e);
     } finally {

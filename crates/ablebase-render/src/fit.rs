@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet};
 use ablebase_core::error::{Error, Result};
 use ablebase_core::models::{
     Density, Included, LibrarySettings, PresentationOverrides, Profile, ScoreResult, Skill,
-    SkillLinkMode,
 };
 use ablebase_core::presentation::resolve_skill_heading;
 use ablebase_core::Db;
@@ -143,35 +142,6 @@ pub(crate) fn map_validation_render(err: Error) -> Error {
     }
 }
 
-pub(crate) fn prune_orphaned_selection_skills(
-    included: &mut Included,
-    presentation: &PresentationOverrides,
-    rule_ctx: &ablebase_core::validate::RuleContext,
-) -> Vec<String> {
-    if rule_ctx.rules.skill_link_mode != SkillLinkMode::Selection || included.skills.is_empty() {
-        return Vec::new();
-    }
-    let active_entities =
-        ablebase_core::validate::active_selection_entity_ids_for(included, presentation);
-    let pinned_entities: HashSet<&str> = presentation
-        .pinned_entities
-        .iter()
-        .map(String::as_str)
-        .collect();
-    let mut dropped = Vec::new();
-    included.skills.retain(|sid| {
-        if pinned_entities.contains(sid.as_str()) {
-            return true;
-        }
-        let linked = rule_ctx.skill_is_linked(sid, &active_entities);
-        if !linked {
-            dropped.push(sid.clone());
-        }
-        linked
-    });
-    dropped
-}
-
 /// Bounded closed-loop PDF fitting step used by `build_resume` and CLI/JSON `pack`.
 /// Trims overflow via O(log N) Typst passes (pruning orphaned entities) or fills headroom
 /// from ranked remaining eligible candidates while respecting `LibrarySettings.rules`.
@@ -256,14 +226,6 @@ pub fn fit_selection_pdf(db: &Db, selection_id: &str, scores: &ScoreResult) -> R
                 }
             }
         }
-        let orphaned_skills =
-            prune_orphaned_selection_skills(&mut fitted, &sel.presentation, &rule_ctx);
-        if !orphaned_skills.is_empty() {
-            trimmed.extend(orphaned_skills);
-            if let Ok((next_doc, _)) = compile_included_metrics(&ctx, &fitted, false) {
-                doc = next_doc;
-            }
-        }
         sel.included = fitted;
         changed = !trimmed.is_empty();
     } else if doc.page_count <= target_pages && doc.fill_ratio.is_some_and(|r| r < 0.84) {
@@ -276,12 +238,23 @@ pub fn fit_selection_pdf(db: &Db, selection_id: &str, scores: &ScoreResult) -> R
             .bullet_scores
             .iter()
             .filter(|(id, s)| {
-                let parent_hidden = ablebase_core::BulletRef::entity_id_of(id)
-                    .is_some_and(|eid| hidden.contains(eid));
+                let eid = ablebase_core::BulletRef::entity_id_of(id);
+                let parent_ok = eid.is_some_and(|e| {
+                    let kind_ok = ablebase_core::EntityKind::from_id(e).is_some_and(|k| {
+                        matches!(
+                            k,
+                            ablebase_core::EntityKind::Experience
+                                | ablebase_core::EntityKind::Project
+                                | ablebase_core::EntityKind::Publication
+                        )
+                    });
+                    let pinned = sel.presentation.pinned_entities.iter().any(|p| p == e);
+                    kind_ok && !hidden.contains(e) && rule_ctx.is_class_allowed(e, pinned)
+                });
                 **s > 0.0
                     && !existing_bullets.contains(*id)
                     && !hidden.contains(id.as_str())
-                    && !parent_hidden
+                    && parent_ok
             })
             .map(|(id, s)| (id.clone(), *s))
             .collect();
@@ -374,10 +347,6 @@ pub fn fit_selection_pdf(db: &Db, selection_id: &str, scores: &ScoreResult) -> R
                 existing_skill_objs.push(sk);
             }
         }
-        let active_entities = ablebase_core::validate::active_selection_entity_ids_for(
-            &sel.included,
-            &sel.presentation,
-        );
 
         let mut extra_skills: Vec<(String, f32)> = scores
             .skill_scores
@@ -393,8 +362,17 @@ pub fn fit_selection_pdf(db: &Db, selection_id: &str, scores: &ScoreResult) -> R
                 .then_with(|| a.0.cmp(&b.0))
         });
 
+        let (_, max_skills) =
+            ablebase_core::presentation::skill_section_bounds_from_prefs(
+                &settings.presentation,
+                sel.page_target,
+            );
         let mut eligible_skills = Vec::new();
         for (sid, _) in extra_skills {
+            if max_skills.is_some_and(|cap| sel.included.skills.len() + eligible_skills.len() >= cap)
+            {
+                break;
+            }
             let Ok(sk) = db.get_skill(&sid) else {
                 continue;
             };
@@ -408,9 +386,7 @@ pub fn fit_selection_pdf(db: &Db, selection_id: &str, scores: &ScoreResult) -> R
                 &sid,
                 &refs,
                 heading_count,
-                &active_entities,
                 &scores.matched_terms,
-                false,
                 false,
             ) {
                 ablebase_core::validate::SkillGate::Allow => {}

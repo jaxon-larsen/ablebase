@@ -1,0 +1,11 @@
+Software Engineer, Platform Tools (synthetic fixture)
+
+Requirements:
+- Must have strong Python experience.
+- Must have hands-on Pytest experience for automated testing.
+
+Responsibilities:
+- Build internal tooling and test harnesses for the platform team.
+- Collaborate with engineers across the organization.
+
+Benefits: remote friendly, flexible hours.

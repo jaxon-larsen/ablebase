@@ -6,24 +6,46 @@
 *.db
 *.db-wal
 *.db-shm
+*.sqlite
+*.sqlite3
 .DS_Store
 Thumbs.db
 .env
 .env.*
 !.env.example
+
+# Rendered resumes / document maps (PDF allowlisted only under fixtures/)
 *.pdf
 !fixtures/**/*.pdf
+*.docx
+!fixtures/**/*.docx
+*.map.json
 
 # Local agent instructions / memory / skills (not part of the public product tree)
 .agents/
 
+# Local dogfood / personal libraries and scratch (never publish)
+dogfood.*
+dogfood/
+personal/
+private/
+local/
+ablebase.toml
+/backups/
+/*.zip
+
 # Embedding model caches (MiniLM / fastembed)
 .ablebase/
 .fastembed_cache/
+
+# ONNX Runtime binaries staged or copied into the tree (Desktop keeps a resources/ README)
+**/onnxruntime.dll
+**/libonnxruntime.so
+**/libonnxruntime.so.*
+**/libonnxruntime.dylib
 
 # Icon source used to regenerate src-tauri/icons/ (committed icons only)
 apps/desktop/src-tauri/app-icon.png
 apps/desktop/src-tauri/app-icon-source.jpg
 apps/desktop/src-tauri/icons/android/
 apps/desktop/src-tauri/icons/ios/
-

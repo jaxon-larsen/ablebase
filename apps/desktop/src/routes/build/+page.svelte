@@ -47,7 +47,7 @@
       hasSpaciousDefault = layout === "spacious";
       pageTargets.job = settings.pack.page_target > 1 ? 2 : 1;
       const r = settings.rules;
-      hasLibraryRules = r.enforce_rules || r.skill_link_mode !== "off" || r.max_skills_per_heading !== null || r.detect_duplicate_skills || r.min_course_number !== null;
+      hasLibraryRules = r.enforce_rules || r.require_evidence || r.max_skills_per_heading !== null || r.detect_duplicate_skills || r.min_course_number !== null;
       libraryEnforceRules = r.enforce_rules;
       enforceRules.job = true;
       enforceRules.general = false;
@@ -184,7 +184,7 @@
         {#if hasLibraryRules}
           <label class="rule-toggle">
             <input type="checkbox" bind:checked={enforceRules[mode]} disabled={busy || loadingDefaults} />
-            <span>Apply library resume rules (skill cap, course level, link checks)</span>
+            <span>Strict rules: fail on violations and apply skill heading caps (course level and evidence always apply)</span>
           </label>
         {/if}
       </details>

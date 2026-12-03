@@ -3,7 +3,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::command::{Command, LibraryExportParams, LibraryImportParams};
+use crate::command::{Command, JobLoadParams, LibraryExportParams, LibraryImportParams};
 use crate::config::Config;
 use crate::db::Db;
 use crate::error::{Error, Result};
@@ -111,6 +111,7 @@ impl App {
             Command::LinkUpsert(p) => self.link_upsert(&p),
             Command::LinkDelete(p) => self.link_delete(&p),
             Command::JobUpsert(p) => self.job_upsert(&p),
+            Command::JobLoad(p) => self.job_load(&p),
             Command::JobGet(p) => self.job_get(&p),
             Command::JobList => self.job_list(),
             Command::Score(p) => self.score(&p),
@@ -132,6 +133,8 @@ impl App {
             Command::EntityKinds => self.entity_kinds(),
             Command::LibraryExport(p) => self.library_export(&p),
             Command::LibraryImport(p) => self.library_import(&p),
+            Command::EmbedPreflight => self.embed_preflight(),
+            Command::EmbedStatus => self.embed_status(),
             Command::Pack(_) | Command::Render(_) | Command::SiteExport(_) => {
                 Err(Error::UnknownCommand(
                     "pack/render/site.export require ablebase_build::handle_request".into(),
@@ -189,6 +192,26 @@ impl App {
             params.include_settings,
         )?;
         Ok(json!({ "upserted": upserted }))
+    }
+
+    fn embed_load_opts(&self) -> Result<crate::embed::EmbedLoadOptions> {
+        let settings = self.db.get_settings()?;
+        Ok(crate::embed::load_opts_from_scoring(&settings.scoring))
+    }
+
+    fn embed_preflight(&self) -> Result<Value> {
+        let opts = self.embed_load_opts()?;
+        match crate::embed::preflight(&opts) {
+            Ok(info) => Ok(serde_json::to_value(info)?),
+            Err(e) => Err(Error::InvalidParams(format!(
+                "embedding preflight failed: {e}"
+            ))),
+        }
+    }
+
+    fn embed_status(&self) -> Result<Value> {
+        let opts = self.embed_load_opts()?;
+        Ok(serde_json::to_value(crate::embed::status(&opts))?)
     }
 
     fn validate(&self, params: &Value) -> Result<Value> {
@@ -323,13 +346,14 @@ impl App {
         let entity = params
             .get("entity")
             .ok_or_else(|| Error::InvalidParams("missing entity".into()))?;
+        // Resolve the same way upsert does so bullet updates that omit composite `id`
+        // (entity_id + position only) still snapshot old_json and record a revision.
         let target_id_hint = if kind == EntityKind::Profile {
             Some("profile".to_string())
         } else {
-            entity
-                .get("id")
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
+            entity.as_object().and_then(|obj| {
+                crate::revision::resolve_and_validate_entity_id(kind, obj).ok()
+            })
         };
         self.db.with_immediate_tx(|| {
             let old_json = match target_id_hint.as_deref() {
@@ -357,8 +381,31 @@ impl App {
         let kind = param_kind(params)?;
         let id = param_str(params, "id")?;
         self.db.with_immediate_tx(|| {
+            let linked_skill_ids: Vec<String> = if kind != EntityKind::Bullet && kind != EntityKind::Skill {
+                self.db
+                    .list_entity_links(Some(id))?
+                    .into_iter()
+                    .filter_map(|l| {
+                        let other = if l.from_id == id { l.to_id } else { l.from_id };
+                        EntityKind::Skill.id_matches(&other).then_some(other)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let snap = self.db.snapshot_delete_json(kind, id)?;
             self.db.delete_entity(kind, id)?;
+            if kind == EntityKind::Skill {
+                let mut settings = self.db.get_settings()?;
+                if settings
+                    .presentation
+                    .skill_heading_overrides
+                    .remove(id)
+                    .is_some()
+                {
+                    self.db.upsert_settings(&settings)?;
+                }
+            }
             self.db.record_revision(crate::revision::NewRevision {
                 action: "delete",
                 target_kind: kind.as_str(),
@@ -368,7 +415,50 @@ impl App {
                 new_value: None,
                 source: "api",
             })?;
-            Ok(json!({ "deleted": true }))
+
+            let mut orphaned_skills = Vec::new();
+            let mut warnings = Vec::new();
+            if !linked_skill_ids.is_empty() {
+                let evidence_ids = crate::validate::non_excluded_evidence_ids(&self.db)?;
+                let mut seen = std::collections::HashSet::new();
+                for sid in linked_skill_ids {
+                    if !seen.insert(sid.clone()) {
+                        continue;
+                    }
+                    if let Ok(skill) = self.db.get_skill(&sid) {
+                        if skill.exclude {
+                            continue;
+                        }
+                        let still_backed = self.db.list_entity_links(Some(&sid))?.into_iter().any(|l| {
+                            let other = if l.from_id == sid { &l.to_id } else { &l.from_id };
+                            evidence_ids.contains(other)
+                        });
+                        if !still_backed {
+                            orphaned_skills.push(json!({
+                                "id": skill.id,
+                                "name": skill.name,
+                            }));
+                        }
+                    }
+                }
+                if !orphaned_skills.is_empty() {
+                    let names: Vec<&str> = orphaned_skills
+                        .iter()
+                        .filter_map(|s| s.get("name").and_then(Value::as_str))
+                        .collect();
+                    warnings.push(format!(
+                        "Deleting '{}' left {} skill(s) with no backing evidence: {}",
+                        id,
+                        names.len(),
+                        names.join(", ")
+                    ));
+                }
+            }
+            Ok(json!({
+                "deleted": true,
+                "orphaned_skills": orphaned_skills,
+                "warnings": warnings,
+            }))
         })
     }
 
@@ -377,10 +467,174 @@ impl App {
             .get("job")
             .cloned()
             .ok_or_else(|| Error::InvalidParams("missing job".into()))?;
-        let job: Job =
+        let mut job: Job =
             serde_json::from_value(job_v).map_err(|e| Error::InvalidParams(e.to_string()))?;
+        if job.id.trim().is_empty() || job.id.chars().any(char::is_whitespace) {
+            return Err(Error::InvalidParams(
+                "job id must be non-empty without whitespace".into(),
+            ));
+        }
+        if job.mode.trim().is_empty() {
+            job.mode = "job".into();
+        } else if job.mode != "job" && job.mode != "general" {
+            return Err(Error::InvalidParams(format!(
+                "job mode must be job|general, got {}",
+                job.mode
+            )));
+        }
         let id = self.db.upsert_job(job)?;
         Ok(json!({ "id": id }))
+    }
+
+    fn job_load(&self, params: &JobLoadParams) -> Result<Value> {
+        let raw = std::fs::read_to_string(Path::new(&params.path))
+            .map_err(|e| Error::InvalidParams(format!("read job file '{}': {e}", params.path)))?;
+        let doc: Value = serde_yaml::from_str(&raw)
+            .map_err(|e| Error::InvalidParams(format!("parse job file '{}': {e}", params.path)))?;
+        let listings: Vec<Value> = if let Some(arr) = doc.get("listings").and_then(Value::as_array) {
+            arr.clone()
+        } else if let Some(arr) = doc.as_array() {
+            arr.clone()
+        } else if doc.is_object() {
+            vec![doc]
+        } else {
+            return Err(Error::InvalidParams(
+                "job file must contain an object, array, or { listings: [...] }".into(),
+            ));
+        };
+
+        let selected: Vec<Value> = if let Some(ref target) = params.listing_id {
+            let needle = target.trim();
+            let found: Vec<Value> = listings
+                .into_iter()
+                .filter(|item| {
+                    item.get("id").and_then(Value::as_str).is_some_and(|raw_id| {
+                        raw_id == needle || format!("job/{raw_id}") == needle
+                    })
+                })
+                .collect();
+            if found.is_empty() {
+                return Err(Error::NotFound(format!("listing:{needle}")));
+            }
+            found
+        } else if params.all {
+            listings
+                .into_iter()
+                .filter(|item| {
+                    params.status.as_deref().is_none_or(|want| {
+                        item.get("status")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| s.eq_ignore_ascii_case(want))
+                    })
+                })
+                .collect()
+        } else if listings.len() == 1 {
+            listings
+        } else {
+            return Err(Error::InvalidParams(format!(
+                "file contains {} listings; pass listing_id (--id) or all: true (--all)",
+                listings.len()
+            )));
+        };
+
+        let (loaded, skipped) = self.db.with_immediate_tx(|| {
+            let mut loaded = Vec::new();
+            let mut skipped: Vec<String> = Vec::new();
+            for item in selected {
+                let raw_id = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| Error::InvalidParams("listing missing non-empty id".into()))?;
+                if raw_id.chars().any(char::is_whitespace) {
+                    return Err(Error::InvalidParams(format!(
+                        "listing id '{raw_id}' must not contain whitespace"
+                    )));
+                }
+                let job_id = if raw_id.starts_with("job/") {
+                    raw_id.to_string()
+                } else {
+                    format!("job/{raw_id}")
+                };
+                let slug = job_id.strip_prefix("job/").unwrap_or(job_id.as_str());
+                if slug.is_empty() {
+                    return Err(Error::InvalidParams(format!(
+                        "listing id '{raw_id}' has an empty job slug"
+                    )));
+                }
+                let jd_text = item
+                    .get("jd_text")
+                    .or_else(|| item.get("jd"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let mode = item
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("job")
+                    .to_string();
+                if mode != "job" && mode != "general" {
+                    return Err(Error::InvalidParams(format!(
+                        "listing '{raw_id}' has invalid mode '{mode}' (expected job|general)"
+                    )));
+                }
+                if mode == "job" && jd_text.is_empty() {
+                    if params.all {
+                        skipped.push(job_id.clone());
+                        continue;
+                    }
+                    return Err(Error::InvalidParams(format!(
+                        "listing '{raw_id}' has empty jd/jd_text"
+                    )));
+                }
+                let title = item
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let company = item
+                    .get("company")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let source_url = item
+                    .get("source_url")
+                    .or_else(|| item.get("url"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let saved_id = self.db.upsert_job(Job {
+                    id: job_id,
+                    title: title.clone(),
+                    company: company.clone(),
+                    source_url,
+                    jd_text,
+                    mode,
+                    created_at: String::new(),
+                    updated_at: String::new(),
+                })?;
+                loaded.push(json!({
+                    "id": saved_id,
+                    "title": title,
+                    "company": company,
+                }));
+            }
+            Ok((loaded, skipped))
+        })?;
+
+        Ok(json!({
+            "loaded": loaded,
+            "count": loaded.len(),
+            "skipped": skipped,
+            "skipped_count": skipped.len(),
+        }))
     }
 
     fn job_get(&self, params: &Value) -> Result<Value> {
@@ -799,7 +1053,15 @@ mod tests {
                 params: json!({ "preset": "tech-starter" }),
             })
             .unwrap();
-        assert_eq!(preset["scoring"]["downrank_soft_roles"], true);
+        assert_eq!(preset["scoring"]["downrank_soft_roles"], false);
+        assert_eq!(preset["scoring"]["boost_rules"], json!([]));
+        assert_eq!(preset["scoring"]["soft_markers"], json!([]));
+        assert_eq!(preset["scoring"]["aliases"]["amazon web services"], "aws");
+        assert_eq!(preset["rules"]["max_umbrella_skills"], 3);
+        assert_eq!(
+            preset["rules"]["umbrella_clouds"],
+            json!(["aws", "azure", "gcp"])
+        );
 
         let mut custom: LibrarySettings = serde_json::from_value(preset).unwrap();
         custom.presentation.skill_headings = vec!["Core".into(), "Other".into()];
@@ -1060,5 +1322,332 @@ mod tests {
             .included
             .entities
             .contains(&"tools/platforms/linux".to_string()));
+    }
+
+    #[test]
+    fn write_validation_partial_merge_duplicates_links_orphans_and_job_load() {
+        let mut app = App {
+            db: Db::open_in_memory().unwrap(),
+        };
+
+        // 1. Partial edit merges onto existing record instead of wiping omitted fields.
+        app.handle(Request {
+            schema_version: SCHEMA_VERSION,
+            id: None,
+            command: "entity.upsert".into(),
+            params: json!({
+                "kind": "skill",
+                "entity": {
+                    "id": "skills/languages/go",
+                    "name": "Go",
+                    "category": "languages",
+                    "years": 2.5,
+                    "started": "2023",
+                    "notes": "Backend services",
+                    "keywords": ["golang", "goroutines"],
+                    "tags": ["systems"]
+                }
+            }),
+        })
+        .unwrap();
+
+        app.handle(Request {
+            schema_version: SCHEMA_VERSION,
+            id: None,
+            command: "entity.upsert".into(),
+            params: json!({
+                "kind": "skill",
+                "entity": {
+                    "id": "skills/languages/go",
+                    "name": "Go Lang"
+                }
+            }),
+        })
+        .unwrap();
+
+        let go = app.db.get_skill("skills/languages/go").unwrap();
+        assert_eq!(go.name, "Go Lang");
+        assert_eq!(go.category.as_deref(), Some("languages"));
+        assert_eq!(go.years, Some(2.5));
+        assert_eq!(go.started.as_deref(), Some("2023"));
+        assert_eq!(go.notes.as_deref(), Some("Backend services"));
+        assert_eq!(go.keywords, vec!["golang", "goroutines"]);
+        assert_eq!(go.tags, vec!["systems"]);
+
+        // 2. Reject invalid ids, blank required fields, wrong prefixes, and misspelled keys.
+        for bad_entity in [
+            json!({ "id": "rust2", "name": "Rust" }),
+            json!({ "id": "skills/bad id", "name": "Bad Space" }),
+            json!({ "id": "projects/wrong-kind", "name": "Wrong Kind" }),
+            json!({ "id": "skills/blank", "name": "   " }),
+            json!({ "id": "skills/typo", "name": "Typo", "keywrds": ["oops"] }),
+        ] {
+            assert!(
+                app.handle(Request {
+                    schema_version: SCHEMA_VERSION,
+                    id: None,
+                    command: "entity.upsert".into(),
+                    params: json!({ "kind": "skill", "entity": bad_entity }),
+                })
+                .is_err(),
+                "expected invalid skill payload to fail: {bad_entity}"
+            );
+        }
+
+        // 3. Reject duplicate / aliased skills on write (aliases + duplicate groups come from
+        // settings; tech-starter seeds them).
+        app.db
+            .upsert_settings(&crate::models::LibrarySettings::preset("tech-starter").unwrap())
+            .unwrap();
+        for (id, name) in [
+            ("skills/languages/python", "Python"),
+            ("skills/tools/docker", "Docker"),
+            ("skills/testing/pytest", "Pytest"),
+        ] {
+            app.handle(Request {
+                schema_version: SCHEMA_VERSION,
+                id: None,
+                command: "entity.upsert".into(),
+                params: json!({
+                    "kind": "skill",
+                    "entity": { "id": id, "name": name }
+                }),
+            })
+            .unwrap();
+        }
+        for (dup_id, dup_name) in [
+            ("skills/languages/python3", "Python 3"),
+            ("skills/languages/py", "py"),
+            ("skills/tools/containerization", "Containerization"),
+            ("skills/testing/automated-testing", "Automated Testing"),
+        ] {
+            assert!(
+                app.handle(Request {
+                    schema_version: SCHEMA_VERSION,
+                    id: None,
+                    command: "entity.upsert".into(),
+                    params: json!({
+                        "kind": "skill",
+                        "entity": { "id": dup_id, "name": dup_name }
+                    }),
+                })
+                .is_err(),
+                "expected duplicate/alias skill '{dup_name}' to be rejected"
+            );
+        }
+
+        // 4. Reject bad link targets, self-links, and heading overrides on nonexistent skills.
+        assert!(app
+            .handle(Request {
+                schema_version: SCHEMA_VERSION,
+                id: None,
+                command: "link.upsert".into(),
+                params: json!({
+                    "from_id": "skills/languages/python",
+                    "to_id": "skills/languages/python",
+                    "rel": "skills"
+                }),
+            })
+            .is_err());
+        assert!(app
+            .handle(Request {
+                schema_version: SCHEMA_VERSION,
+                id: None,
+                command: "link.upsert".into(),
+                params: json!({
+                    "from_id": "skills/languages/python",
+                    "to_id": "projects/does-not-exist",
+                    "rel": "skills"
+                }),
+            })
+            .is_err());
+        assert!(app
+            .handle(Request {
+                schema_version: SCHEMA_VERSION,
+                id: None,
+                command: "skill.set_heading".into(),
+                params: json!({
+                    "skill_id": "skills/nope",
+                    "heading": "Languages"
+                }),
+            })
+            .is_err());
+        assert!(!app
+            .db
+            .get_settings()
+            .unwrap()
+            .presentation
+            .skill_heading_overrides
+            .contains_key("skills/nope"));
+
+        // 5. Deleting a project warns when linked skills become unbacked.
+        app.handle(Request {
+            schema_version: SCHEMA_VERSION,
+            id: None,
+            command: "entity.upsert".into(),
+            params: json!({
+                "kind": "project",
+                "entity": { "id": "projects/vision-app", "name": "Vision App" }
+            }),
+        })
+        .unwrap();
+        app.handle(Request {
+            schema_version: SCHEMA_VERSION,
+            id: None,
+            command: "entity.upsert".into(),
+            params: json!({
+                "kind": "skill",
+                "entity": { "id": "skills/cv", "name": "Computer Vision" }
+            }),
+        })
+        .unwrap();
+        app.handle(Request {
+            schema_version: SCHEMA_VERSION,
+            id: None,
+            command: "link.upsert".into(),
+            params: json!({
+                "from_id": "skills/cv",
+                "to_id": "projects/vision-app",
+                "rel": "skills"
+            }),
+        })
+        .unwrap();
+
+        let del = app
+            .handle(Request {
+                schema_version: SCHEMA_VERSION,
+                id: None,
+                command: "entity.delete".into(),
+                params: json!({ "kind": "project", "id": "projects/vision-app" }),
+            })
+            .unwrap();
+        assert_eq!(
+            del["orphaned_skills"],
+            json!([{ "id": "skills/cv", "name": "Computer Vision" }])
+        );
+        assert!(!del["warnings"].as_array().unwrap().is_empty());
+
+        // 6. job.load reads YAML queue files directly into job.upsert.
+        let yaml_path = std::env::temp_dir().join(format!(
+            "ablebase_job_load_test_{}.yaml",
+            std::process::id()
+        ));
+        std::fs::write(
+            &yaml_path,
+            r#"listings:
+  - id: green-backend-1
+    company: Acme Corp
+    title: Backend Intern
+    url: https://example.com/jobs/1
+    status: queued
+    jd: "Requirements: Python and SQL."
+  - id: green-done-2
+    company: Beta Inc
+    title: ML Intern
+    status: applied
+    jd: "Requirements: PyTorch."
+"#,
+        )
+        .unwrap();
+        let loaded = app
+            .handle(Request {
+                schema_version: SCHEMA_VERSION,
+                id: None,
+                command: "job.load".into(),
+                params: json!({
+                    "path": yaml_path.to_string_lossy(),
+                    "all": true,
+                    "status": "queued"
+                }),
+            })
+            .unwrap();
+        let _ = std::fs::remove_file(&yaml_path);
+        assert_eq!(loaded["count"], 1);
+        let job = app.db.get_job("job/green-backend-1").unwrap();
+        assert_eq!(job.company.as_deref(), Some("Acme Corp"));
+        assert!(app.db.get_job("job/green-done-2").is_err());
+    }
+
+    #[test]
+    fn bullet_upsert_without_composite_id_still_records_revision() {
+        let mut app = App {
+            db: Db::open_in_memory().unwrap(),
+        };
+        app.handle(Request {
+            schema_version: SCHEMA_VERSION,
+            id: None,
+            command: "entity.upsert".into(),
+            params: json!({
+                "kind": "experience",
+                "entity": {
+                    "id": "experience/acme",
+                    "title": "Engineer",
+                    "organization": "Acme"
+                }
+            }),
+        })
+        .unwrap();
+
+        // Create via entity_id + position only (no composite id).
+        app.handle(Request {
+            schema_version: SCHEMA_VERSION,
+            id: None,
+            command: "entity.upsert".into(),
+            params: json!({
+                "kind": "bullet",
+                "entity": {
+                    "entity_id": "experience/acme",
+                    "entity_kind": "experience",
+                    "position": 0,
+                    "text": "Shipped the first cut"
+                }
+            }),
+        })
+        .unwrap();
+        let created = app.db.get_bullet("experience/acme:0").unwrap();
+        assert_eq!(created.text, "Shipped the first cut");
+        assert!(
+            app.db
+                .list_revisions(Some("experience/acme:0"), 10)
+                .unwrap()
+                .is_empty(),
+            "creates should not record upsert revisions"
+        );
+
+        // Update the same way — must snapshot old_json and log a revision.
+        app.handle(Request {
+            schema_version: SCHEMA_VERSION,
+            id: None,
+            command: "entity.upsert".into(),
+            params: json!({
+                "kind": "bullet",
+                "entity": {
+                    "entity_id": "experience/acme",
+                    "entity_kind": "experience",
+                    "position": 0,
+                    "text": "Shipped the rewritten cut"
+                }
+            }),
+        })
+        .unwrap();
+        assert_eq!(
+            app.db.get_bullet("experience/acme:0").unwrap().text,
+            "Shipped the rewritten cut"
+        );
+        let revs = app
+            .db
+            .list_revisions(Some("experience/acme:0"), 10)
+            .unwrap();
+        assert_eq!(revs.len(), 1);
+        assert_eq!(revs[0].action, "upsert");
+        assert!(
+            revs[0]
+                .old_value
+                .as_deref()
+                .unwrap_or("")
+                .contains("Shipped the first cut"),
+            "old_value should capture prior bullet text: {:?}",
+            revs[0].old_value
+        );
     }
 }

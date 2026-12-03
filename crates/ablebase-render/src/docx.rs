@@ -165,11 +165,9 @@ fn emit_credential_line(paragraphs: &mut Vec<Paragraph>, entry: &CredentialEntry
 }
 
 fn emit_education(paragraphs: &mut Vec<Paragraph>, e: &EducationEntry, show_gpa: bool) {
-    let grad = e
-        .graduation
-        .as_deref()
-        .map(crate::document::format_month_year)
-        .filter(|g| !g.is_empty());
+    let grad_raw =
+        crate::document::format_education_graduation(e.graduation.as_deref(), e.status.as_deref());
+    let grad = (!grad_raw.is_empty()).then_some(grad_raw);
     let dates = join_parts(&[e.location.as_deref(), grad.as_deref()]);
     let mut title = vec![TextRun::new(&e.institution, Some(&e.id))];
     if !dates.is_empty() {
@@ -177,10 +175,11 @@ fn emit_education(paragraphs: &mut Vec<Paragraph>, e: &EducationEntry, show_gpa:
     }
     let degree = e.degree.as_deref().filter(|value| !value.trim().is_empty());
     let minor = e.minor.as_ref().map(|minor| format!("Minor in {minor}"));
-    let gpa = show_gpa
-        .then(|| e.gpa.as_ref().map(|gpa| format!("GPA: {gpa}")))
-        .flatten();
-    let details = join_parts(&[degree, minor.as_deref(), gpa.as_deref()]);
+    let gpa_raw = show_gpa
+        .then(|| crate::document::format_education_gpa(e.gpa.as_deref()))
+        .filter(|g| !g.is_empty())
+        .map(|g| format!("GPA: {g}"));
+    let details = join_parts(&[degree, minor.as_deref(), gpa_raw.as_deref()]);
     push_line(
         paragraphs,
         if details.is_empty() {
@@ -209,15 +208,14 @@ fn emit_experience(paragraphs: &mut Vec<Paragraph>, e: &ExperienceEntry) {
 }
 
 fn emit_project(paragraphs: &mut Vec<Paragraph>, p: &ProjectEntry) {
-    push_text(paragraphs, ParagraphKind::Entry, &p.name, Some(&p.id));
+    let mut title_runs = vec![TextRun::new(&p.name, Some(&p.id))];
+    for (label, url) in &p.links {
+        title_runs.push(TextRun::new(" · ", None));
+        title_runs.push(TextRun::link(label, url));
+    }
+    push_line(paragraphs, ParagraphKind::Entry, title_runs);
     let metadata = join_parts(&[Some(p.stack.as_str()), Some(p.dates.as_str())]);
-    let details = (!metadata.is_empty()).then(|| TextRun::new(&metadata, None));
-    let links = p.links.iter().map(|(label, url)| TextRun::link(label, url));
-    push_line(
-        paragraphs,
-        ParagraphKind::Detail,
-        separated_runs(details.into_iter().chain(links), " · "),
-    );
+    push_text(paragraphs, ParagraphKind::Detail, &metadata, None);
     word_bullets(paragraphs, &p.bullets);
 }
 

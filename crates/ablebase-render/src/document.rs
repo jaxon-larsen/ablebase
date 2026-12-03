@@ -89,6 +89,7 @@ pub struct EducationEntry {
     pub minor: Option<String>,
     pub gpa: Option<String>,
     pub graduation: Option<String>,
+    pub status: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -188,6 +189,33 @@ pub(crate) fn format_range(start: &Option<String>, end: &Option<String>) -> Stri
         (true, false) => e,
         (false, false) => format!("{s} – {e}"),
     }
+}
+
+pub(crate) fn format_education_graduation(
+    graduation: Option<&str>,
+    status: Option<&str>,
+) -> String {
+    let grad = graduation.map(format_month_year).unwrap_or_default();
+    if grad.is_empty() {
+        return String::new();
+    }
+    let is_expected = status
+        .map(str::trim)
+        .is_some_and(|s| {
+            s.eq_ignore_ascii_case("in-progress")
+                || s.eq_ignore_ascii_case("in_progress")
+                || s.eq_ignore_ascii_case("expected")
+        });
+    if is_expected && !grad.to_lowercase().starts_with("expected") {
+        format!("Expected {grad}")
+    } else {
+        grad
+    }
+}
+
+/// Pass through stored GPA text. Scale formatting belongs in presentation/content, not render.
+pub(crate) fn format_education_gpa(gpa: Option<&str>) -> String {
+    gpa.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("").to_string()
 }
 
 pub(crate) fn join_parts(parts: &[Option<&str>]) -> String {
@@ -503,6 +531,7 @@ fn build_education_section(
             minor: e.minor.clone(),
             gpa: e.gpa.clone(),
             graduation: e.graduation.clone(),
+            status: e.status.clone(),
         });
     }
     Some(ResumeSection::Education { title, entries })

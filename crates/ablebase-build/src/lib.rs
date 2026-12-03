@@ -11,7 +11,9 @@ use std::collections::HashSet;
 
 use ablebase_core::models::{Included, Job, ResumeFileKind, ScoreResult};
 use ablebase_core::{Db, Error, Result};
-use ablebase_optimize::{DroppedItem, PackOptions};
+use ablebase_optimize::{
+    collect_omitted_required_skills, DroppedItem, OmittedSkill, PackOptions,
+};
 use ablebase_render::FitReport;
 use serde::{Deserialize, Serialize};
 
@@ -45,11 +47,18 @@ pub struct BuildReport {
     pub used_units: f32,
     pub budget_units: f32,
     pub dropped: Vec<DroppedItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub omitted_required_skills: Vec<OmittedSkill>,
     pub trimmed: Vec<String>,
     pub overflow_pages: usize,
     pub fill_ratio: Option<f32>,
     pub calibration_version: String,
     pub scored: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_model: Option<String>,
+    /// SHA-256 of the embedding model weights when embeddings ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_checksum: Option<String>,
 }
 
 /// Pack a job into a selection and, unless the draft is Word-only, run PDF fit.
@@ -79,17 +88,40 @@ pub fn build_resume(db: &Db, mut req: BuildRequest) -> Result<BuildReport> {
         let selection_id = selection_override.unwrap_or_else(|| format!("selection/{job_id}"));
         let (fit, dropped) = maybe_fit_and_merge(db, &selection_id, pack_out.dropped, fit_pdf)?;
         let final_sel = db.get_selection(&selection_id)?;
+        let trimmed = fit.as_ref().map(|f| f.trimmed.clone()).unwrap_or_default();
+        let settings = db.get_settings()?;
+        let rule_ctx =
+            ablebase_core::validate::RuleContext::load(db, &settings, &final_sel.presentation)?;
+        let score = final_sel
+            .score_snapshot
+            .as_ref()
+            .and_then(|v| serde_json::from_value::<ScoreResult>(v.clone()).ok());
+        let required_skills = score
+            .as_ref()
+            .map(|s| s.required_skills.clone())
+            .unwrap_or_default();
+        let omitted_required_skills = collect_omitted_required_skills(
+            &required_skills,
+            &final_sel.included.skills,
+            &final_sel.presentation.hidden,
+            &dropped,
+            &trimmed,
+            &rule_ctx,
+        );
         Ok(BuildReport {
             selection_id,
             included: final_sel.included,
             used_units: pack_out.used_units,
             budget_units: pack_out.budget_units,
             dropped,
-            trimmed: fit.as_ref().map(|f| f.trimmed.clone()).unwrap_or_default(),
+            omitted_required_skills,
+            trimmed,
             overflow_pages: fit.as_ref().map(|f| f.overflow_pages).unwrap_or(0),
             fill_ratio: fit.as_ref().and_then(|f| f.fill_ratio),
             calibration_version: pack_out.calibration_version,
             scored: true,
+            embedding_model: score.as_ref().and_then(|s| s.embedding_model.clone()),
+            embedding_checksum: score.as_ref().and_then(|s| s.embedding_checksum.clone()),
         })
     })
 }

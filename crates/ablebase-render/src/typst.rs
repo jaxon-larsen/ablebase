@@ -302,17 +302,16 @@ fn emit_education(out: &mut String, e: &EducationEntry, show_gpa: bool) {
         degree_line.push_str(", Minor in ");
         degree_line.push_str(&escape_typst(minor));
     }
-    let grad = e
-        .graduation
-        .as_deref()
-        .map(crate::document::format_month_year)
-        .map(|s| escape_typst(&s))
-        .unwrap_or_default();
+    let grad_raw =
+        crate::document::format_education_graduation(e.graduation.as_deref(), e.status.as_deref());
+    let grad = escape_typst(&grad_raw);
     let gpa = if show_gpa {
-        e.gpa
-            .as_ref()
-            .map(|g| format!("*GPA: {}*", escape_typst(g)))
-            .unwrap_or_default()
+        let formatted = crate::document::format_education_gpa(e.gpa.as_deref());
+        if formatted.is_empty() {
+            String::new()
+        } else {
+            format!("*GPA: {}*", escape_typst(&formatted))
+        }
     } else {
         String::new()
     };

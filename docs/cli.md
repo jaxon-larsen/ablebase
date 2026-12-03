@@ -21,6 +21,8 @@ ablebase validate --selection <id> [--strict] [--check-links]
 ablebase check-links [--selection <id>] [--include-excluded] [--strict]
 ablebase revision list [--target <id>] [--limit 50]
 ablebase revision revert --id <revision_id>
+ablebase job load --file <path> [--id <listing_id>] [--all] [--status <status>]
+ablebase job list
 ablebase export-site --out <json-or-site-root> [--include-excluded] [--resume <selection_id>=<dest_path>]...
 ```
 
@@ -77,10 +79,10 @@ Kinds: `experience`, `education`, `project`, `skill`, `award`, `certification`, 
 | `entity.kinds` | _(none)_ | `{ "items": [KindDescriptor…] }` form field maps for Desktop |
 | `entity.get` | `kind`, `id` | entity object |
 | `entity.list` | `kind`, optional filters | `{ "items": [...] }` |
-| `entity.upsert` | `kind`, `entity` (`id` fixed to `"profile"` for profile) | `{ "id": "..." }` |
-| `entity.delete` | `kind`, `id` | `{ "deleted": true }` |
+| `entity.upsert` | `kind`, `entity` (`id` fixed to `"profile"` for profile) | `{ "id": "..." }` (merges omitted fields on existing ids; rejects unknown fields, bad ids, blank required fields, and duplicate/aliased skills) |
+| `entity.delete` | `kind`, `id` | `{ "deleted": true, "orphaned_skills": [...], "warnings": [...] }` |
 | `link.list` | optional `entity_id` | `{ "items": [{ "from_id", "to_id", "rel" }] }` |
-| `link.upsert` | `from_id`, `to_id`, optional `rel` | `{ "ok": true }` |
+| `link.upsert` | `from_id`, `to_id`, optional `rel` | `{ "ok": true }` (rejects self-links and missing target ids) |
 | `link.delete` | `from_id`, `to_id`, optional `rel` | `{ "deleted": n }` |
 
 Entity JSON uses [schema.md](schema.md) field names in snake_case with friendly collection names (`keywords`, `tags`, `links`, `coauthors`). `exclude` controls resume selection. `exclude_from_portfolio` controls public library export. When an upsert omits `exclude_from_portfolio`, existing records keep their portfolio setting and new records inherit `exclude`.
@@ -90,6 +92,7 @@ Entity JSON uses [schema.md](schema.md) field names in snake_case with friendly 
 | Command | Params | Result |
 |---|---|---|
 | `job.upsert` | `job` object (`id`, `jd_text`, …) | `{ "id": "..." }` |
+| `job.load` | `path` (YAML/JSON queue file), optional `listing_id`, `all`, `status` | `{ "loaded": [...], "count": n }` |
 | `job.get` | `id` | job object |
 | `job.list` | _(none)_ | `{ "items": [...] }` |
 | `selection.list` | _(none)_ | `{ "items": [...] }` |
@@ -105,7 +108,9 @@ Entity JSON uses [schema.md](schema.md) field names in snake_case with friendly 
 | `render` | `selection_id`, optional `out_dir` (default `output`; `--out` in CLI), optional `format` (`pdf` \| `docx`), optional `no_trim` (bool) | PDF returns `{ "render_id", "pdf_path", "page_count", "overflow_pages", "fill_ratio", "trimmed", "pdf_bytes", "pdf_sha256", "document_map", "document_map_path" }`. DOCX returns `{ "render_id", "docx_path", "docx_bytes", "docx_sha256", "document_map" }`. |
 
 Notes:
-- `pack` always re-scores (`scored: true`), defaults `selection_id` to `selection/{job_id}` (`selection/job/general` for `general: true`), preserves existing `presentation` when overwriting, exempts `general: true` from library rules by default unless `enforce_rules: true` is passed, and runs bounded PDF fitting when `file_kind != "docx"`.
+- `pack` always re-scores (`scored: true`), defaults `selection_id` to `selection/{job_id}` (`selection/job/general` for `general: true`), preserves existing `presentation` when overwriting, and runs bounded PDF fitting when `file_kind != "docx"`. Evidence / duplicate / course gates always apply. `general: true` defaults `enforce_rules=false` (advisory validate; no skill-heading caps) unless `--enforce-rules` is passed. `--no-rules` forces the same non-strict packing.
+- JSON also exposes `embed.preflight` / `embed.status` (model readiness) and `job.load` returns `skipped` / `skipped_count` for empty-JD listings under `--all`.
+- Build/pack reports include `omitted_required_skills` (post-fit in `BuildReport`), plus `embedding_model` and `embedding_checksum` when embeddings ran.
 - `resume.edit` with `scope: "once"` updates `selection.presentation_json` (or `label`); `scope: "library"` requires `confirm_library: true` (`--confirm-library`), logs a `library_revision` entry, updates the evidence row, and clears conflicting one-time text overrides. Valid `field` values: `text`, `name`, `skill_category`, `show_project_type`, `section_order`, `hidden`, `unhide` (`once`), `density` (`once`), `file_kind` (`once`), `label` (`once`).
 - `render` uses the DB `render` layout settings (`template`, `paper_size`, `density` unless overridden by `selection.presentation.density`, `font_preset`, `accent_color`), records SHA-256 hashes in `render.typst_hash`, and writes `*.map.json` beside PDFs.
 

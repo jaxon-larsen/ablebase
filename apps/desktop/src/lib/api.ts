@@ -63,6 +63,8 @@ export type LibrarySettings = {
     skill_heading_overrides: Record<string, string>;
     show_project_type: boolean;
     show_gpa: boolean;
+    min_skills: number;
+    max_skills?: number | null;
   };
   scoring: {
     aliases: Record<string, string>;
@@ -72,12 +74,25 @@ export type LibrarySettings = {
     technical_jd_markers: string[];
     common_missing_terms: string[];
     boost_rules: string[];
+    stop_terms: string[];
+    embedding_model: string;
+    embedding_model_path?: string | null;
+    embedding_checksum?: string | null;
+    embed_weight_pct: number;
+    sparse_blend_pct: number;
+    semantic_only_floor_pct: number;
+    semantic_only_ceiling_pct: number;
+    sparse_fade_pcts: [number, number, number];
   };
   rules: {
-    skill_link_mode: "off" | "library" | "selection";
+    require_evidence: boolean;
+    skill_link_mode?: "off" | "library" | "selection";
     max_skills_per_heading: number | null;
     detect_duplicate_skills: boolean;
+    duplicate_skill_groups?: string[][];
     min_course_number: number | null;
+    max_umbrella_skills: number;
+    umbrella_clouds: string[];
     enforce_rules: boolean;
   };
 };
@@ -175,6 +190,25 @@ export async function getSettings(): Promise<LibrarySettings> {
 
 export async function saveSettings(settings: LibrarySettings): Promise<LibrarySettings> {
   return api<LibrarySettings>("settings.set", { settings });
+}
+
+export type EmbedderInfo = {
+  model_id: string;
+  checksum: string;
+  cache_dir: string;
+  custom_path?: string;
+  ready: boolean;
+  error?: string;
+};
+
+export const EMBEDDING_MODELS = ["all-MiniLM-L6-v2-q", "all-MiniLM-L6-v2", "all-MiniLM-L12-v2"] as const;
+
+export async function embedPreflight(): Promise<EmbedderInfo> {
+  return api<EmbedderInfo>("embed.preflight");
+}
+
+export async function embedStatus(): Promise<EmbedderInfo> {
+  return api<EmbedderInfo>("embed.status");
 }
 
 export async function buildResume(options: {

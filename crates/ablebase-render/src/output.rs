@@ -13,7 +13,7 @@ use crate::document::{build_document, load_profile};
 use crate::docx::{self, DocxPreview};
 use crate::fit::{
     binary_search_fit_bullets, compile_included_metrics, effective_margin_y_pt,
-    map_validation_render, prune_orphaned_selection_skills, FitContext, FitReport,
+    map_validation_render, FitContext, FitReport,
 };
 
 #[derive(Debug, Clone)]
@@ -95,15 +95,12 @@ pub(crate) fn compile_selection_with_options(
             )));
         }
         if !sel.included.bullets.is_empty() {
-            let (mut fitted, mut dropped) = binary_search_fit_bullets(
+            let (fitted, dropped) = binary_search_fit_bullets(
                 &ctx,
                 &sel.included,
                 &sel.presentation.pinned_bullets,
                 10,
             );
-            let orphaned_skills =
-                prune_orphaned_selection_skills(&mut fitted, &sel.presentation, &rule_ctx);
-            dropped.extend(orphaned_skills);
             if !dropped.is_empty() {
                 trimmed = dropped;
                 final_included = fitted;

@@ -1,0 +1,5 @@
+Cloud Associate (synthetic fixture)
+
+We are looking for a motivated early-career engineer to help with our cloud
+migration and general infrastructure work. You will support deployments,
+learn quickly, and grow with a friendly team.

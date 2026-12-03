@@ -49,6 +49,20 @@ jobs:
         working-directory: apps/desktop
         run: npm ci
 
+      # ablebase-core/build.rs downloads ONNX Runtime into the cache and copies it to
+      # target/release. stage-ort.mjs (also run by tauri's beforeBuildCommand) copies it into
+      # src-tauri/resources/, which tauri.conf.json lists under bundle.resources.
+      - name: Build ablebase-core (fetch ONNX Runtime)
+        shell: bash
+        run: cargo build --release -p ablebase-core
+
+      - name: Stage ONNX Runtime for Tauri bundle
+        shell: bash
+        working-directory: apps/desktop
+        run: |
+          npm run stage:ort
+          ls -la src-tauri/resources
+
       - name: Build Tauri app
         uses: tauri-apps/tauri-action@v0
         env:
@@ -60,6 +74,100 @@ jobs:
           releaseBody: |
             Unsigned installers for Windows, macOS, and Linux.
             Download the artifact for your OS and install locally.
+
+            Desktop installers also ship the ONNX Runtime shared library (under the app's
+            `resources/`) when it was available at build time, so embeddings work out of the box.
+
+            CLI archives (`ablebase-cli-*`) include the ONNX Runtime shared library next to the
+            `ablebase` binary when available. The MiniLM embedding model is not bundled: it downloads
+            on first tailored pack/score and is cached locally.
+            Set `ABLEBASE_LEXICAL_ONLY=1` to skip embeddings entirely.
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
+
+  cli:
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ubuntu-latest
+            artifact: ablebase-cli-linux-x86_64.tar.gz
+            bin: ablebase
+            archive: tar
+          - platform: windows-latest
+            artifact: ablebase-cli-windows-x86_64.zip
+            bin: ablebase.exe
+            archive: zip
+          - platform: macos-latest
+            artifact: ablebase-cli-macos.tar.gz
+            bin: ablebase
+            archive: tar
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build CLI binary
+        run: cargo build --release -p ablebase-cli
+
+      # ablebase-core/build.rs downloads ONNX Runtime into the cache and copies it to
+      # target/release; ship it next to the binary (embed.rs looks beside the executable).
+      - name: Package CLI binary (Unix)
+        if: matrix.archive == 'tar'
+        run: |
+          set -euo pipefail
+          STAGE="$(mktemp -d)/ablebase-cli"
+          mkdir -p "$STAGE"
+          cp "target/release/${{ matrix.bin }}" "$STAGE/"
+          CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/ablebase/onnxruntime"
+          FOUND=""
+          for name in libonnxruntime.so libonnxruntime.dylib; do
+            if [ -f "target/release/$name" ]; then FOUND="target/release/$name"; break; fi
+            CAND="$(find "$CACHE" -name "$name" -type f 2>/dev/null | sort | tail -n 1 || true)"
+            if [ -n "$CAND" ]; then FOUND="$CAND"; break; fi
+          done
+          if [ -n "$FOUND" ]; then
+            echo "Bundling ONNX Runtime: $FOUND"
+            cp "$FOUND" "$STAGE/"
+          else
+            echo "::warning::ONNX Runtime shared library not found; CLI archive will be lexical-only unless users supply ORT_DYLIB_PATH"
+          fi
+          tar -C "$STAGE" -czf "${{ matrix.artifact }}" .
+
+      - name: Package CLI binary (Windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP "ablebase-cli"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/release/${{ matrix.bin }}" $stage
+          $dll = "target/release/onnxruntime.dll"
+          if (-not (Test-Path $dll)) {
+            $dll = Get-ChildItem -Path "$env:LOCALAPPDATA/ablebase/onnxruntime" -Recurse -Filter onnxruntime.dll -ErrorAction SilentlyContinue |
+              Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          }
+          if ($dll -and (Test-Path $dll)) {
+            Write-Host "Bundling ONNX Runtime: $dll"
+            Copy-Item $dll $stage
+          } else {
+            Write-Host "::warning::onnxruntime.dll not found; CLI archive will be lexical-only unless users supply ORT_DYLIB_PATH"
+          }
+          Compress-Archive -Path "$stage/*" -DestinationPath "${{ matrix.artifact }}"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}
+
+      - name: Attach CLI binary to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.ref_type == 'tag' && github.ref_name || format('desktop-{0}', github.sha) }}"
+          gh release upload "$TAG" "${{ matrix.artifact }}" --clobber

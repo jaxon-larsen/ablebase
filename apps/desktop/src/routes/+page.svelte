@@ -24,6 +24,7 @@
   let bullets = $state<Bullet[]>([]);
   let loading = $state(false);
   let error = $state("");
+  let notice = $state("");
   let creating = $state(false);
 
   const supportsBullets = $derived(
@@ -43,6 +44,7 @@
     bullets = [];
     loading = true;
     error = "";
+    notice = "";
     try {
       const res = await api<{ items: Record<string, unknown>[] }>("entity.list", {
         kind: next,
@@ -94,14 +96,16 @@
 
   async function onSaved(entity: Record<string, unknown>) {
     creating = false;
+    notice = "";
     await loadKind(kind, String(entity.id));
   }
 
-  async function onDeleted() {
+  async function onDeleted(warnings?: string[]) {
     creating = false;
     selected = null;
     bullets = [];
     await loadKind(kind);
+    notice = warnings?.length ? warnings.join(" ") : "";
   }
 
   onMount(() => {
@@ -133,6 +137,9 @@
 
   {#if error}
     <p class="err">{error}</p>
+  {/if}
+  {#if notice}
+    <p class="muted" role="status">{notice}</p>
   {/if}
 
   <div class="split">

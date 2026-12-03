@@ -36,6 +36,23 @@ enum RevisionAction {
 }
 
 #[derive(Subcommand, Debug)]
+enum JobAction {
+    /// Load one or more queued postings from a YAML/JSON file into job.upsert
+    Load {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        status: Option<String>,
+    },
+    /// List jobs stored in the library
+    List,
+}
+
+#[derive(Subcommand, Debug)]
 enum Commands {
     /// JSON request/response envelope on stdin/stdout
     Json,
@@ -59,10 +76,10 @@ enum Commands {
         label: Option<String>,
         #[arg(long, value_parser = ["pdf", "docx"])]
         format: Option<String>,
-        /// Disable library rule enforcement and caps for this build
+        /// Do not fail on remaining rule violations (pack still applies library rule gates)
         #[arg(long)]
         no_rules: bool,
-        /// Enforce library rules and caps for this build (overrides general-mode default)
+        /// Fail on any rule violation for this build (overrides general-mode default)
         #[arg(long, conflicts_with = "no_rules")]
         enforce_rules: bool,
     },
@@ -116,6 +133,7 @@ enum Commands {
     Validate {
         #[arg(long)]
         selection: String,
+        /// Report rule issues as errors (non-zero exit) instead of warnings
         #[arg(long)]
         strict: bool,
         /// Probe printed profile/project/publication URLs over HTTP
@@ -135,6 +153,11 @@ enum Commands {
     Revision {
         #[command(subcommand)]
         action: RevisionAction,
+    },
+    /// Load or list job postings
+    Job {
+        #[command(subcommand)]
+        action: JobAction,
     },
 }
 
@@ -414,6 +437,45 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 print_result(res)
             }
         },
+        Commands::Job { action } => match action {
+            JobAction::Load {
+                file,
+                id,
+                all,
+                status,
+            } => {
+                let mut params = json!({
+                    "path": file.display().to_string(),
+                    "all": all,
+                });
+                if let Some(lid) = id {
+                    params["listing_id"] = json!(lid);
+                }
+                if let Some(st) = status {
+                    params["status"] = json!(st);
+                }
+                let req = Request {
+                    schema_version: SCHEMA_VERSION,
+                    id: None,
+                    command: "job.load".into(),
+                    params,
+                };
+                let (resp, exit) = ablebase_build::dispatch(&mut app, req);
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+                Ok(ExitCode::from(exit as u8))
+            }
+            JobAction::List => {
+                let req = Request {
+                    schema_version: SCHEMA_VERSION,
+                    id: None,
+                    command: "job.list".into(),
+                    params: json!({}),
+                };
+                let (resp, exit) = ablebase_build::dispatch(&mut app, req);
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+                Ok(ExitCode::from(exit as u8))
+            }
+        },
     }
 }
 
@@ -575,7 +637,7 @@ mod tests {
         };
         let mut settings = ablebase_core::LibrarySettings::preset("tech-starter").unwrap();
         settings.rules = ablebase_core::RulesSettings {
-            skill_link_mode: ablebase_core::SkillLinkMode::Library,
+            require_evidence: true,
             max_skills_per_heading: Some(10),
             detect_duplicate_skills: true,
             min_course_number: Some(3000),
@@ -807,7 +869,7 @@ mod tests {
     }
 
     #[test]
-    fn pack_no_rules_and_general_override_library_caps() {
+    fn pack_no_rules_relaxes_heading_caps_but_keeps_evidence_gates() {
         std::env::set_var("ABLEBASE_LEXICAL_ONLY", "1");
         let tmp = tempfile::tempdir().unwrap();
         let mut app = App {
@@ -815,7 +877,7 @@ mod tests {
         };
         let mut settings = ablebase_core::LibrarySettings::preset("tech-starter").unwrap();
         settings.rules = ablebase_core::RulesSettings {
-            skill_link_mode: ablebase_core::SkillLinkMode::Library,
+            require_evidence: true,
             max_skills_per_heading: Some(1),
             detect_duplicate_skills: true,
             min_course_number: Some(3000),
@@ -861,6 +923,38 @@ mod tests {
                 .unwrap();
         }
         app.db
+            .upsert_experience(ablebase_core::Experience {
+                id: "experience/evidence".into(),
+                title: "Engineer".into(),
+                organization: "Acme".into(),
+                location: None,
+                start_date: Some("2024-01".into()),
+                end_date: None,
+                employment_type: None,
+                notes: None,
+                keywords: vec![],
+                tags: vec![],
+                exclude: false,
+                exclude_from_portfolio: None,
+                sort_hint: 0,
+                created_at: String::new(),
+                updated_at: String::new(),
+            })
+            .unwrap();
+        for sid in [
+            "skills/languages/rust",
+            "skills/languages/go",
+            "skills/languages/python",
+        ] {
+            app.db
+                .upsert_entity_link(ablebase_core::EntityLink {
+                    from_id: sid.into(),
+                    to_id: "experience/evidence".into(),
+                    rel: "skills".into(),
+                })
+                .unwrap();
+        }
+        app.db
             .upsert_job(ablebase_core::Job {
                 id: "job/override".into(),
                 title: Some("Systems".into()),
@@ -873,7 +967,7 @@ mod tests {
             })
             .unwrap();
 
-        // Tailored build with enforce_rules=false bypasses link filter and max_skills_per_heading=1.
+        // enforce_rules=false relaxes heading caps; evidence/duplicates/course floor still gate.
         let (pack_resp, exit) = dispatch(
             &mut app,
             Request {
@@ -893,7 +987,7 @@ mod tests {
         assert_eq!(
             skills.len(),
             3,
-            "expected all 3 unlinked skills packed: {skills:?}"
+            "heading cap must not gate when enforce_rules=false: {skills:?}"
         );
 
         let (val_resp, exit) = dispatch(
@@ -909,7 +1003,69 @@ mod tests {
         let val = val_resp.result.unwrap();
         assert_eq!(val["ok"], true);
         assert_eq!(val["enforced"], false);
-        assert!(!val["warnings"].as_array().unwrap().is_empty());
+        assert!(val["warnings"].as_array().unwrap().is_empty());
+
+        // Evidence/duplicate gates still surface as advisory warnings when enforce_rules=false.
+        app.db
+            .upsert_skill(ablebase_core::Skill {
+                id: "skills/languages/unlinked".into(),
+                name: "Elixir".into(),
+                category: Some("languages".into()),
+                skill_kind: "skill".into(),
+                years: None,
+                started: None,
+                notes: None,
+                keywords: vec![],
+                tags: vec![],
+                exclude: false,
+                exclude_from_portfolio: None,
+                sort_hint: 0,
+                created_at: String::new(),
+                updated_at: String::new(),
+            })
+            .unwrap();
+        let mut sel = app.db.get_selection("selection/job/override").unwrap();
+        sel.included.skills.push("skills/languages/unlinked".into());
+        app.db.upsert_selection(sel).unwrap();
+        let (val_resp, exit) = dispatch(
+            &mut app,
+            Request {
+                schema_version: SCHEMA_VERSION,
+                id: None,
+                command: "validate".into(),
+                params: json!({ "selection_id": "selection/job/override", "strict": false }),
+            },
+        );
+        assert_eq!(exit, 0);
+        let val = val_resp.result.unwrap();
+        assert_eq!(val["ok"], true);
+        let warnings = val["warnings"].as_array().unwrap();
+        assert!(
+            warnings.iter().any(|w| w["code"] == "unlinked_skill"),
+            "expected unlinked_skill advisory warning: {warnings:?}"
+        );
+        // --strict (or enforce_rules) turns advisory issues into errors; heading caps also apply.
+        let (strict_resp, _) = dispatch(
+            &mut app,
+            Request {
+                schema_version: SCHEMA_VERSION,
+                id: None,
+                command: "validate".into(),
+                params: json!({ "selection_id": "selection/job/override", "strict": true }),
+            },
+        );
+        let strict_val = strict_resp.result.unwrap();
+        assert_eq!(strict_val["ok"], false);
+        assert_eq!(strict_val["enforced"], true);
+        let errors = strict_val["errors"].as_array().unwrap();
+        assert!(
+            errors.iter().any(|e| e["code"] == "unlinked_skill"),
+            "expected unlinked_skill error under --strict: {errors:?}"
+        );
+        assert!(
+            errors.iter().any(|e| e["code"] == "max_skills_per_heading"),
+            "expected heading-cap error under --strict: {errors:?}"
+        );
 
         let (render_resp, exit) = dispatch(
             &mut app,

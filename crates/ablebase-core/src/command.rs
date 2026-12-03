@@ -66,6 +66,17 @@ fn default_merge_mode() -> ImportMode {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobLoadParams {
+    pub path: String,
+    #[serde(default, alias = "id")]
+    pub listing_id: Option<String>,
+    #[serde(default)]
+    pub all: bool,
+    #[serde(default)]
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SiteResumeSpec {
     pub selection_id: String,
     #[serde(alias = "pdf_path")]
@@ -93,6 +104,7 @@ pub enum Command {
     LinkUpsert(Value),
     LinkDelete(Value),
     JobUpsert(Value),
+    JobLoad(JobLoadParams),
     JobGet(Value),
     JobList,
     Score(Value),
@@ -114,6 +126,8 @@ pub enum Command {
     EntityKinds,
     LibraryExport(LibraryExportParams),
     LibraryImport(LibraryImportParams),
+    EmbedPreflight,
+    EmbedStatus,
     Pack(PackParams),
     Render(RenderParams),
     SiteExport(SiteExportParams),
@@ -130,6 +144,7 @@ impl Command {
             "link.upsert" => Self::LinkUpsert(params.clone()),
             "link.delete" => Self::LinkDelete(params.clone()),
             "job.upsert" => Self::JobUpsert(params.clone()),
+            "job.load" => Self::JobLoad(parse_params(params)?),
             "job.get" => Self::JobGet(params.clone()),
             "job.list" => Self::JobList,
             "score" => Self::Score(params.clone()),
@@ -151,6 +166,8 @@ impl Command {
             "entity.kinds" => Self::EntityKinds,
             "library.export" => Self::LibraryExport(parse_params(params)?),
             "library.import" => Self::LibraryImport(parse_params(params)?),
+            "embed.preflight" => Self::EmbedPreflight,
+            "embed.status" => Self::EmbedStatus,
             "pack" => Self::Pack(parse_params(params)?),
             "render" => Self::Render(parse_params(params)?),
             "site.export" => Self::SiteExport(parse_params(params)?),

@@ -21,9 +21,6 @@ pub const COST_AWARD: f32 = 3.0;
 pub const COST_PUBLICATION: f32 = 3.0;
 pub const COST_CLASS: f32 = 2.0;
 
-/// How many skill chips to reserve room for (section + block + chips).
-pub const SKILL_RESERVE_COUNT: usize = 6;
-
 #[derive(Debug, Error)]
 pub enum PackError {
     #[error("{0}")]
@@ -53,16 +50,7 @@ pub struct PackInput {
 }
 
 pub fn layout_budget_scale(density: Density, paper_size: PaperSize) -> f32 {
-    let density_factor = match density {
-        Density::Compact => 1.15,
-        Density::Standard => 1.0,
-        Density::Spacious => 0.85,
-    };
-    let paper_factor = match paper_size {
-        PaperSize::UsLetter => 1.0,
-        PaperSize::A4 => 1.03,
-    };
-    density_factor * paper_factor
+    ablebase_core::presentation::layout_budget_scale(density, paper_size)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -72,12 +60,67 @@ pub struct DroppedItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OmittedSkill {
+    pub id: String,
+    pub name: String,
+    pub heading: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PackOutput {
     pub included: Included,
     pub used_units: f32,
     pub budget_units: f32,
     pub dropped: Vec<DroppedItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub omitted_required_skills: Vec<OmittedSkill>,
     pub calibration_version: String,
+}
+
+pub fn collect_omitted_required_skills(
+    required_skills: &[String],
+    included_skills: &[String],
+    hidden: &[String],
+    dropped: &[DroppedItem],
+    trimmed: &[String],
+    rule_ctx: &ablebase_core::validate::RuleContext,
+) -> Vec<OmittedSkill> {
+    let included_set: HashSet<&str> = included_skills.iter().map(String::as_str).collect();
+    let hidden_set: HashSet<&str> = hidden.iter().map(String::as_str).collect();
+    let trimmed_set: HashSet<&str> = trimmed.iter().map(String::as_str).collect();
+    let mut out = Vec::new();
+    for sid in required_skills {
+        if included_set.contains(sid.as_str()) {
+            continue;
+        }
+        let name = rule_ctx
+            .skill_details
+            .get(sid)
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| sid.clone());
+        let heading = rule_ctx
+            .skill_headings
+            .get(sid)
+            .cloned()
+            .unwrap_or_else(|| "Other".into());
+        let reason = if hidden_set.contains(sid.as_str()) {
+            "hidden".to_string()
+        } else if trimmed_set.contains(sid.as_str()) {
+            "trimmed".to_string()
+        } else if let Some(d) = dropped.iter().find(|d| d.id == *sid) {
+            d.reason.clone()
+        } else {
+            "not_selected".to_string()
+        };
+        out.push(OmittedSkill {
+            id: sid.clone(),
+            name,
+            heading,
+            reason,
+        });
+    }
+    out
 }
 
 pub struct GreedyPacker;
@@ -194,6 +237,11 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
     }
 
     // Reserve room for a skills block so bullets cannot consume the whole page.
+    let (min_skill_reserve, max_skills) =
+        ablebase_core::presentation::skill_section_bounds_from_prefs(
+            &input.rule_ctx.presentation_prefs,
+            input.page_target,
+        );
     let scored_skills = input
         .scores
         .skill_scores
@@ -203,7 +251,7 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
     let skill_reserve = if scored_skills == 0 {
         0.0
     } else {
-        let chips = scored_skills.min(SKILL_RESERVE_COUNT);
+        let chips = scored_skills.min(min_skill_reserve);
         // First skill pays section + skills block; extras are chips.
         COST_SECTION + COST_SKILLS + COST_SKILL_CHIP * chips.saturating_sub(1) as f32
     };
@@ -295,6 +343,7 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
     struct SkillPackState<'a, 'b> {
         input: &'a PackInput,
         budget: f32,
+        max_skills: Option<usize>,
         used: &'b mut f32,
         skills_section: &'b mut bool,
         heading_counts: &'b mut HashMap<String, usize>,
@@ -303,26 +352,14 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
         dropped: &'b mut Vec<DroppedItem>,
     }
 
-    enum SkillAttemptOutcome {
-        Added,
-        Deferred,
-        Dropped,
-    }
-
-    fn try_pack_skill<'a>(
-        state: &mut SkillPackState<'a, '_>,
-        sid: String,
-        score: f32,
-        active_entities: &HashSet<String>,
-        defer_selection: bool,
-    ) -> SkillAttemptOutcome {
+    fn try_pack_skill<'a>(state: &mut SkillPackState<'a, '_>, sid: String, score: f32) {
         let pinned = state.input.pinned.iter().any(|p| p == &sid);
         if score <= 0.0 && !pinned {
             state.dropped.push(DroppedItem {
                 id: sid,
                 reason: "zero_score".into(),
             });
-            return SkillAttemptOutcome::Dropped;
+            return;
         }
         let heading = state
             .input
@@ -332,25 +369,31 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
             .cloned()
             .unwrap_or_else(|| "Other".into());
         let heading_count = state.heading_counts.get(&heading).copied().unwrap_or(0);
+        if !pinned
+            && state
+                .max_skills
+                .is_some_and(|cap| state.included_skills.len() >= cap)
+        {
+            state.dropped.push(DroppedItem {
+                id: sid,
+                reason: "skill_section_cap".into(),
+            });
+            return;
+        }
         match state.input.rule_ctx.gate_skill(
             &sid,
             state.included_skill_objs,
             heading_count,
-            active_entities,
             &state.input.scores.matched_terms,
             pinned,
-            defer_selection,
         ) {
             ablebase_core::validate::SkillGate::Allow => {}
-            ablebase_core::validate::SkillGate::Defer => {
-                return SkillAttemptOutcome::Deferred;
-            }
             ablebase_core::validate::SkillGate::Reject(reason) => {
                 state.dropped.push(DroppedItem {
                     id: sid,
                     reason: reason.into(),
                 });
-                return SkillAttemptOutcome::Dropped;
+                return;
             }
         }
         let mut cost = COST_SKILL_CHIP;
@@ -369,25 +412,22 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
                 state.included_skill_objs.push(obj);
             }
             state.included_skills.push(sid);
-            SkillAttemptOutcome::Added
         } else {
             state.dropped.push(DroppedItem {
                 id: sid,
                 reason: "over_budget".into(),
             });
-            SkillAttemptOutcome::Dropped
         }
     }
 
     let mut skills_section = false;
     let mut heading_counts: HashMap<String, usize> = HashMap::new();
     let mut included_skill_objs: Vec<&Skill> = Vec::new();
-    let mut deferred_selection_skills: Vec<(String, f32)> = Vec::new();
-    let active_before_trailing: HashSet<String> = included.entities.iter().cloned().collect();
     {
         let mut skill_state = SkillPackState {
             input: &input,
             budget,
+            max_skills,
             used: &mut used,
             skills_section: &mut skills_section,
             heading_counts: &mut heading_counts,
@@ -396,15 +436,7 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
             dropped: &mut dropped,
         };
         for (sid, score) in skills {
-            if let SkillAttemptOutcome::Deferred = try_pack_skill(
-                &mut skill_state,
-                sid.clone(),
-                score,
-                &active_before_trailing,
-                true,
-            ) {
-                deferred_selection_skills.push((sid, score));
-            }
+            try_pack_skill(&mut skill_state, sid, score);
         }
     }
 
@@ -414,6 +446,7 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
         used_units: used,
         budget_units: budget,
         dropped,
+        omitted_required_skills: Vec::new(),
         calibration_version: CALIBRATION_VERSION.into(),
     };
     pack_scored_entities(
@@ -469,22 +502,8 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
         &mut used,
         &mut out,
     );
-    if !deferred_selection_skills.is_empty() {
-        let active_with_trailing: HashSet<String> = out.included.entities.iter().cloned().collect();
-        let mut skill_state = SkillPackState {
-            input: &input,
-            budget,
-            used: &mut used,
-            skills_section: &mut skills_section,
-            heading_counts: &mut heading_counts,
-            included_skills: &mut out.included.skills,
-            included_skill_objs: &mut included_skill_objs,
-            dropped: &mut out.dropped,
-        };
-        for (sid, score) in deferred_selection_skills {
-            try_pack_skill(&mut skill_state, sid, score, &active_with_trailing, false);
-        }
-    }
+    // omitted_required_skills is computed post-fit in ablebase-build (canonical).
+    out.omitted_required_skills = Vec::new();
     out.used_units = used;
     Ok(out)
 }
@@ -551,7 +570,8 @@ pub fn pack_job_with_options(
     if let Some(enforce_rules) = options.enforce_rules {
         presentation.enforce_rules = Some(enforce_rules);
     } else if job.mode == "general" && presentation.enforce_rules.is_none() {
-        // Comprehensive/general builds are exempt from per-heading skill caps and strict rules by default.
+        // Comprehensive/general builds are non-strict by default: library rule gates still
+        // apply during packing, but remaining violations don't fail `pack`.
         presentation.enforce_rules = Some(false);
     }
     let rule_ctx = ablebase_core::validate::RuleContext::load(db, &settings, &presentation)?;
@@ -600,7 +620,7 @@ pub fn pack_job_with_options(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ablebase_core::models::{RulesSettings, ScoreResult, SkillLinkMode};
+    use ablebase_core::models::{RulesSettings, ScoreResult};
     use std::collections::BTreeMap;
 
     #[test]
@@ -617,9 +637,12 @@ mod tests {
                 bullet_scores,
                 entity_scores: BTreeMap::new(),
                 skill_scores: BTreeMap::new(),
+                required_skills: vec![],
                 matched_terms: vec![],
                 missing_critical_terms: vec![],
                 fit_summary: String::new(),
+                embedding_model: None,
+                embedding_checksum: None,
             },
             pinned: vec![],
             bullet_lengths: std::collections::HashMap::new(),
@@ -651,9 +674,12 @@ mod tests {
                 bullet_scores,
                 entity_scores: BTreeMap::new(),
                 skill_scores,
+                required_skills: vec![],
                 matched_terms: vec![],
                 missing_critical_terms: vec![],
                 fit_summary: String::new(),
+                embedding_model: None,
+                embedding_checksum: None,
             },
             pinned: vec![],
             bullet_lengths: std::collections::HashMap::new(),
@@ -687,9 +713,12 @@ mod tests {
                 bullet_scores,
                 entity_scores: BTreeMap::new(),
                 skill_scores: BTreeMap::new(),
+                required_skills: vec![],
                 matched_terms: vec![],
                 missing_critical_terms: vec![],
                 fit_summary: String::new(),
+                embedding_model: None,
+                embedding_checksum: None,
             },
             pinned: vec![],
             bullet_lengths,
@@ -730,6 +759,7 @@ mod tests {
             rules: RulesSettings {
                 max_skills_per_heading: Some(1),
                 min_course_number: Some(3000),
+                enforce_rules: true, // heading caps only apply when enforce_rules is on
                 ..RulesSettings::default()
             },
             ..Default::default()
@@ -758,9 +788,12 @@ mod tests {
                 bullet_scores: BTreeMap::new(),
                 entity_scores,
                 skill_scores,
+                required_skills: vec![],
                 matched_terms: vec![],
                 missing_critical_terms: vec![],
                 fit_summary: String::new(),
+                embedding_model: None,
+                embedding_checksum: None,
             },
             pinned: vec![],
             bullet_lengths: HashMap::new(),
@@ -797,7 +830,7 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         let mut settings = ablebase_core::models::LibrarySettings::preset("tech-starter").unwrap();
         settings.rules = RulesSettings {
-            skill_link_mode: SkillLinkMode::Library,
+            require_evidence: true,
             max_skills_per_heading: Some(10),
             detect_duplicate_skills: true,
             min_course_number: Some(3000),
@@ -901,5 +934,26 @@ mod tests {
             .dropped
             .iter()
             .any(|d| d.id == "skills/languages/unlinked" && d.reason == "rule_unlinked_skill"));
+
+        // enforce_rules=false drops heading caps; evidence/duplicates/course still gate.
+        let relaxed = pack_job_with_options(
+            &db,
+            "job/ops",
+            1.0,
+            Some("selection/job/ops-relaxed"),
+            PackOptions {
+                enforce_rules: Some(false),
+                ..PackOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(!relaxed
+            .included
+            .skills
+            .contains(&"skills/languages/unlinked".to_string()));
+        assert!(relaxed
+            .dropped
+            .iter()
+            .any(|d| d.id == "tools/platforms/linux" && d.reason == "rule_duplicate_skill"));
     }
 }

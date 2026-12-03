@@ -12,10 +12,9 @@ use crate::db::Db;
 use crate::error::{Error, Result};
 use crate::models::{
     EntityKind, LibrarySettings, PresentationOverrides, PresentationSettings, RulesSettings,
-    Selection, Skill, SkillLinkMode,
+    Selection, Skill,
 };
 use crate::presentation::resolve_skill_heading;
-use crate::BulletRef;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ValidationIssue {
@@ -94,14 +93,9 @@ fn is_token_subset(shorter: &[String], longer: &[String]) -> bool {
     shorter.iter().all(|tok| longer.contains(tok))
 }
 
-pub const MAX_UMBRELLA_SKILLS: usize = 3;
-
-const DEFAULT_DUPLICATE_SKILL_GROUPS: &[&[&str]] = &[
-    &["containerization", "docker"],
-    &["automated testing", "pytest"],
-];
-
-pub fn skill_umbrella(skill: &Skill) -> Option<&'static str> {
+/// Which configured cloud family (if any) this skill is an *indirect* member of.
+/// Root skills whose name equals a cloud id (e.g. "AWS") are not under the umbrella.
+pub fn skill_umbrella<'a>(skill: &Skill, clouds: &'a [String]) -> Option<&'a str> {
     let name = skill.name.trim().to_lowercase();
     let has_kw = |needle: &str| {
         skill
@@ -109,32 +103,49 @@ pub fn skill_umbrella(skill: &Skill) -> Option<&'static str> {
             .iter()
             .any(|k| k.trim().eq_ignore_ascii_case(needle))
     };
-    if name != "aws" && (name.starts_with("aws ") || name.starts_with("amazon ") || has_kw("aws")) {
-        return Some("aws");
-    }
-    if name != "azure"
-        && (name.starts_with("azure ") || name.starts_with("microsoft azure ") || has_kw("azure"))
-    {
-        return Some("azure");
-    }
-    if name != "gcp"
-        && name != "google cloud"
-        && (name.starts_with("gcp ")
-            || name.starts_with("google cloud ")
-            || has_kw("gcp")
-            || has_kw("google cloud"))
-    {
-        return Some("gcp");
+    for cloud in clouds {
+        let key = cloud.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let key_l = key.to_lowercase();
+        let matches = match key_l.as_str() {
+            "aws" => {
+                name != "aws"
+                    && (name.starts_with("aws ") || name.starts_with("amazon ") || has_kw("aws"))
+            }
+            "azure" => {
+                name != "azure"
+                    && (name.starts_with("azure ")
+                        || name.starts_with("microsoft azure ")
+                        || has_kw("azure"))
+            }
+            "gcp" => {
+                name != "gcp"
+                    && name != "google cloud"
+                    && (name.starts_with("gcp ")
+                        || name.starts_with("google cloud ")
+                        || has_kw("gcp")
+                        || has_kw("google cloud"))
+            }
+            other => {
+                name != other && (name.starts_with(&format!("{other} ")) || has_kw(other))
+            }
+        };
+        if matches {
+            return Some(cloud.as_str());
+        }
     }
     None
 }
 
-fn skill_umbrella_if_indirect(
+fn skill_umbrella_if_indirect<'a>(
     skill: &Skill,
     matched_terms: &[String],
     aliases: &BTreeMap<String, String>,
-) -> Option<&'static str> {
-    let umbrella = skill_umbrella(skill)?;
+    clouds: &'a [String],
+) -> Option<&'a str> {
+    let umbrella = skill_umbrella(skill, clouds)?;
     let lower = skill.name.trim().to_lowercase();
     let canonical = aliases.get(&lower).cloned().unwrap_or(lower);
     if matched_terms.iter().any(|t| t == &canonical) {
@@ -161,17 +172,6 @@ pub fn skills_conflict_with_groups(
 ) -> bool {
     if skills_conflict(a, b, aliases) {
         return true;
-    }
-    for group in DEFAULT_DUPLICATE_SKILL_GROUPS {
-        let hit_a = group
-            .iter()
-            .any(|m| skill_matches_group_member(a, m, aliases));
-        let hit_b = group
-            .iter()
-            .any(|m| skill_matches_group_member(b, m, aliases));
-        if hit_a && hit_b {
-            return true;
-        }
     }
     for group in groups {
         let hit_a = group
@@ -203,15 +203,14 @@ pub fn effective_rules(
     settings: &LibrarySettings,
     presentation: &PresentationOverrides,
 ) -> RulesSettings {
-    match presentation.enforce_rules {
-        Some(false) => RulesSettings::default(),
-        Some(true) => {
-            let mut rules = settings.rules.clone();
-            rules.enforce_rules = true;
-            rules
-        }
-        None => settings.rules.clone(),
+    // Evidence / duplicates / course floor always gate pack/fit. Heading caps apply only when
+    // `enforce_rules` is on. `presentation.enforce_rules` also decides whether validate issues
+    // are errors (`require_ok` fails) or advisory warnings.
+    let mut rules = settings.rules.clone();
+    if let Some(enforce) = presentation.enforce_rules {
+        rules.enforce_rules = enforce;
     }
+    rules
 }
 
 /// Shared rule evaluation context for pack, fit, and validate.
@@ -231,12 +230,11 @@ pub struct RuleContext {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SkillGate {
     Allow,
-    Defer,
     Reject(&'static str),
 }
 
 impl RuleContext {
-    /// Effective rules for pack/fit gates (`presentation.enforce_rules` may neutralize).
+    /// Library rules for pack/fit gates; `presentation.enforce_rules` toggles heading caps + strictness.
     pub fn load(
         db: &Db,
         settings: &LibrarySettings,
@@ -250,7 +248,7 @@ impl RuleContext {
         )
     }
 
-    /// Explicit rule set (validate uses library rules for advisory warnings).
+    /// Explicit rule set.
     pub fn load_with_rules(
         db: &Db,
         settings: &LibrarySettings,
@@ -265,7 +263,7 @@ impl RuleContext {
             skill_details.insert(skill.id.clone(), skill);
         }
         let mut skill_links: HashMap<String, HashSet<String>> = HashMap::new();
-        if rules.skill_link_mode != SkillLinkMode::Off {
+        if rules.evidence_required() {
             for link in db.list_entity_links(None)? {
                 if skill_details.contains_key(&link.from_id) {
                     skill_links
@@ -281,7 +279,7 @@ impl RuleContext {
                 }
             }
         }
-        let library_evidence_ids = if rules.skill_link_mode == SkillLinkMode::Library {
+        let library_evidence_ids = if rules.evidence_required() {
             non_excluded_evidence_ids(db)?
         } else {
             HashSet::new()
@@ -317,30 +315,16 @@ impl RuleContext {
         skill_id: &str,
         included: &[&Skill],
         heading_count: usize,
-        active_entities: &HashSet<String>,
         matched_terms: &[String],
         pinned: bool,
-        defer_unlinked_selection: bool,
     ) -> SkillGate {
         if pinned {
             return SkillGate::Allow;
         }
-        match self.rules.skill_link_mode {
-            SkillLinkMode::Off => {}
-            SkillLinkMode::Library => {
-                if !self.skill_is_linked(skill_id, &self.library_evidence_ids) {
-                    return SkillGate::Reject("rule_unlinked_skill");
-                }
-            }
-            SkillLinkMode::Selection => {
-                if !self.skill_is_linked(skill_id, active_entities) {
-                    return if defer_unlinked_selection {
-                        SkillGate::Defer
-                    } else {
-                        SkillGate::Reject("rule_unlinked_skill")
-                    };
-                }
-            }
+        if self.rules.evidence_required()
+            && !self.skill_is_linked(skill_id, &self.library_evidence_ids)
+        {
+            return SkillGate::Reject("rule_unlinked_skill");
         }
         if self.rules.detect_duplicate_skills {
             if let Some(cand) = self.skill_details.get(skill_id) {
@@ -356,27 +340,39 @@ impl RuleContext {
                 }
             }
         }
-        if self.rules.max_skills_per_heading.is_some() || self.rules.enforce_rules {
-            if let Some(cand) = self.skill_details.get(skill_id) {
-                if let Some(umbrella) =
-                    skill_umbrella_if_indirect(cand, matched_terms, &self.aliases)
-                {
-                    let umbrella_count = included
-                        .iter()
-                        .filter(|existing| {
-                            skill_umbrella_if_indirect(existing, matched_terms, &self.aliases)
-                                == Some(umbrella)
-                        })
-                        .count();
-                    if umbrella_count >= MAX_UMBRELLA_SKILLS {
-                        return SkillGate::Reject("rule_umbrella_cap");
+        // Heading caps are layout/strictness: apply only when enforce_rules is on.
+        // Evidence, duplicates, and course floor always gate (including Comprehensive).
+        if self.rules.enforce_rules {
+            if self.rules.max_skills_per_heading.is_some() {
+                if let Some(cand) = self.skill_details.get(skill_id) {
+                    if let Some(umbrella) = skill_umbrella_if_indirect(
+                        cand,
+                        matched_terms,
+                        &self.aliases,
+                        &self.rules.umbrella_clouds,
+                    ) {
+                        let umbrella_count = included
+                            .iter()
+                            .filter(|existing| {
+                                skill_umbrella_if_indirect(
+                                    existing,
+                                    matched_terms,
+                                    &self.aliases,
+                                    &self.rules.umbrella_clouds,
+                                ) == Some(umbrella)
+                            })
+                            .count();
+                        let cap = self.rules.max_umbrella_skills.max(1);
+                        if umbrella_count >= cap {
+                            return SkillGate::Reject("rule_umbrella_cap");
+                        }
                     }
                 }
             }
-        }
-        if let Some(max) = self.rules.max_skills_per_heading {
-            if heading_count >= max {
-                return SkillGate::Reject("rule_max_skills_per_heading");
+            if let Some(max) = self.rules.max_skills_per_heading {
+                if heading_count >= max {
+                    return SkillGate::Reject("rule_max_skills_per_heading");
+                }
             }
         }
         SkillGate::Allow
@@ -423,24 +419,14 @@ impl RuleContext {
             .filter(|s| !pinned_entities.contains(s.id.as_str()))
             .collect();
 
-        if rules.skill_link_mode != SkillLinkMode::Off && !unpinned_skills.is_empty() {
-            let allowed_targets = match rules.skill_link_mode {
-                SkillLinkMode::Off => HashSet::new(),
-                SkillLinkMode::Library => self.library_evidence_ids.clone(),
-                SkillLinkMode::Selection => active_selection_entity_ids(sel),
-            };
+        if rules.evidence_required() && !unpinned_skills.is_empty() {
             for skill in &unpinned_skills {
-                if !self.skill_is_linked(&skill.id, &allowed_targets) {
-                    let mode_str = match rules.skill_link_mode {
-                        SkillLinkMode::Library => "library",
-                        SkillLinkMode::Selection => "selection",
-                        SkillLinkMode::Off => "off",
-                    };
+                if !self.skill_is_linked(&skill.id, &self.library_evidence_ids) {
                     issues.push(ValidationIssue {
                         code: "unlinked_skill".into(),
                         message: format!(
-                            "Skill '{}' has no entity_link to an eligible {} evidence item",
-                            skill.name, mode_str
+                            "Skill '{}' has no entity_link to an eligible library evidence item",
+                            skill.name
                         ),
                         target: Some(skill.id.clone()),
                     });
@@ -454,20 +440,23 @@ impl RuleContext {
             *skill_heading_counts.entry(heading).or_insert(0) += 1;
         }
 
-        if let Some(max) = rules.max_skills_per_heading {
-            let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-            for skill in &unpinned_skills {
-                let heading =
-                    resolve_skill_heading(skill, &sel.presentation, &self.presentation_prefs);
-                *counts.entry(heading).or_insert(0) += 1;
-            }
-            for (heading, count) in counts {
-                if count > max {
-                    issues.push(ValidationIssue {
-                        code: "max_skills_per_heading".into(),
-                        message: format!("Heading '{heading}' has {count} skills (limit is {max})"),
-                        target: Some(heading),
-                    });
+        // Heading caps are layout/strictness (same as pack): only when enforce_rules or --strict.
+        if rules.enforce_rules || strict {
+            if let Some(max) = rules.max_skills_per_heading {
+                let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+                for skill in &unpinned_skills {
+                    let heading =
+                        resolve_skill_heading(skill, &sel.presentation, &self.presentation_prefs);
+                    *counts.entry(heading).or_insert(0) += 1;
+                }
+                for (heading, count) in counts {
+                    if count > max {
+                        issues.push(ValidationIssue {
+                            code: "max_skills_per_heading".into(),
+                            message: format!("Heading '{heading}' has {count} skills (limit is {max})"),
+                            target: Some(heading),
+                        });
+                    }
                 }
             }
         }
@@ -563,7 +552,8 @@ impl RuleContext {
         })
     }
 
-    /// When `rules.enforce_rules`, fail with a formatted message; otherwise Ok.
+    /// When `rules.enforce_rules` (strict), fail with a formatted message if any issue exists;
+    /// otherwise Ok. Pack/fit gates are applied independently of this check.
     pub fn require_ok(&self, db: &Db, sel: &Selection) -> Result<()> {
         if !self.rules.enforce_rules {
             return Ok(());
@@ -592,27 +582,10 @@ pub fn validate_selection_record(
     settings: &LibrarySettings,
     strict: bool,
 ) -> Result<ValidateResult> {
-    // Advisory validate always checks library rules; packing may have opted out via
-    // presentation.enforce_rules, which only affects whether issues are errors vs warnings
-    // (and whether pack/fit call require_ok).
-    let ctx =
-        RuleContext::load_with_rules(db, settings, &sel.presentation, settings.rules.clone())?;
-    let mut result = ctx.validate(db, sel, false)?;
-    let enforced = strict
-        || sel
-            .presentation
-            .enforce_rules
-            .unwrap_or(settings.rules.enforce_rules);
-    if enforced == result.enforced {
-        return Ok(result);
-    }
-    let issues = if result.enforced {
-        result.errors
-    } else {
-        result.warnings
-    };
-    result = ctx.finish_validate(sel, issues, enforced, result.skill_heading_counts)?;
-    Ok(result)
+    // Validate always reports library-rule issues; `strict` / enforce_rules only decide whether
+    // they are errors (fail) or warnings.
+    let ctx = RuleContext::load(db, settings, &sel.presentation)?;
+    ctx.validate(db, sel, strict)
 }
 
 pub fn non_excluded_evidence_ids(db: &Db) -> Result<HashSet<String>> {
@@ -655,39 +628,12 @@ pub fn non_excluded_evidence_ids(db: &Db) -> Result<HashSet<String>> {
     Ok(ids)
 }
 
-/// Visible entity ids for a selection (included entities + bullet parents, minus hidden).
-pub fn active_selection_entity_ids(sel: &Selection) -> HashSet<String> {
-    active_selection_entity_ids_for(&sel.included, &sel.presentation)
-}
-
-pub fn active_selection_entity_ids_for(
-    included: &crate::models::Included,
-    presentation: &PresentationOverrides,
-) -> HashSet<String> {
-    let hidden: HashSet<&str> = presentation.hidden.iter().map(String::as_str).collect();
-    let mut ids: HashSet<String> = included
-        .entities
-        .iter()
-        .filter(|id| !hidden.contains(id.as_str()))
-        .cloned()
-        .collect();
-    for bref in &included.bullets {
-        if hidden.contains(bref.as_str()) {
-            continue;
-        }
-        if let Some(eid) = BulletRef::entity_id_of(bref) {
-            if !hidden.contains(eid) {
-                ids.insert(eid.to_string());
-            }
-        }
-    }
-    ids
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{Class, EntityLink, Experience, Included, Job, PresentationOverrides};
+    use crate::models::{
+        Class, EntityLink, Experience, Included, Job, PresentationOverrides, SkillLinkMode,
+    };
 
     fn base_skill(id: &str, name: &str, category: Option<&str>) -> Skill {
         Skill {
@@ -734,7 +680,7 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         let mut settings = LibrarySettings::preset("tech-starter").unwrap();
         settings.rules = RulesSettings {
-            skill_link_mode: SkillLinkMode::Selection,
+            require_evidence: true,
             max_skills_per_heading: Some(1),
             detect_duplicate_skills: true,
             min_course_number: Some(3000),
@@ -878,17 +824,28 @@ mod tests {
             "Automated Testing",
             Some("tools"),
         );
-        assert!(skills_conflict_with_groups(
+        // No hardcoded defaults: groups come only from settings (tech-starter seeds these).
+        assert!(!skills_conflict_with_groups(
             &docker,
             &container,
             &aliases,
             &[]
         ));
+        let seeded = LibrarySettings::preset("tech-starter")
+            .unwrap()
+            .rules
+            .duplicate_skill_groups;
+        assert!(skills_conflict_with_groups(
+            &docker,
+            &container,
+            &aliases,
+            &seeded
+        ));
         assert!(skills_conflict_with_groups(
             &pytest,
             &auto_test,
             &aliases,
-            &[]
+            &seeded
         ));
 
         let mut custom = base_skill("skills/k8s", "Kubernetes", Some("platforms"));
@@ -933,9 +890,7 @@ mod tests {
                 "tools/cognito",
                 &refs3,
                 3,
-                &HashSet::new(),
                 &matched_only_aws,
-                false,
                 false
             ),
             SkillGate::Reject("rule_umbrella_cap")
@@ -946,12 +901,34 @@ mod tests {
                 "tools/cognito",
                 &refs3,
                 3,
-                &HashSet::new(),
                 &matched_direct_cognito,
-                false,
                 false
             ),
             SkillGate::Allow
         );
+    }
+
+    #[test]
+    fn enforce_false_keeps_pack_gates_and_legacy_link_mode_migrates() {
+        let mut settings = LibrarySettings::neutral_default();
+        settings.rules.require_evidence = true;
+        settings.rules.max_skills_per_heading = Some(2);
+        settings.rules.enforce_rules = true;
+        let loose = PresentationOverrides {
+            enforce_rules: Some(false),
+            ..PresentationOverrides::default()
+        };
+        let rules = effective_rules(&settings, &loose);
+        assert!(rules.require_evidence);
+        assert_eq!(rules.max_skills_per_heading, Some(2));
+        assert!(!rules.enforce_rules);
+        assert!(effective_rules(&settings, &PresentationOverrides::default()).enforce_rules);
+
+        let mut legacy: LibrarySettings =
+            serde_json::from_str(r#"{"rules":{"skill_link_mode":"selection"}}"#).unwrap();
+        assert!(legacy.rules.evidence_required());
+        legacy.normalize_and_validate().unwrap();
+        assert!(legacy.rules.require_evidence);
+        assert_eq!(legacy.rules.skill_link_mode, SkillLinkMode::Off);
     }
 }

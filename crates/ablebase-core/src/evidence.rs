@@ -385,6 +385,7 @@ pub fn skill_set_heading(db: &Db, skill_id: &str, heading: Option<&str>) -> Resu
         let mut settings = db.get_settings()?;
         let heading = heading.map(str::trim).filter(|s| !s.is_empty());
         if let Some(h) = heading {
+            db.get_skill(skill_id)?;
             if !settings.presentation.skill_headings.iter().any(|x| x == h) {
                 return Err(Error::InvalidParams(format!(
                     "heading must be one of {:?}",
