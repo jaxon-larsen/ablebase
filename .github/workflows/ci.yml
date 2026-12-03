@@ -4,6 +4,7 @@ on:
   push:
     branches: [main, master]
   pull_request:
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -51,3 +52,63 @@ jobs:
       - name: Build frontend
         run: npm run build
 
+  # Release-mode CLI only (no Tauri/webkit, no tests). The Apply Bots download this artifact
+  # instead of compiling ablebase locally. Not built for pull requests.
+  cli-artifact:
+    name: cli artifact (${{ matrix.os }})
+    if: github.event_name != 'pull_request'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL
+          df -h
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cli-release-${{ matrix.os }}
+      # ablebase-cli depends only on ablebase-core, ablebase-build, ablebase-optimize and
+      # ablebase-render (in-process Typst, fonts embedded): no tauri/webkit system packages needed.
+      - name: Build release CLI
+        run: cargo build --release -p ablebase-cli
+      # ablebase-core/build.rs downloads ONNX Runtime and copies it into target/release;
+      # embed.rs looks for it beside the executable. The MiniLM model is NOT bundled: it is
+      # downloaded on the first tailored pack/score and cached locally.
+      - name: Stage CLI + ONNX Runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = "Windows" ]; then BIN=ablebase.exe; LIB=onnxruntime.dll; else BIN=ablebase; LIB=libonnxruntime.so; fi
+          STAGE="$RUNNER_TEMP/ablebase-cli"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          cp "target/release/$BIN" "$STAGE/"
+          if [ -f "target/release/$LIB" ]; then
+            cp "target/release/$LIB" "$STAGE/"
+          else
+            echo "::error::$LIB not found in target/release; embeddings would not work"
+            exit 1
+          fi
+          echo "${{ github.sha }}" > "$STAGE/COMMIT"
+          ls -la "$STAGE"
+          echo "STAGE=$STAGE" >> "$GITHUB_ENV"
+      - name: Smoke test staged CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = "Windows" ]; then BIN=ablebase.exe; else BIN=ablebase; fi
+          "$STAGE/$BIN" --help
+      - name: Upload CLI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ablebase-cli-${{ runner.os }}
+          path: ${{ env.STAGE }}
+          if-no-files-found: error
+          retention-days: 14
