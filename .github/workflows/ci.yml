@@ -86,20 +86,69 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "$RUNNER_OS" = "Windows" ]; then BIN=ablebase.exe; LIB=onnxruntime.dll; else BIN=ablebase; LIB=libonnxruntime.so; fi
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            BIN=ablebase.exe
+            LIB=onnxruntime.dll
+            RID=win-x64
+          else
+            BIN=ablebase
+            LIB=libonnxruntime.so
+            RID=linux-x64
+          fi
+          unix_path() {
+            if command -v cygpath >/dev/null 2>&1; then cygpath -u "$1"; else printf '%s\n' "$1"; fi
+          }
           STAGE="$RUNNER_TEMP/ablebase-cli"
           rm -rf "$STAGE"
           mkdir -p "$STAGE"
           cp "target/release/$BIN" "$STAGE/"
-          # build.rs copies the library beside the build outputs, but the exact directory depends
-          # on cargo's build-dir layout, so search target/release, then the per-user cache it fills.
-          FOUND="$(find target/release -name "$LIB" -type f -not -path '*/deps/*' 2>/dev/null | head -n 1 || true)"
+          # Prefer a library already copied beside the binary; otherwise the per-user cache
+          # populated by ablebase-core/build.rs. On Windows, Expand-Archive can report
+          # success without extracting, so also unpack the library from the downloaded nupkg.
+          FOUND="$(find target/release -name "$LIB" -type f 2>/dev/null | head -n 1 || true)"
           if [ -z "$FOUND" ]; then
             for base in "${LOCALAPPDATA:-}" "${XDG_CACHE_HOME:-}" "$HOME/.cache"; do
               [ -n "$base" ] || continue
+              base="$(unix_path "$base")"
               FOUND="$(find "$base/ablebase/onnxruntime" -name "$LIB" -type f 2>/dev/null | sort | tail -n 1 || true)"
               [ -n "$FOUND" ] && break
             done
+          fi
+          if [ -z "$FOUND" ]; then
+            CACHES=()
+            [ -n "${LOCALAPPDATA:-}" ] && CACHES+=("$(unix_path "$LOCALAPPDATA")/ablebase/onnxruntime")
+            [ -n "${XDG_CACHE_HOME:-}" ] && CACHES+=("$XDG_CACHE_HOME/ablebase/onnxruntime")
+            CACHES+=("$HOME/.cache/ablebase/onnxruntime")
+            NUPKG=""
+            for cache in "${CACHES[@]}"; do
+              [ -d "$cache" ] || continue
+              NUPKG="$(find "$cache" \( -name 'Microsoft.ML.OnnxRuntime.*.nupkg' -o -name 'ort.zip' \) -type f 2>/dev/null | head -n 1 || true)"
+              [ -n "$NUPKG" ] && break
+            done
+            if [ -n "$NUPKG" ]; then
+              echo "Extracting $LIB from $NUPKG"
+              EXTRACT="$RUNNER_TEMP/ort-extract"
+              rm -rf "$EXTRACT"
+              mkdir -p "$EXTRACT"
+              PY=python3
+              command -v python3 >/dev/null 2>&1 || PY=python
+              EXTRACT_PY="$RUNNER_TEMP/extract_ort.py"
+              printf '%s\n' \
+                'import sys, zipfile' \
+                'archive, member, dest = sys.argv[1], sys.argv[2], sys.argv[3]' \
+                'want = member.replace(chr(92), "/")' \
+                'with zipfile.ZipFile(archive) as z:' \
+                '    names = z.namelist()' \
+                '    match = next((n for n in names if n.replace(chr(92), "/") == want), None)' \
+                '    if match is None:' \
+                '        sample = ", ".join(n for n in names if "onnxruntime" in n.lower()) or ", ".join(names[:20])' \
+                '        raise SystemExit(want + " not in " + archive + "; entries: " + sample)' \
+                '    z.extract(match, dest)' \
+                '    print("extracted " + match)' \
+                > "$EXTRACT_PY"
+              "$PY" "$EXTRACT_PY" "$NUPKG" "runtimes/$RID/native/$LIB" "$EXTRACT"
+              FOUND="$(find "$EXTRACT" -name "$LIB" -type f | head -n 1 || true)"
+            fi
           fi
           if [ -n "$FOUND" ]; then
             echo "Bundling ONNX Runtime: $FOUND"
@@ -107,7 +156,7 @@ jobs:
           else
             echo "::error::$LIB not found; embeddings would not work. Diagnostics:"
             find target/release -iname '*onnxruntime*' 2>/dev/null | head -n 20 || true
-            find "$HOME/.cache/ablebase" "${LOCALAPPDATA:-/nonexistent}/ablebase" 2>/dev/null | head -n 20 || true
+            find "$HOME/.cache/ablebase" "$(unix_path "${LOCALAPPDATA:-/nonexistent}")/ablebase" 2>/dev/null | head -n 40 || true
             exit 1
           fi
           echo "${{ github.sha }}" > "$STAGE/COMMIT"
