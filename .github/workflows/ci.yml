@@ -74,6 +74,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: cli-release-${{ matrix.os }}
+          cache-on-failure: true
       # ablebase-cli depends only on ablebase-core, ablebase-build, ablebase-optimize and
       # ablebase-render (in-process Typst, fonts embedded): no tauri/webkit system packages needed.
       - name: Build release CLI
@@ -90,10 +91,23 @@ jobs:
           rm -rf "$STAGE"
           mkdir -p "$STAGE"
           cp "target/release/$BIN" "$STAGE/"
-          if [ -f "target/release/$LIB" ]; then
-            cp "target/release/$LIB" "$STAGE/"
+          # build.rs copies the library beside the build outputs, but the exact directory depends
+          # on cargo's build-dir layout, so search target/release, then the per-user cache it fills.
+          FOUND="$(find target/release -name "$LIB" -type f -not -path '*/deps/*' 2>/dev/null | head -n 1 || true)"
+          if [ -z "$FOUND" ]; then
+            for base in "${LOCALAPPDATA:-}" "${XDG_CACHE_HOME:-}" "$HOME/.cache"; do
+              [ -n "$base" ] || continue
+              FOUND="$(find "$base/ablebase/onnxruntime" -name "$LIB" -type f 2>/dev/null | sort | tail -n 1 || true)"
+              [ -n "$FOUND" ] && break
+            done
+          fi
+          if [ -n "$FOUND" ]; then
+            echo "Bundling ONNX Runtime: $FOUND"
+            cp "$FOUND" "$STAGE/"
           else
-            echo "::error::$LIB not found in target/release; embeddings would not work"
+            echo "::error::$LIB not found; embeddings would not work. Diagnostics:"
+            find target/release -iname '*onnxruntime*' 2>/dev/null | head -n 20 || true
+            find "$HOME/.cache/ablebase" "${LOCALAPPDATA:-/nonexistent}/ablebase" 2>/dev/null | head -n 20 || true
             exit 1
           fi
           echo "${{ github.sha }}" > "$STAGE/COMMIT"
