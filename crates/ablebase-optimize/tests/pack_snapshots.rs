@@ -8,12 +8,13 @@
 //! flag so a broken model / ORT path fails the suite.
 
 use std::collections::HashSet;
-use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use ablebase_core::models::{
     Bullet, EntityLink, Experience, Job, LibrarySettings, Project, Skill,
 };
 use ablebase_core::scoring::score_job;
+// Hold for the whole test body whenever scoring/pack may read `ABLEBASE_LEXICAL_ONLY`.
+use ablebase_core::test_env::{hybrid_embeddings_guard, lexical_only_guard};
 use ablebase_core::Db;
 use ablebase_optimize::{pack_job, PackOutput};
 
@@ -33,25 +34,6 @@ const PROJ_GOOD: &str = "projects/good-project";
 
 const MIN_SKILLS: usize = 2;
 const MAX_SKILLS: usize = 4;
-
-/// Serialize mutations of `ABLEBASE_LEXICAL_ONLY` across parallel golden tests.
-fn lexical_env_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
-}
-
-/// Hold for the whole test body whenever scoring/pack may read `ABLEBASE_LEXICAL_ONLY`.
-fn lexical_only_guard() -> MutexGuard<'static, ()> {
-    let guard = lexical_env_lock().lock().unwrap_or_else(|e| e.into_inner());
-    std::env::set_var("ABLEBASE_LEXICAL_ONLY", "1");
-    guard
-}
-
-fn hybrid_embeddings_guard() -> MutexGuard<'static, ()> {
-    let guard = lexical_env_lock().lock().unwrap_or_else(|e| e.into_inner());
-    std::env::remove_var("ABLEBASE_LEXICAL_ONLY");
-    guard
-}
 
 fn skill(id: &str, name: &str, category: &str, keywords: &[&str]) -> Skill {
     Skill {
@@ -388,6 +370,81 @@ fn general_ops_jd_stays_within_skill_bounds_without_fake_requireds() {
     let out = pack_job(&db, "job/ops", 1.0, None).unwrap();
     assert_skill_range(&out);
     assert!(out.used_units <= out.budget_units + 0.01);
+}
+
+#[test]
+fn one_page_general_includes_at_least_two_projects() {
+    let _env = lexical_only_guard();
+    let db = Db::open_in_memory().unwrap();
+    let mut settings = LibrarySettings::preset("tech-starter").unwrap();
+    settings.presentation.min_skills = 2;
+    settings.presentation.max_skills = Some(4);
+    db.upsert_settings(&settings).unwrap();
+
+    db.upsert_skill(skill(SK_PYTHON, "Python", "languages", &[]))
+        .unwrap();
+    db.upsert_skill(skill(SK_PYTEST, "Pytest", "tools", &[]))
+        .unwrap();
+
+    db.upsert_experience(Experience {
+        id: "experience/current".into(),
+        title: "Current Role".into(),
+        organization: "NowCo".into(),
+        location: None,
+        start_date: Some("2025-01".into()),
+        end_date: Some("present".into()),
+        employment_type: None,
+        notes: None,
+        keywords: vec![],
+        tags: vec![],
+        exclude: false,
+        exclude_from_portfolio: None,
+        sort_hint: 0,
+        created_at: String::new(),
+        updated_at: String::new(),
+    })
+    .unwrap();
+    for position in 0..6 {
+        db.upsert_bullet(bullet(
+            "experience/current",
+            "experience",
+            position,
+            &format!("Shipped feature {position} with measurable impact"),
+        ))
+        .unwrap();
+    }
+
+    for (id, name) in [("projects/alpha", "Alpha"), ("projects/beta", "Beta")] {
+        db.upsert_project(project(id, name, &[], false)).unwrap();
+        db.upsert_bullet(bullet(id, "project", 0, &format!("{name} outcome")))
+            .unwrap();
+    }
+
+    db.upsert_job(Job {
+        id: "job/general".into(),
+        title: Some("General".into()),
+        company: None,
+        source_url: None,
+        jd_text: String::new(),
+        mode: "general".into(),
+        created_at: String::new(),
+        updated_at: String::new(),
+    })
+    .unwrap();
+
+    let out = pack_job(&db, "job/general", 1.0, None).unwrap();
+    let projects: Vec<_> = out
+        .included
+        .entities
+        .iter()
+        .filter(|id| id.starts_with("projects/"))
+        .collect();
+    assert!(
+        projects.len() >= 2,
+        "1-page general must include ≥2 projects, got {:?}; bullets {:?}",
+        projects,
+        out.included.bullets
+    );
 }
 
 /// Hybrid golden: clears lexical-only so a broken ORT / model / checksum path fails CI.

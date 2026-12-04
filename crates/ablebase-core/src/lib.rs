@@ -15,8 +15,15 @@ pub mod presentation;
 pub mod revision;
 pub mod scoring;
 pub mod site_export;
+#[doc(hidden)]
+pub mod test_env;
 pub mod timeutil;
 pub mod validate;
+
+#[cfg(test)]
+mod phase2_tests;
+#[cfg(test)]
+mod phase4_tests;
 
 pub use api::{App, Request, Response, SCHEMA_VERSION};
 pub use command::{

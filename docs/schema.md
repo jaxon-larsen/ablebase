@@ -269,6 +269,7 @@ CREATE INDEX idx_library_revision_target ON library_revision(target_id);
   "hidden": ["projects/ablebase:0"],
   "pinned_bullets": ["experience/northwind:2"],
   "pinned_entities": ["classes/cs1420"],
+  "fields": { "education/bs/graduation": "Dec 2028" },
   "labels": { "show_project_type": false }
 }
 ```

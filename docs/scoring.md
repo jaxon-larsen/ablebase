@@ -11,30 +11,30 @@ Deterministic, no-LLM relevance scoring of library evidence against a job descri
 
 | Input | Notes |
 |---|---|
-| JD text | UTF-8 string; empty or `general` mode ranks non-excluded items deterministically in `(0.1..=1.0]` (skills by `sort_hint`, non-excluded backing links, `years`, and earlier `started`; other items by `sort_hint`, recency, and bullet `position`, skipping non-bullet-rendered entity kinds) |
+| JD text | UTF-8 string; empty or `general` mode ranks non-excluded items deterministically in `(0.1..=1.0]` (skills by `sort_hint`, non-excluded backing links, `years`, and earlier `started`; entities by `sort_hint` and recency; bullets by the same keys **within** experience / projects / other sections, then **round-robin interleaved** so a present-tense job cannot monopolize a 1-page pack ahead of every project; skipping non-bullet-rendered entity kinds) |
 | Library snapshot | Profile + non-excluded experience, education, projects, skills, awards, certifications, classes, publications, bullets |
-| `settings.scoring` | Aliases, `stop_terms`, embedding blend knobs (`embed_weight_pct`, semantic floor/ceiling, sparse fade), and diagnostic `common_missing_terms`. Soft-role / `boost_rules` fields remain in settings for compatibility but are **inert** (not applied). |
+| `settings.scoring` | Aliases, `stop_terms`, embedding blend knobs (`embed_weight_pct`, semantic floor/ceiling, sparse fade), and diagnostic `common_missing_terms`. |
 
 ### Scoring settings
 
 | Setting | Default | Effect |
 |---|---|---|
-| `stop_terms` | built-in noise list | Case-insensitive tokens ignored for vocabulary matching and `missing_critical_terms`. An empty list resets to the default. |
+| `stop_terms` | slim neutral list (articles + HR boilerplate) | Case-insensitive tokens ignored for vocabulary matching and `missing_critical_terms`. Empty list stays empty. Tech-starter adds role/domain stops (`data`, `software`, …). Libraries created before `settings_version` 2 keep the tech stops via migration (see architecture.md). |
 | `embed_weight_pct` | `30` | `0..=100`; embedding share of the hybrid blend (`lexical` gets the rest). |
 | `semantic_only_floor_pct` | `35` | Minimum cosine ×100 to promote a zero-lexical hit (default → `0.35`). |
 | `semantic_only_ceiling_pct` | `18` | Cap ×100 on promoted zero-lexical scores (default → `0.18`). |
 | `sparse_blend_pct` | `50` | `0..=100`; when few skills are named in the JD, blends `w = sparse_blend_pct/100 × fade` of the general-mode skill ranking. Direct lexical hits are never modified. |
 | `sparse_fade_pcts` | `[100, 60, 30]` | Fade percents at `0 / 1 / 2` direct skill-name hits (`3+` → `0`). |
+| `lexical_fit_threshold` | `1` | Minimum sum of direct skill-name passage weights to keep tailored ranking. Below this (after aliases), scoring falls back to general-mode order. `0` disables the gate. |
 | `embedding_model` | `all-MiniLM-L6-v2-q` | Allowlisted model id (`all-MiniLM-L6-v2-q`, `all-MiniLM-L6-v2`, `all-MiniLM-L12-v2`). |
 | `embedding_checksum` | built-in pin for default model | Expected SHA-256 (hex) of model weights; unset uses the built-in pin for the default model. |
-| `downrank_soft_roles` / `downranked_tags` / `soft_markers` / `technical_jd_markers` / `boost_rules` | defaults | **Legacy (inert)** — retained for API/settings compatibility; scoring ignores them. |
-
 ### Rules settings (pack / validate gates)
 
 | Setting | Default | Effect |
 |---|---|---|
-| `max_umbrella_skills` | `3` | Cap on indirect cloud-family skills per family when heading caps apply (`enforce_rules`). |
-| `umbrella_clouds` | `aws`, `azure`, `gcp` | Cloud family ids used by the umbrella cap (root skills equal to an id are not capped). |
+| `max_skills_per_heading` | `null` | Per-heading skill cap; gates pack/fit whenever set (not only under `enforce_rules`, and also for Comprehensive / `page_target > 2`). |
+| `max_umbrella_skills` | `3` | Cap on indirect cloud-family skills per family; active whenever `umbrella_clouds` is non-empty. |
+| `umbrella_clouds` | `[]` neutral; tech-starter seeds `aws`/`azure`/`gcp` | Cloud family ids used by the umbrella cap (root skills equal to an id are not capped). |
 
 ## Vocabulary & Passage Weighting
 
@@ -61,14 +61,16 @@ For each scorable entity (`experience`, `project`, `education`, `award`, `certif
 - **Bullet raw** = `1.5 × Σ(weights of terms in bullet)` + `min(0.1 × entity_raw, 1.0)` inheritance from the parent entity
 - **Skill raw** = direct canonical skill-name match uses the passage weight (`4` / `2` / `1`) + `0.1 × (keyword-weight sum + 0.25 × notes-weight sum)` for auxiliary hits. Direct name matches always outrank pure aux hits before normalization.
 
-Normalize bullet, entity, and skill scores independently to `[0, 1]` by dividing by each group's max raw score, rounded to 3 decimal places. Sparse JDs then blend non-direct skills toward general-mode ranking via `sparse_blend_pct`.
+Normalize bullet, entity, and skill scores independently by dividing by `max(observed_max, required-passage weight)` (reference = 4), rounded to 3 decimal places — so a lone weak keyword hit cannot become `1.0`. Sparse JDs then blend non-direct skills toward general-mode ranking via `sparse_blend_pct`.
+
+Ambiguous short vocabulary tokens `go` and `ai` match only with tech-looking case (`Go`, all-caps `AI`). `SHORT_ALLOW` tokens also reject hyphen/compound neighbors (so `AI-FOO` does not name `ai`, and `R&D` does not name `R`).
 
 ## Hybrid Blend
 
 When the embedder loads (`crates/ablebase-core/src/embed.rs`):
 
-- Non-zero lexical: `score = (1 - w) * lexical + w * cosine(JD, text)` with `w = settings.scoring.embed_weight_pct / 100` (default `0.3`)
-- Zero lexical: promote only when `cosine >= semantic_only_floor_pct/100`, capped at `semantic_only_ceiling_pct/100` (defaults `0.35` / `0.18`) — including the first blend pass over zero-lexical entries so they cannot bypass the floor/ceiling
+- Non-zero **own** lexical (bullet inheritance alone does not count): `score = (1 - w) * lexical + w * cosine(JD, text)` with `w = settings.scoring.embed_weight_pct / 100` (default `0.3`)
+- Zero own lexical: promote only when **raw** `cosine >= semantic_only_floor_pct/100`, capped at `semantic_only_ceiling_pct/100` (defaults `0.35` / `0.18`) — applied to bullets, entities, and skills alike (cosine is not max-normalized before the floor)
 - Note: `0.3` semantic weight keeps exact skill/keyword matches dominant on short resume snippets on CPU-only laptops without inventing text
 
 ## Runtime Environment Variables

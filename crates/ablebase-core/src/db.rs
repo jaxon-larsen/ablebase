@@ -25,9 +25,24 @@ UPDATE meta SET value = '6' WHERE key = 'schema_version';
 
 pub struct Db {
     conn: Connection,
+    migration_warnings: Vec<String>,
+}
+
+/// Snapshot written once before the first skill-id rewrite: `<file>.bak-id-migrate`.
+fn skill_id_backup_path(path: &Path) -> std::path::PathBuf {
+    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(".bak-id-migrate");
+    path.with_file_name(name)
 }
 
 impl Db {
+    fn from_conn(conn: Connection) -> Self {
+        Self {
+            conn,
+            migration_warnings: Vec::new(),
+        }
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -40,17 +55,39 @@ impl Db {
         conn.pragma_update(None, "busy_timeout", 5000i64)?;
         // WAL when multi-process; safe default for CLI + desktop access
         let _ = conn.pragma_update(None, "journal_mode", "WAL");
-        let db = Self { conn };
-        db.migrate()?;
+        let mut db = Self::from_conn(conn);
+        db.run_open_migrations(Some(&skill_id_backup_path(path)))?;
+        for warning in &db.migration_warnings {
+            eprintln!("ablebase: warning: {warning}");
+        }
         Ok(db)
     }
 
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        let db = Self { conn };
-        db.migrate()?;
+        let mut db = Self::from_conn(conn);
+        db.run_open_migrations(None)?;
         Ok(db)
+    }
+
+    /// Schema, then skill ids, then stored settings. Data migrations that cannot apply
+    /// (id collisions, settings that no longer validate) become [`Self::migration_warnings`]
+    /// instead of failing the open.
+    fn run_open_migrations(&mut self, backup: Option<&Path>) -> Result<()> {
+        self.migrate()?;
+        let report = self.migrate_skill_ids_with_backup(backup)?;
+        self.migration_warnings.extend(report.warnings);
+        if let Err(e) = self.migrate_stored_settings() {
+            self.migration_warnings
+                .push(format!("library settings migration skipped: {e}"));
+        }
+        Ok(())
+    }
+
+    /// Non-fatal problems found while migrating this library on open.
+    pub fn migration_warnings(&self) -> &[String] {
+        &self.migration_warnings
     }
 
     pub(crate) fn conn(&self) -> &Connection {
@@ -133,7 +170,7 @@ mod tests {
                ('projects/demo:0', 'projects/demo', 'project', 0, 'Private detail', 1);",
         )
         .unwrap();
-        let db = Db { conn };
+        let db = Db::from_conn(conn);
         db.migrate().unwrap();
         let mut skill = db.get_skill("skills/private").unwrap();
         assert!(skill.exclude);
@@ -174,7 +211,7 @@ mod tests {
             [],
         )
         .unwrap();
-        let db = Db { conn };
+        let db = Db::from_conn(conn);
         db.migrate().unwrap();
         assert_eq!(db.schema_version().unwrap(), "7");
         assert_eq!(db.get_skill("skills/rust").unwrap().name, "Rust");

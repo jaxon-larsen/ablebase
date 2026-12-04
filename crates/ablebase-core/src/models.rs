@@ -416,6 +416,10 @@ pub struct PresentationOverrides {
     /// Manually selected/pinned entity IDs (e.g. lower-division class overrides).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned_entities: Vec<String>,
+    /// Per-field display overrides for this resume only, keyed `{entity_id}/{field}`
+    /// (e.g. `education/bs/graduation`). The library row is never modified.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fields: BTreeMap<String, String>,
     #[serde(default)]
     pub labels: PresentationLabels,
 }
@@ -474,7 +478,15 @@ pub struct ScoreResult {
     pub embedding_checksum: Option<String>,
 }
 
-pub const LIBRARY_SETTINGS_VERSION: u32 = 1;
+/// Stored `library_settings.settings_version`.
+///
+/// * `1` — tech-flavored implicit defaults (five skill headings, tech stop terms, aws/azure/gcp
+///   umbrellas).
+/// * `2` — neutral defaults for brand-new libraries (flat `Skills` heading, slim stop terms,
+///   empty `umbrella_clouds`). Older stored settings are migrated by
+///   [`LibrarySettings::migrate_stored_value`], which materializes the v1 defaults for any
+///   missing keys so existing libraries build byte-identical packs.
+pub const LIBRARY_SETTINGS_VERSION: u32 = 2;
 
 pub const KNOWN_SECTIONS: &[&str] = &[
     "education",
@@ -607,7 +619,7 @@ impl Default for PresentationSettings {
         Self {
             section_order: crate::presentation::default_section_order(),
             section_titles: BTreeMap::new(),
-            skill_headings: crate::presentation::SKILL_HEADINGS
+            skill_headings: crate::presentation::DEFAULT_SKILL_HEADINGS
                 .iter()
                 .map(|s| (*s).to_string())
                 .collect(),
@@ -638,21 +650,26 @@ pub enum SkillLinkMode {
 pub struct RulesSettings {
     /// Skills must be backed by an `entity_link` to a non-excluded library entity.
     pub require_evidence: bool,
-    /// Deprecated; see [`SkillLinkMode`]. Read for backward compatibility only.
+    /// Deprecated; see [`SkillLinkMode`]. Read from stored settings / bundles only: never
+    /// serialized, and rejected on `settings.set` / `settings.patch`.
+    #[serde(skip_serializing)]
     pub skill_link_mode: SkillLinkMode,
     pub max_skills_per_heading: Option<usize>,
     pub detect_duplicate_skills: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub duplicate_skill_groups: Vec<Vec<String>>,
     pub min_course_number: Option<u32>,
-    /// Cap indirect cloud-family skills (e.g. "AWS IAM" under "aws") when heading caps apply.
+    /// Cap indirect cloud-family skills (e.g. "AWS IAM" under "aws"); active whenever
+    /// `umbrella_clouds` is non-empty.
     #[serde(default = "default_max_umbrella_skills")]
     pub max_umbrella_skills: usize,
     /// Canonical cloud families for the umbrella cap (`aws`, `azure`, `gcp`, …).
-    #[serde(default = "default_umbrella_clouds")]
+    /// Empty (the neutral default) disables the umbrella cap.
+    #[serde(default)]
     pub umbrella_clouds: Vec<String>,
-    /// When true, `validate` issues are errors and heading / umbrella caps apply in pack.
-    /// Evidence, duplicates, and course floor always gate.
+    /// When true, `validate` issues are errors (`require_ok` fails). Evidence, duplicates, the
+    /// course floor, `max_skills_per_heading` (whenever set), and the umbrella cap (whenever
+    /// `umbrella_clouds` is non-empty) always gate pack/fit regardless of this flag.
     pub enforce_rules: bool,
 }
 
@@ -677,7 +694,8 @@ impl Default for RulesSettings {
             duplicate_skill_groups: Vec::new(),
             min_course_number: None,
             max_umbrella_skills: default_max_umbrella_skills(),
-            umbrella_clouds: default_umbrella_clouds(),
+            // Neutral libraries start with no cloud umbrella; tech-starter seeds aws/azure/gcp.
+            umbrella_clouds: Vec::new(),
             enforce_rules: false,
         }
     }
@@ -694,26 +712,13 @@ impl RulesSettings {
 #[serde(default)]
 pub struct ScoringSettings {
     pub aliases: BTreeMap<String, String>,
-    /// Legacy (inert): retained for settings/API compatibility; scoring no longer applies it.
-    pub downrank_soft_roles: bool,
-    /// Legacy (inert): see `downrank_soft_roles`.
-    pub downranked_tags: Vec<String>,
-    /// Legacy (inert): see `downrank_soft_roles`.
-    pub soft_markers: Vec<String>,
-    /// Legacy (inert): see `downrank_soft_roles`.
-    pub technical_jd_markers: Vec<String>,
     pub common_missing_terms: Vec<String>,
-    /// Legacy (inert): retained for compatibility; no lexical boosts are applied.
-    pub boost_rules: Vec<String>,
     /// Vocabulary / JD tokens ignored for matching and missing-term reports.
     #[serde(default = "default_stop_terms")]
     pub stop_terms: Vec<String>,
     /// Allowlisted embedding model id (`all-MiniLM-L6-v2-q`, …).
     #[serde(default = "default_embedding_model")]
     pub embedding_model: String,
-    /// Custom ONNX path (not supported yet; empty / unset uses the allowlisted model).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub embedding_model_path: Option<String>,
     /// Expected SHA-256 (hex) of the model weights. Unset: default model uses the built-in pin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding_checksum: Option<String>,
@@ -732,6 +737,10 @@ pub struct ScoringSettings {
     /// Sparse→general fade percents at 0 / 1 / 2 direct skill-name hits (3+ → 0).
     #[serde(default = "default_sparse_fade_pcts")]
     pub sparse_fade_pcts: [u8; 3],
+    /// Minimum sum of direct skill-name passage weights to keep tailored ranking.
+    /// Below this, pack uses general-mode order. `0` disables the fallback.
+    #[serde(default = "default_lexical_fit_threshold")]
+    pub lexical_fit_threshold: u8,
 }
 
 fn default_embedding_model() -> String {
@@ -758,29 +767,30 @@ fn default_sparse_fade_pcts() -> [u8; 3] {
     [100, 60, 30]
 }
 
+fn default_lexical_fit_threshold() -> u8 {
+    1
+}
+
 impl Default for ScoringSettings {
     fn default() -> Self {
         Self {
             aliases: BTreeMap::new(),
-            downrank_soft_roles: false,
-            downranked_tags: Vec::new(),
-            soft_markers: Vec::new(),
-            technical_jd_markers: Vec::new(),
             common_missing_terms: Vec::new(),
-            boost_rules: Vec::new(),
             stop_terms: default_stop_terms(),
             embedding_model: default_embedding_model(),
-            embedding_model_path: None,
             embedding_checksum: None,
             embed_weight_pct: default_embed_weight_pct(),
             sparse_blend_pct: default_sparse_blend_pct(),
             semantic_only_floor_pct: default_semantic_only_floor_pct(),
             semantic_only_ceiling_pct: default_semantic_only_ceiling_pct(),
             sparse_fade_pcts: default_sparse_fade_pcts(),
+            lexical_fit_threshold: default_lexical_fit_threshold(),
         }
     }
 }
 
+/// Neutral stop list: articles + common US HR boilerplate only.
+/// Role/domain words (`data`, `software`, …) live in the tech-starter preset.
 fn default_stop_terms() -> Vec<String> {
     [
         "office",
@@ -803,34 +813,53 @@ fn default_stop_terms() -> Vec<String> {
         "that",
         "from",
         "have",
-        "data",
-        "software",
-        "engineer",
-        "engineering",
-        "intern",
-        "internship",
-        "developer",
-        "development",
-        "skills",
-        "skill",
-        "sets",
-        "set",
-        "training",
-        "experience",
-        "work",
-        "team",
-        "ability",
-        "knowledge",
-        "system",
-        "systems",
-        "project",
-        "projects",
-        "code",
-        "coding",
     ]
     .into_iter()
     .map(str::to_string)
     .collect()
+}
+
+/// Pre-v2 implicit skill headings (also the `tech-starter` preset).
+fn legacy_skill_headings() -> Vec<String> {
+    crate::presentation::SKILL_HEADINGS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
+fn tech_starter_stop_terms() -> Vec<String> {
+    let mut terms = default_stop_terms();
+    terms.extend(
+        [
+            "data",
+            "software",
+            "engineer",
+            "engineering",
+            "intern",
+            "internship",
+            "developer",
+            "development",
+            "skills",
+            "skill",
+            "sets",
+            "set",
+            "training",
+            "experience",
+            "work",
+            "team",
+            "ability",
+            "knowledge",
+            "system",
+            "systems",
+            "project",
+            "projects",
+            "code",
+            "coding",
+        ]
+        .into_iter()
+        .map(str::to_string),
+    );
+    terms
 }
 
 impl LibrarySettings {
@@ -850,6 +879,7 @@ impl LibrarySettings {
             "neutral" => Ok(Self::neutral_default()),
             "tech-starter" => {
                 let mut s = Self::neutral_default();
+                s.presentation.skill_headings = legacy_skill_headings();
                 for (k, v) in [
                     ("languages", "Languages"),
                     ("markup-and-formats", "Languages"),
@@ -867,6 +897,7 @@ impl LibrarySettings {
                         .category_map
                         .insert(k.to_string(), v.to_string());
                 }
+                s.scoring.stop_terms = tech_starter_stop_terms();
                 for (a, c) in [
                     ("py", "python"),
                     ("js", "javascript"),
@@ -878,14 +909,21 @@ impl LibrarySettings {
                     ("react.js", "react"),
                     ("next.js", "nextjs"),
                     ("amazon web services", "aws"),
+                    ("iam", "aws iam"),
+                    ("s3", "amazon s3"),
+                    ("cognito", "amazon cognito"),
+                    ("cloudformation", "aws cloudformation"),
+                    ("cloudfront", "amazon cloudfront"),
+                    ("amplify", "aws amplify"),
+                    ("bedrock", "amazon bedrock"),
                 ] {
                     s.scoring.aliases.insert(a.to_string(), c.to_string());
                 }
+                s.rules.umbrella_clouds = default_umbrella_clouds();
                 s.rules.duplicate_skill_groups = vec![
                     vec!["containerization".into(), "docker".into()],
                     vec!["automated testing".into(), "pytest".into()],
                 ];
-                // Soft-role / boost_rules fields stay at Default (inert); do not seed them.
                 s.scoring.common_missing_terms = vec![
                     "rust",
                     "go",
@@ -1021,7 +1059,9 @@ impl LibrarySettings {
             .collect();
 
         if self.presentation.min_skills == 0 {
-            self.presentation.min_skills = default_min_skills();
+            return Err(crate::Error::InvalidParams(
+                "presentation.min_skills must be >= 1".into(),
+            ));
         }
         if let Some(max) = self.presentation.max_skills {
             if max < self.presentation.min_skills {
@@ -1045,6 +1085,14 @@ impl LibrarySettings {
                     }
                 })
                 .collect();
+        for (skill_id, heading) in &self.presentation.skill_heading_overrides {
+            if !self.presentation.skill_headings.contains(heading) {
+                return Err(crate::Error::InvalidParams(format!(
+                    "presentation.skill_heading_overrides[{skill_id}] = \"{heading}\" is not one of skill_headings {:?}",
+                    self.presentation.skill_headings
+                )));
+            }
+        }
 
         self.scoring.aliases = std::mem::take(&mut self.scoring.aliases)
             .into_iter()
@@ -1059,39 +1107,37 @@ impl LibrarySettings {
             })
             .collect();
 
-        self.scoring.downranked_tags =
-            dedup_preserve_trimmed(std::mem::take(&mut self.scoring.downranked_tags), true);
-        // Preserve intentional trailing/leading space in markers like "ml " or " ai"?
-        // Trim only if empty, keep lowercase so word-boundary markers behave identically.
-        self.scoring.soft_markers = dedup_markers(std::mem::take(&mut self.scoring.soft_markers));
-        self.scoring.technical_jd_markers =
-            dedup_markers(std::mem::take(&mut self.scoring.technical_jd_markers));
         self.scoring.common_missing_terms =
             dedup_preserve_trimmed(std::mem::take(&mut self.scoring.common_missing_terms), true);
-        self.scoring.boost_rules =
-            dedup_preserve_trimmed(std::mem::take(&mut self.scoring.boost_rules), true);
+        // Empty stop_terms is intentional (neutral "no stops"); do not reset to defaults.
         self.scoring.stop_terms =
             dedup_preserve_trimmed(std::mem::take(&mut self.scoring.stop_terms), true);
-        if self.scoring.stop_terms.is_empty() {
-            self.scoring.stop_terms = default_stop_terms();
-        }
         if self.scoring.embedding_model.trim().is_empty() {
             self.scoring.embedding_model = default_embedding_model();
         } else {
             self.scoring.embedding_model = self.scoring.embedding_model.trim().to_string();
         }
-        self.scoring.embedding_model_path = self
-            .scoring
-            .embedding_model_path
-            .take()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+        if !crate::embed::ALLOWLISTED_MODELS.contains(&self.scoring.embedding_model.as_str()) {
+            return Err(crate::Error::InvalidParams(format!(
+                "scoring.embedding_model '{}' is not allowlisted (expected one of: {})",
+                self.scoring.embedding_model,
+                crate::embed::ALLOWLISTED_MODELS.join(", ")
+            )));
+        }
         self.scoring.embedding_checksum = self
             .scoring
             .embedding_checksum
             .take()
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty());
+        if let Some(sum) = &self.scoring.embedding_checksum {
+            if sum.len() != 64 || !sum.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(crate::Error::InvalidParams(
+                    "scoring.embedding_checksum must be 64 hex characters (SHA-256) when set"
+                        .into(),
+                ));
+            }
+        }
         if self.scoring.embed_weight_pct > 100 {
             return Err(crate::Error::InvalidParams(
                 "scoring.embed_weight_pct must be 0..=100".into(),
@@ -1119,18 +1165,337 @@ impl LibrarySettings {
                 )));
             }
         }
+        let fade = self.scoring.sparse_fade_pcts;
+        if fade[0] < fade[1] || fade[1] < fade[2] {
+            return Err(crate::Error::InvalidParams(
+                "scoring.sparse_fade_pcts must be non-increasing".into(),
+            ));
+        }
+        if self.scoring.semantic_only_floor_pct < self.scoring.semantic_only_ceiling_pct {
+            return Err(crate::Error::InvalidParams(
+                "scoring.semantic_only_floor_pct must be >= semantic_only_ceiling_pct".into(),
+            ));
+        }
+        if self.scoring.lexical_fit_threshold > 40 {
+            return Err(crate::Error::InvalidParams(
+                "scoring.lexical_fit_threshold must be 0..=40".into(),
+            ));
+        }
         if self.rules.max_umbrella_skills == 0 {
             return Err(crate::Error::InvalidParams(
                 "rules.max_umbrella_skills must be >= 1".into(),
             ));
         }
+        // Empty umbrella_clouds is intentional for neutral libraries.
         self.rules.umbrella_clouds =
             dedup_preserve_trimmed(std::mem::take(&mut self.rules.umbrella_clouds), true);
-        if self.rules.umbrella_clouds.is_empty() {
-            self.rules.umbrella_clouds = default_umbrella_clouds();
-        }
 
         Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Strict API payload shape (settings.set / settings.patch) and tolerant DB load
+// ---------------------------------------------------------------------------
+
+/// Top-level settings keys accepted over the API.
+pub(crate) const SETTINGS_TOP_KEYS: &[&str] = &[
+    "settings_version",
+    "pack",
+    "render",
+    "presentation",
+    "scoring",
+    "rules",
+];
+
+/// Known keys per section. `true` = may be omitted from a full `settings.set` body
+/// (serialized only when set, or legacy/inert fields clients need not echo back).
+pub(crate) const SETTINGS_SECTION_KEYS: &[(&str, &[(&str, bool)])] = &[
+    ("pack", &[("page_target", false)]),
+    (
+        "render",
+        &[
+            ("template", false),
+            ("paper_size", false),
+            ("density", false),
+            ("font_preset", false),
+            ("accent_color", false),
+        ],
+    ),
+    (
+        "presentation",
+        &[
+            ("section_order", false),
+            ("section_titles", false),
+            ("skill_headings", false),
+            ("category_map", false),
+            ("skill_heading_overrides", false),
+            ("show_project_type", false),
+            ("show_gpa", false),
+            ("min_skills", false),
+            ("max_skills", false),
+        ],
+    ),
+    (
+        "scoring",
+        &[
+            ("aliases", false),
+            ("common_missing_terms", false),
+            ("stop_terms", false),
+            ("embedding_model", false),
+            ("embedding_checksum", true),
+            ("embed_weight_pct", false),
+            ("sparse_blend_pct", false),
+            ("semantic_only_floor_pct", false),
+            ("semantic_only_ceiling_pct", false),
+            ("sparse_fade_pcts", false),
+            ("lexical_fit_threshold", false),
+        ],
+    ),
+    (
+        "rules",
+        &[
+            ("require_evidence", false),
+            ("max_skills_per_heading", false),
+            ("detect_duplicate_skills", false),
+            ("duplicate_skill_groups", true),
+            ("min_course_number", false),
+            ("max_umbrella_skills", false),
+            ("umbrella_clouds", false),
+            ("enforce_rules", false),
+        ],
+    ),
+];
+
+/// Keys older versions accepted that the API now rejects on write, with the reason. Stored
+/// settings and library bundles that still contain them load fine (serde ignores the inert
+/// ones; `skill_link_mode` migrates to `require_evidence`).
+pub(crate) const REMOVED_SETTINGS_KEYS: &[(&str, &str, &str)] = &[
+    ("scoring", "downrank_soft_roles", "it had no effect"),
+    ("scoring", "downranked_tags", "it had no effect"),
+    ("scoring", "soft_markers", "it had no effect"),
+    ("scoring", "technical_jd_markers", "it had no effect"),
+    ("scoring", "boost_rules", "it had no effect"),
+    (
+        "scoring",
+        "embedding_model_path",
+        "custom ONNX paths are not supported; use an allowlisted scoring.embedding_model",
+    ),
+    ("rules", "skill_link_mode", "use rules.require_evidence"),
+];
+
+/// String→string map fields: patched entry-wise, with `null` deleting a key.
+/// Tuple is `(section, field, lowercase_keys)`.
+pub(crate) const SETTINGS_MAP_FIELDS: &[(&str, &str, bool)] = &[
+    ("scoring", "aliases", true),
+    ("presentation", "category_map", true),
+    ("presentation", "section_titles", true),
+    ("presentation", "skill_heading_overrides", false),
+];
+
+fn section_keys(section: &str) -> Option<&'static [(&'static str, bool)]> {
+    SETTINGS_SECTION_KEYS
+        .iter()
+        .find(|(name, _)| *name == section)
+        .map(|(_, keys)| *keys)
+}
+
+/// Reject unknown top-level and nested keys in a (possibly partial) settings object.
+pub(crate) fn reject_unknown_settings_keys(value: &Value, ctx: &str) -> crate::Result<()> {
+    let obj = value
+        .as_object()
+        .ok_or_else(|| crate::Error::InvalidParams(format!("{ctx} must be a JSON object")))?;
+    for (key, part) in obj {
+        if !SETTINGS_TOP_KEYS.contains(&key.as_str()) {
+            return Err(crate::Error::InvalidParams(format!(
+                "{ctx}: unknown settings key '{key}' (expected one of: {})",
+                SETTINGS_TOP_KEYS.join(", ")
+            )));
+        }
+        let Some(known) = section_keys(key) else {
+            continue; // settings_version scalar
+        };
+        let section = part.as_object().ok_or_else(|| {
+            crate::Error::InvalidParams(format!("{ctx}: '{key}' must be a JSON object"))
+        })?;
+        for sub in section.keys() {
+            if let Some((_, _, why)) = REMOVED_SETTINGS_KEYS
+                .iter()
+                .find(|(s, k, _)| s == key && k == sub)
+            {
+                return Err(crate::Error::InvalidParams(format!(
+                    "{ctx}: '{key}.{sub}' is no longer accepted ({why}); remove it"
+                )));
+            }
+            if !known.iter().any(|(name, _)| name == sub) {
+                return Err(crate::Error::InvalidParams(format!(
+                    "{ctx}: unknown settings key '{key}.{sub}'"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A full `settings.set` body names every section and every non-optional field.
+fn require_complete_settings(value: &Value) -> crate::Result<()> {
+    let obj = value
+        .as_object()
+        .ok_or_else(|| crate::Error::InvalidParams("settings must be a JSON object".into()))?;
+    for key in SETTINGS_TOP_KEYS {
+        if !obj.contains_key(*key) {
+            return Err(crate::Error::InvalidParams(format!(
+                "settings.set requires the full settings object; missing '{key}' (use settings.patch for partial updates)"
+            )));
+        }
+    }
+    for (section, keys) in SETTINGS_SECTION_KEYS {
+        let Some(map) = obj.get(*section).and_then(Value::as_object) else {
+            continue;
+        };
+        for (name, optional) in *keys {
+            if !optional && !map.contains_key(*name) {
+                return Err(crate::Error::InvalidParams(format!(
+                    "settings.set requires the full settings object; missing '{section}.{name}' (use settings.patch for partial updates)"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+impl LibrarySettings {
+    /// Strict API path for `settings.set`: the body must be a complete settings object with no
+    /// unknown keys. Does not normalize; callers still run [`Self::normalize_and_validate`].
+    pub fn from_strict_value(value: &Value) -> crate::Result<Self> {
+        reject_unknown_settings_keys(value, "settings")?;
+        require_complete_settings(value)?;
+        serde_json::from_value(value.clone())
+            .map_err(|e| crate::Error::InvalidParams(e.to_string()))
+    }
+
+    /// Upgrade a stored (or imported) settings JSON value to [`LIBRARY_SETTINGS_VERSION`].
+    ///
+    /// Before v2, omitted `presentation.skill_headings`, `scoring.stop_terms`, and
+    /// `rules.umbrella_clouds` implicitly meant the tech defaults (Languages/Libraries/Tools/
+    /// Platforms/Other headings, tech-starter stop terms, `aws`/`azure`/`gcp`). v2 flipped the
+    /// defaults for brand-new libraries to neutral values, so this materializes the previous
+    /// defaults for every *missing* key (explicit values, including empty lists, are kept)
+    /// before the neutral defaults can apply, then bumps `settings_version`.
+    ///
+    /// Returns `true` when the value changed (callers may persist the upgrade).
+    pub fn migrate_stored_value(value: &mut Value) -> bool {
+        let Some(obj) = value.as_object_mut() else {
+            return false;
+        };
+        let version = obj
+            .get("settings_version")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let mut changed = false;
+
+        let legacy: [(&str, &str, Value); 3] = [
+            (
+                "presentation",
+                "skill_headings",
+                serde_json::json!(legacy_skill_headings()),
+            ),
+            (
+                "scoring",
+                "stop_terms",
+                serde_json::json!(tech_starter_stop_terms()),
+            ),
+            (
+                "rules",
+                "umbrella_clouds",
+                serde_json::json!(default_umbrella_clouds()),
+            ),
+        ];
+        for (section, key, default) in legacy {
+            let entry = obj
+                .entry(section.to_string())
+                .or_insert_with(|| Value::Object(Default::default()));
+            let Some(map) = entry.as_object_mut() else {
+                continue; // malformed section: let deserialization report it
+            };
+            if !map.contains_key(key) {
+                map.insert(key.to_string(), default);
+                changed = true;
+            }
+        }
+
+        if version < u64::from(LIBRARY_SETTINGS_VERSION) {
+            obj.insert(
+                "settings_version".into(),
+                Value::from(LIBRARY_SETTINGS_VERSION),
+            );
+            changed = true;
+        }
+        changed
+    }
+
+    /// Parse stored settings JSON, applying [`Self::migrate_stored_value`] first.
+    /// Returns `(settings, migrated)`; does not normalize.
+    pub fn from_stored_value(mut value: Value) -> crate::Result<(Self, bool)> {
+        let migrated = Self::migrate_stored_value(&mut value);
+        let settings = serde_json::from_value(value)
+            .map_err(|e| crate::Error::Internal(format!("parse library_settings: {e}")))?;
+        Ok((settings, migrated))
+    }
+
+    /// Tolerant normalization for settings already stored in the DB.
+    ///
+    /// Unlike [`Self::normalize_and_validate`] (the strict write path), legacy values written by
+    /// older versions still load: `skill_link_mode` migrates to `require_evidence`, an
+    /// unsupported `render.template` falls back to `default`, `min_skills: 0` falls back to the
+    /// default, a non-allowlisted embedding model / malformed checksum reset to unset, and
+    /// heading overrides pointing at a removed heading are dropped. Anything else invalid is
+    /// still an error.
+    pub fn normalize_for_load(&mut self) -> crate::Result<()> {
+        self.render.template = "default".into();
+        if self.presentation.min_skills == 0 {
+            self.presentation.min_skills = default_min_skills();
+        }
+        let headings: Vec<String> = self
+            .presentation
+            .skill_headings
+            .iter()
+            .map(|h| h.trim().to_string())
+            .collect();
+        self.presentation
+            .skill_heading_overrides
+            .retain(|_, heading| headings.iter().any(|h| h == heading.trim()));
+        let model = self.scoring.embedding_model.trim();
+        if !model.is_empty() && !crate::embed::ALLOWLISTED_MODELS.contains(&model) {
+            self.scoring.embedding_model = default_embedding_model();
+        }
+        if let Some(sum) = &self.scoring.embedding_checksum {
+            let sum = sum.trim();
+            if !sum.is_empty() && (sum.len() != 64 || !sum.bytes().all(|b| b.is_ascii_hexdigit())) {
+                self.scoring.embedding_checksum = None;
+            }
+        }
+        self.normalize_and_validate()
+    }
+}
+
+/// `serde(deserialize_with)` helper: library bundles from older versions run through
+/// [`LibrarySettings::migrate_stored_value`] so their implicit tech defaults survive import.
+pub fn deserialize_migrated_settings<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<LibrarySettings>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<Value>::deserialize(deserializer)?;
+    match raw {
+        None | Some(Value::Null) => Ok(None),
+        Some(mut value) => {
+            LibrarySettings::migrate_stored_value(&mut value);
+            serde_json::from_value(value)
+                .map(Some)
+                .map_err(serde::de::Error::custom)
+        }
     }
 }
 
@@ -1147,17 +1512,6 @@ fn dedup_preserve_trimmed(items: Vec<String>, lowercase: bool) -> Vec<String> {
             s = s.to_lowercase();
         }
         if !s.is_empty() && !out.iter().any(|existing: &String| existing == &s) {
-            out.push(s);
-        }
-    }
-    out
-}
-
-fn dedup_markers(items: Vec<String>) -> Vec<String> {
-    let mut out = Vec::new();
-    for item in items {
-        let s = item.to_lowercase();
-        if !s.trim().is_empty() && !out.iter().any(|existing: &String| existing == &s) {
             out.push(s);
         }
     }

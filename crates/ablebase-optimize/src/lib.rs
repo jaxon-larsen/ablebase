@@ -75,6 +75,9 @@ pub struct PackOutput {
     pub dropped: Vec<DroppedItem>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub omitted_required_skills: Vec<OmittedSkill>,
+    /// Non-fatal pack notes (e.g. fewer printed skills than `presentation.min_skills`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     pub calibration_version: String,
 }
 
@@ -183,6 +186,20 @@ fn pack_scored_entities(
     }
 }
 
+/// Tie-break bullet refs by entity id, then numeric position (`x:2` before `x:10`).
+fn compare_bullet_refs(a: &str, b: &str) -> std::cmp::Ordering {
+    match (
+        ablebase_core::BulletRef::parse(a),
+        ablebase_core::BulletRef::parse(b),
+    ) {
+        (Some(ra), Some(rb)) => ra
+            .entity_id
+            .cmp(&rb.entity_id)
+            .then_with(|| ra.position.cmp(&rb.position)),
+        _ => a.cmp(b),
+    }
+}
+
 pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
     let scale = if input.layout_scale > 0.0 && input.layout_scale.is_finite() {
         input.layout_scale
@@ -267,7 +284,7 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
     bullets.sort_by(|a, b| {
         b.1.partial_cmp(&a.1)
             .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| compare_bullet_refs(&a.0, &b.0))
     });
 
     let mut sections_opened: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -352,14 +369,22 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
         dropped: &'b mut Vec<DroppedItem>,
     }
 
-    fn try_pack_skill<'a>(state: &mut SkillPackState<'a, '_>, sid: String, score: f32) {
+    /// Try to add one skill. In `fill` mode (the `min_skills` top-up pass) zero scores are
+    /// allowed, failures leave no `dropped` entry, and success clears any earlier drop.
+    /// Returns whether the skill was added.
+    fn try_pack_skill<'a>(
+        state: &mut SkillPackState<'a, '_>,
+        sid: String,
+        score: f32,
+        fill: bool,
+    ) -> bool {
         let pinned = state.input.pinned.iter().any(|p| p == &sid);
-        if score <= 0.0 && !pinned {
+        if score <= 0.0 && !pinned && !fill {
             state.dropped.push(DroppedItem {
                 id: sid,
                 reason: "zero_score".into(),
             });
-            return;
+            return false;
         }
         let heading = state
             .input
@@ -374,11 +399,13 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
                 .max_skills
                 .is_some_and(|cap| state.included_skills.len() >= cap)
         {
-            state.dropped.push(DroppedItem {
-                id: sid,
-                reason: "skill_section_cap".into(),
-            });
-            return;
+            if !fill {
+                state.dropped.push(DroppedItem {
+                    id: sid,
+                    reason: "skill_section_cap".into(),
+                });
+            }
+            return false;
         }
         match state.input.rule_ctx.gate_skill(
             &sid,
@@ -389,11 +416,13 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
         ) {
             ablebase_core::validate::SkillGate::Allow => {}
             ablebase_core::validate::SkillGate::Reject(reason) => {
-                state.dropped.push(DroppedItem {
-                    id: sid,
-                    reason: reason.into(),
-                });
-                return;
+                if !fill {
+                    state.dropped.push(DroppedItem {
+                        id: sid,
+                        reason: reason.into(),
+                    });
+                }
+                return false;
             }
         }
         let mut cost = COST_SKILL_CHIP;
@@ -411,12 +440,19 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
             if let Some(obj) = state.input.rule_ctx.skill_details.get(&sid) {
                 state.included_skill_objs.push(obj);
             }
+            if fill {
+                state.dropped.retain(|d| d.id != sid);
+            }
             state.included_skills.push(sid);
+            true
         } else {
-            state.dropped.push(DroppedItem {
-                id: sid,
-                reason: "over_budget".into(),
-            });
+            if !fill {
+                state.dropped.push(DroppedItem {
+                    id: sid,
+                    reason: "over_budget".into(),
+                });
+            }
+            false
         }
     }
 
@@ -435,9 +471,32 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
             included_skill_objs: &mut included_skill_objs,
             dropped: &mut dropped,
         };
-        for (sid, score) in skills {
-            try_pack_skill(&mut skill_state, sid, score);
+        for (sid, score) in &skills {
+            try_pack_skill(&mut skill_state, sid.clone(), *score, false);
         }
+        // `min_skills` top-up: if fewer than the minimum printed, fill from the remaining
+        // eligible skills in score order (zero scores allowed). Rule gates, the overall
+        // skill cap, and the page budget still apply.
+        if skill_state.included_skills.len() < min_skill_reserve {
+            for (sid, score) in &skills {
+                if skill_state.included_skills.len() >= min_skill_reserve {
+                    break;
+                }
+                if skill_state.included_skills.iter().any(|s| s == sid) {
+                    continue;
+                }
+                try_pack_skill(&mut skill_state, sid.clone(), *score, true);
+            }
+        }
+    }
+    let mut warnings = Vec::new();
+    if included.skills.len() < min_skill_reserve {
+        warnings.push(format!(
+            "skills: printed {} of the {} minimum (presentation.min_skills); \
+             no more eligible skills fit the rules and page budget",
+            included.skills.len(),
+            min_skill_reserve
+        ));
     }
 
     // Publications, classes, certifications, then awards, with leftover budget (docs/packer.md)
@@ -447,6 +506,7 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
         budget_units: budget,
         dropped,
         omitted_required_skills: Vec::new(),
+        warnings,
         calibration_version: CALIBRATION_VERSION.into(),
     };
     pack_scored_entities(
@@ -624,6 +684,18 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
+    fn bullet_ref_tie_break_uses_numeric_position() {
+        assert_eq!(
+            compare_bullet_refs("experience/x:2", "experience/x:10"),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            compare_bullet_refs("experience/a:1", "experience/b:0"),
+            std::cmp::Ordering::Less
+        );
+    }
+
+    #[test]
     fn greedy_respects_budget() {
         let mut bullet_scores = BTreeMap::new();
         for i in 0..30 {
@@ -759,7 +831,7 @@ mod tests {
             rules: RulesSettings {
                 max_skills_per_heading: Some(1),
                 min_course_number: Some(3000),
-                enforce_rules: true, // heading caps only apply when enforce_rules is on
+                enforce_rules: false, // heading caps apply whenever max_skills_per_heading is set
                 ..RulesSettings::default()
             },
             ..Default::default()
@@ -825,6 +897,116 @@ mod tests {
             .contains(&"classes/cs1420".to_string()));
     }
 
+    fn skills_input(
+        skill_scores: BTreeMap<String, f32>,
+        page_target: f32,
+        rule_ctx: ablebase_core::validate::RuleContext,
+    ) -> PackInput {
+        PackInput {
+            page_target,
+            scores: ScoreResult {
+                engine: "test".into(),
+                schema_version: 1,
+                bullet_scores: BTreeMap::new(),
+                entity_scores: BTreeMap::new(),
+                skill_scores,
+                required_skills: vec![],
+                matched_terms: vec![],
+                missing_critical_terms: vec![],
+                fit_summary: String::new(),
+                embedding_model: None,
+                embedding_checksum: None,
+            },
+            pinned: vec![],
+            bullet_lengths: HashMap::new(),
+            layout_scale: 1.0,
+            section_order: vec![],
+            rule_ctx,
+        }
+    }
+
+    #[test]
+    fn heading_caps_apply_when_set_even_for_comprehensive_page_targets() {
+        let mut scores = BTreeMap::new();
+        let mut rule_ctx = ablebase_core::validate::RuleContext {
+            rules: RulesSettings {
+                max_skills_per_heading: Some(2),
+                enforce_rules: false,
+                ..RulesSettings::default()
+            },
+            ..Default::default()
+        };
+        for i in 0..6 {
+            let id = format!("skills/lang/{i}");
+            scores.insert(id.clone(), 1.0 - i as f32 * 0.1);
+            rule_ctx.skill_headings.insert(id, "Languages".into());
+        }
+        for page_target in [1.0, 4.0] {
+            let out = pack_greedy(skills_input(scores.clone(), page_target, rule_ctx.clone()))
+                .unwrap();
+            assert_eq!(out.included.skills.len(), 2, "page_target {page_target}");
+            assert!(out
+                .dropped
+                .iter()
+                .any(|d| d.reason == "rule_max_skills_per_heading"));
+        }
+
+        // No cap configured: nothing gates (comprehensive builds can list everything).
+        rule_ctx.rules.max_skills_per_heading = None;
+        rule_ctx.presentation_prefs.min_skills = 1;
+        let out = pack_greedy(skills_input(scores, 4.0, rule_ctx)).unwrap();
+        assert_eq!(out.included.skills.len(), 6);
+    }
+
+    #[test]
+    fn min_skills_fills_from_remaining_score_order_then_warns() {
+        let mut rule_ctx = ablebase_core::validate::RuleContext::default();
+        rule_ctx.presentation_prefs.min_skills = 5;
+        rule_ctx.presentation_prefs.max_skills = Some(8);
+
+        // 2 positive + 4 zero-score skills: top-up reaches the minimum in score/id order.
+        let mut scores = BTreeMap::new();
+        scores.insert("skills/a".to_string(), 0.9);
+        scores.insert("skills/b".to_string(), 0.4);
+        for id in ["skills/c", "skills/d", "skills/e", "skills/f"] {
+            scores.insert(id.to_string(), 0.0);
+        }
+        let out = pack_greedy(skills_input(scores, 1.0, rule_ctx.clone())).unwrap();
+        assert_eq!(
+            out.included.skills,
+            vec!["skills/a", "skills/b", "skills/c", "skills/d", "skills/e"]
+        );
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        // Filled skills are no longer reported as zero_score drops; the rest still are.
+        assert!(!out.dropped.iter().any(|d| d.id == "skills/c"));
+        assert!(out
+            .dropped
+            .iter()
+            .any(|d| d.id == "skills/f" && d.reason == "zero_score"));
+
+        // Fewer eligible skills than the minimum: print what exists and warn.
+        let mut few = BTreeMap::new();
+        few.insert("skills/a".to_string(), 0.9);
+        few.insert("skills/b".to_string(), 0.0);
+        let out = pack_greedy(skills_input(few, 1.0, rule_ctx.clone())).unwrap();
+        assert_eq!(out.included.skills.len(), 2);
+        assert_eq!(out.warnings.len(), 1);
+        assert!(out.warnings[0].contains("min_skills"), "{:?}", out.warnings);
+
+        // Rule gates still apply during the top-up (heading cap of 1 leaves 1 printed).
+        let mut capped = rule_ctx;
+        capped.rules.max_skills_per_heading = Some(1);
+        let mut scores = BTreeMap::new();
+        for id in ["skills/a", "skills/b", "skills/c"] {
+            scores.insert(id.to_string(), 0.0);
+            capped.skill_headings.insert(id.to_string(), "Skills".into());
+        }
+        scores.insert("skills/a".to_string(), 0.5);
+        let out = pack_greedy(skills_input(scores, 1.0, capped)).unwrap();
+        assert_eq!(out.included.skills, vec!["skills/a"]);
+        assert!(!out.warnings.is_empty());
+    }
+
     #[test]
     fn pack_filters_duplicate_and_unlinked_skills_when_enforcing_rules() {
         let db = Db::open_in_memory().unwrap();
@@ -833,6 +1015,11 @@ mod tests {
             require_evidence: true,
             max_skills_per_heading: Some(10),
             detect_duplicate_skills: true,
+            // Token subsets no longer count as duplicates; overlaps are declared explicitly.
+            duplicate_skill_groups: vec![vec![
+                "linux".into(),
+                "linux administration and shell scripting".into(),
+            ]],
             min_course_number: Some(3000),
             enforce_rules: true,
             ..RulesSettings::default()

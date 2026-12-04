@@ -61,12 +61,16 @@ Error: `{ "schema_version": 1, "id": "req-1", "ok": false, "error": { "code": "n
 | `library.import` | `path`, `mode` (`merge` \| `replace`, default `merge`), optional `include_settings` (bool) | `{ "upserted": n }` |
 | `settings.get` | _(none)_ | current DB `LibrarySettings` |
 | `settings.set` | `settings` (full `LibrarySettings` object) | updated `LibrarySettings` |
-| `settings.patch` | partial `LibrarySettings` fields (shallow-merged objects) | updated `LibrarySettings` |
+| `settings.patch` | partial `LibrarySettings` fields, bare or wrapped as `settings: {…}` (see below) | updated `LibrarySettings` |
 | `settings.preset` | `preset` (`"neutral"` \| `"tech-starter"`) | updated `LibrarySettings` |
 | `skill.set_heading` | `skill_id`, `heading` (string or `null` to clear) | `{ skill_id, heading, skill_headings, skill_heading_overrides }` |
 | `site.export` | `out` (JSON path or site root), optional `include_excluded` (bool), optional `resumes` (`[{ selection_id, pdf_path \| path }]`) | `{ "json_path": "...", "entity_count": n, "has_profile": bool, "pdfs": [...] }` (supports `.pdf` and `.docx` targets with `sha256`) |
 | `revision.list` | optional `target_id`, optional `limit` (default `50`) | `{ "items": [...] }` |
 | `revision.revert` | `id` (integer revision id) | `{ "reverted": id, "action": "...", "target_kind": "...", "target_id": "..." }` |
+
+`settings.patch` merges into the stored settings rather than replacing them. Section objects (`pack`, `render`, `presentation`, `scoring`, `rules`) merge field by field. The string-map fields `scoring.aliases`, `presentation.category_map`, `presentation.section_titles`, and `presentation.skill_heading_overrides` deep-merge entry by entry, and a `null` entry deletes that key. Every other field (scalars and lists) is replaced wholesale, and `null` there is a value (for example `presentation.max_skills: null` means no cap), never a removal; non-nullable fields reject `null`. The merged result is validated like `settings.set`.
+
+`settings.set` and `settings.patch` reject unknown keys. They also reject keys that older versions accepted but that no longer do anything: `scoring.downrank_soft_roles`, `scoring.downranked_tags`, `scoring.soft_markers`, `scoring.technical_jd_markers`, `scoring.boost_rules`, `scoring.embedding_model_path` (custom ONNX paths are unsupported), and `rules.skill_link_mode` (use `rules.require_evidence`). `settings.get` no longer returns them. Stored settings and backup bundles that still contain them load normally. `render.template` accepts only `"default"`.
 
 `site.export` writes the library snapshot to the supplied `.json` path or to `src/data/ablebase.json` under a supplied site directory. `include_excluded` includes records and bullets marked `exclude_from_portfolio`. Optional resume destinations render existing selections to local files. The consuming website owns publishing and deployment.
 
@@ -108,10 +112,11 @@ Entity JSON uses [schema.md](schema.md) field names in snake_case with friendly 
 | `render` | `selection_id`, optional `out_dir` (default `output`; `--out` in CLI), optional `format` (`pdf` \| `docx`), optional `no_trim` (bool) | PDF returns `{ "render_id", "pdf_path", "page_count", "overflow_pages", "fill_ratio", "trimmed", "pdf_bytes", "pdf_sha256", "document_map", "document_map_path" }`. DOCX returns `{ "render_id", "docx_path", "docx_bytes", "docx_sha256", "document_map" }`. |
 
 Notes:
-- `pack` always re-scores (`scored: true`), defaults `selection_id` to `selection/{job_id}` (`selection/job/general` for `general: true`), preserves existing `presentation` when overwriting, and runs bounded PDF fitting when `file_kind != "docx"`. Evidence / duplicate / course gates always apply. `general: true` defaults `enforce_rules=false` (advisory validate; no skill-heading caps) unless `--enforce-rules` is passed. `--no-rules` forces the same non-strict packing.
+- `pack` always re-scores (`scored: true`), defaults `selection_id` to `selection/{job_id}` (`selection/job/general` for `general: true`), preserves existing `presentation` when overwriting, and runs bounded PDF fitting when `file_kind != "docx"`. Evidence / duplicate / course gates always apply. `rules.max_skills_per_heading` (when set) and the umbrella cap (when `umbrella_clouds` is non-empty) also always gate. `general: true` defaults `enforce_rules=false` (advisory validate) unless `--enforce-rules` is passed; `--no-rules` forces the same non-strict packing. Neither relaxes pack gates.
+- Pack/build reports include `warnings` (string[], omitted when empty), e.g. when fewer than `presentation.min_skills` skills could be printed after the `min_skills` top-up.
 - JSON also exposes `embed.preflight` / `embed.status` (model readiness) and `job.load` returns `skipped` / `skipped_count` for empty-JD listings under `--all`.
 - Build/pack reports include `omitted_required_skills` (post-fit in `BuildReport`), plus `embedding_model` and `embedding_checksum` when embeddings ran.
-- `resume.edit` with `scope: "once"` updates `selection.presentation_json` (or `label`); `scope: "library"` requires `confirm_library: true` (`--confirm-library`), logs a `library_revision` entry, updates the evidence row, and clears conflicting one-time text overrides. Valid `field` values: `text`, `name`, `skill_category`, `show_project_type`, `section_order`, `hidden`, `unhide` (`once`), `density` (`once`), `file_kind` (`once`), `label` (`once`).
+- `resume.edit` with `scope: "once"` updates `selection.presentation_json` (or `label`); `scope: "library"` requires `confirm_library: true` (`--confirm-library`), logs a `library_revision` entry, updates the evidence row, and clears conflicting one-time text overrides. Valid `field` values: `text`, `name`, `skill_category`, `show_project_type`, `section_order`, `hidden`, `unhide` (`once`), `field_override` / `clear_field_override` (`once`; `target` is `education/<id>/graduation`, `text` is the display value), `density` (`once`), `file_kind` (`once`), `label` (`once`).
 - `render` uses the DB `render` layout settings (`template`, `paper_size`, `density` unless overridden by `selection.presentation.density`, `font_preset`, `accent_color`), records SHA-256 hashes in `render.typst_hash`, and writes `*.map.json` beside PDFs.
 
 ```json

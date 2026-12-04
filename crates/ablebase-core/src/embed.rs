@@ -29,8 +29,13 @@ pub struct EmbedderInfo {
     /// SHA-256 (hex) of the loaded ONNX weights, or `unknown` / empty when not loaded.
     pub checksum: String,
     pub cache_dir: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub custom_path: Option<String>,
+    /// Weights are present in the model cache (not necessarily loaded in this process).
+    #[serde(default)]
+    pub cached: bool,
+    /// A SHA-256 pin applies to this model (built-in for the default, or user-set).
+    #[serde(default)]
+    pub pinned: bool,
+    /// Model is loaded in this process and verified.
     pub ready: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -41,7 +46,7 @@ pub struct Embedder {
     model_id: String,
     checksum: String,
     cache_dir: PathBuf,
-    custom_path: Option<PathBuf>,
+    pinned: bool,
 }
 
 impl Embedder {
@@ -58,7 +63,8 @@ impl Embedder {
             model_id: self.model_id.clone(),
             checksum: self.checksum.clone(),
             cache_dir: self.cache_dir.display().to_string(),
-            custom_path: self.custom_path.as_ref().map(|p| p.display().to_string()),
+            cached: true,
+            pinned: self.pinned,
             ready: true,
             error: None,
         }
@@ -128,11 +134,17 @@ fn dirs_cache() -> Option<PathBuf> {
     Some(base.join("ablebase"))
 }
 
+/// `ABLEBASE_LEXICAL_ONLY` accepts (trimmed, case-insensitive) `1`, `true`, `on`, `yes`.
 pub fn lexical_only() -> bool {
-    let var = std::env::var("ABLEBASE_LEXICAL_ONLY");
+    std::env::var("ABLEBASE_LEXICAL_ONLY")
+        .map(|v| is_truthy_flag(&v))
+        .unwrap_or(false)
+}
+
+fn is_truthy_flag(raw: &str) -> bool {
     matches!(
-        var.as_deref(),
-        Ok("1") | Ok("true") | Ok("TRUE") | Ok("yes")
+        raw.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "on" | "yes"
     )
 }
 
@@ -140,16 +152,14 @@ pub fn lexical_only() -> bool {
 pub struct EmbedLoadOptions {
     /// Allowlist id (`all-MiniLM-L6-v2-q`, …) or empty for default.
     pub model_id: Option<String>,
-    /// Custom ONNX path (not supported yet; load fails with a clear error when set).
-    pub custom_path: Option<PathBuf>,
     /// Expected SHA-256 (hex) of the model weights.
     pub expect_checksum: Option<String>,
 }
 
 /// Build load options from library scoring settings.
 ///
-/// Empty / whitespace-only `embedding_model`, `embedding_model_path`, and `embedding_checksum`
-/// are treated as unset. The default model falls back to the built-in pinned checksum.
+/// Empty / whitespace-only `embedding_model` and `embedding_checksum` are treated as unset.
+/// The default model falls back to the built-in pinned checksum.
 pub fn load_opts_from_scoring(scoring: &crate::models::ScoringSettings) -> EmbedLoadOptions {
     fn non_empty(s: &str) -> Option<String> {
         let t = s.trim();
@@ -158,11 +168,6 @@ pub fn load_opts_from_scoring(scoring: &crate::models::ScoringSettings) -> Embed
     let model_id = non_empty(&scoring.embedding_model);
     let is_default = model_id.as_deref().is_none_or(|m| m == DEFAULT_MODEL_ID);
     EmbedLoadOptions {
-        custom_path: scoring
-            .embedding_model_path
-            .as_deref()
-            .and_then(non_empty)
-            .map(PathBuf::from),
         expect_checksum: scoring
             .embedding_checksum
             .as_deref()
@@ -373,15 +378,11 @@ fn global_state() -> &'static RwLock<GlobalState> {
 
 fn load_key(opts: &EmbedLoadOptions) -> String {
     format!(
-        "id:{}|path:{}|sum:{}",
+        "id:{}|sum:{}",
         opts.model_id
             .as_deref()
             .filter(|s| !s.is_empty())
             .unwrap_or(DEFAULT_MODEL_ID),
-        opts.custom_path
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default(),
         opts.expect_checksum
             .as_deref()
             .map(|s| s.trim().to_ascii_lowercase())
@@ -511,14 +512,6 @@ fn load_with_options(opts: &EmbedLoadOptions) -> Result<Embedder, String> {
     let cache = cache_dir();
     std::fs::create_dir_all(&cache).map_err(|e| format!("create model cache: {e}"))?;
 
-    if let Some(custom) = &opts.custom_path {
-        return Err(format!(
-            "custom ONNX path '{}' is not supported yet: only allowlisted models can be loaded ({}). Clear embedding_model_path to use an allowlisted model.",
-            custom.display(),
-            ALLOWLISTED_MODELS.join(", ")
-        ));
-    }
-
     let model_id = opts
         .model_id
         .as_deref()
@@ -575,7 +568,7 @@ fn load_with_options(opts: &EmbedLoadOptions) -> Result<Embedder, String> {
         model_id: display_id,
         checksum,
         cache_dir: cache,
-        custom_path: None,
+        pinned: expect.is_some(),
     })
 }
 
@@ -660,37 +653,66 @@ pub fn preflight(opts: &EmbedLoadOptions) -> Result<EmbedderInfo, String> {
     peek_global_for(opts).ok_or_else(|| "model loaded but info unavailable".into())
 }
 
+/// Canonical display id for the model these options refer to (falls back to the raw id).
+fn display_model_id(opts: &EmbedLoadOptions) -> String {
+    let raw = opts
+        .model_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_MODEL_ID);
+    match map_model_id(raw) {
+        Ok(EmbeddingModel::AllMiniLML6V2Q) => DEFAULT_MODEL_ID.to_string(),
+        Ok(EmbeddingModel::AllMiniLML6V2) => "all-MiniLM-L6-v2".to_string(),
+        Ok(EmbeddingModel::AllMiniLML12V2) => "all-MiniLM-L12-v2".to_string(),
+        _ => raw.to_string(),
+    }
+}
+
+/// Report model readiness without downloading or loading anything.
+///
+/// Uses only the in-process loaded state (peek) and a filesystem check of the model cache.
+/// Downloading / loading is the job of [`preflight`] (`embed.preflight`).
 pub fn status(opts: &EmbedLoadOptions) -> EmbedderInfo {
-    if lexical_only() {
-        return EmbedderInfo {
-            model_id: opts
-                .model_id
-                .clone()
-                .unwrap_or_else(|| DEFAULT_MODEL_ID.into()),
-            checksum: opts.expect_checksum.clone().unwrap_or_default(),
-            cache_dir: cache_dir().display().to_string(),
-            custom_path: opts.custom_path.as_ref().map(|p| p.display().to_string()),
-            ready: false,
-            error: Some("ABLEBASE_LEXICAL_ONLY is set".into()),
-        };
+    status_in_cache(opts, &cache_dir(), lexical_only())
+}
+
+fn status_in_cache(opts: &EmbedLoadOptions, cache: &Path, lexical: bool) -> EmbedderInfo {
+    let model_id = display_model_id(opts);
+    let base = |cached: bool, error: Option<String>| EmbedderInfo {
+        model_id: model_id.clone(),
+        checksum: opts.expect_checksum.clone().unwrap_or_default(),
+        cache_dir: cache.display().to_string(),
+        cached,
+        pinned: opts
+            .expect_checksum
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty()),
+        ready: false,
+        error,
+    };
+    if lexical {
+        return base(false, Some("ABLEBASE_LEXICAL_ONLY is set".into()));
     }
     if let Some(info) = peek_global_for(opts) {
         return info;
     }
-    match preflight(opts) {
-        Ok(info) => info,
-        Err(e) => EmbedderInfo {
-            model_id: opts
-                .model_id
-                .clone()
-                .unwrap_or_else(|| DEFAULT_MODEL_ID.into()),
-            checksum: opts.expect_checksum.clone().unwrap_or_default(),
-            cache_dir: cache_dir().display().to_string(),
-            custom_path: opts.custom_path.as_ref().map(|p| p.display().to_string()),
-            ready: false,
-            error: Some(e),
-        },
+    if map_model_id(&model_id).is_err() {
+        return base(
+            false,
+            Some(format!(
+                "unknown embedding model '{model_id}' (allowlist: {})",
+                ALLOWLISTED_MODELS.join(", ")
+            )),
+        );
     }
+    let cached = find_model_blob(cache, &model_id).is_some();
+    let message = if cached {
+        "model cached but not loaded in this process; run embed.preflight"
+    } else {
+        "model not cached; run embed.preflight to download"
+    };
+    base(cached, Some(message.into()))
 }
 
 #[cfg(test)]
@@ -740,20 +762,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_custom_path_is_none() {
-        let mut s = crate::models::ScoringSettings::default();
-        s.embedding_model_path = Some("   ".into());
-        assert!(load_opts_from_scoring(&s).custom_path.is_none());
-        s.embedding_model_path = Some("".into());
-        assert!(load_opts_from_scoring(&s).custom_path.is_none());
-        s.embedding_model_path = Some("  C:/m.onnx ".into());
-        assert_eq!(
-            load_opts_from_scoring(&s).custom_path,
-            Some(PathBuf::from("C:/m.onnx"))
-        );
-    }
-
-    #[test]
     fn default_model_gets_pinned_checksum() {
         let s = crate::models::ScoringSettings::default();
         assert_eq!(
@@ -767,6 +775,47 @@ mod tests {
         for id in ALLOWLISTED_MODELS {
             assert!(model_cache_spec(id).is_some(), "{id}");
         }
+    }
+
+    #[test]
+    fn lexical_only_flag_accepts_case_insensitive_truthy_values() {
+        for v in ["1", "true", "TRUE", "True", "on", "ON", "yes", "Yes", "  on  ", "\t1\n"] {
+            assert!(is_truthy_flag(v), "{v:?}");
+        }
+        for v in ["", "0", "false", "off", "no", "2", "onn"] {
+            assert!(!is_truthy_flag(v), "{v:?}");
+        }
+    }
+
+    #[test]
+    fn status_reports_cache_and_pin_without_loading() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = load_opts_from_scoring(&crate::models::ScoringSettings::default());
+
+        let cold = status_in_cache(&opts, dir.path(), false);
+        assert!(!cold.ready);
+        assert!(!cold.cached);
+        assert!(cold.pinned);
+        assert_eq!(cold.checksum, DEFAULT_MODEL_CHECKSUM);
+        assert!(cold.error.as_deref().unwrap().contains("embed.preflight"));
+
+        let spec = model_cache_spec(DEFAULT_MODEL_ID).unwrap();
+        let file = dir
+            .path()
+            .join(spec.folder)
+            .join("snapshots")
+            .join("rev")
+            .join(spec.file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"weights").unwrap();
+        let warm = status_in_cache(&opts, dir.path(), false);
+        // Cached but still not loaded: status never loads the model.
+        assert!(warm.cached);
+        assert!(!warm.ready);
+
+        let lexical = status_in_cache(&opts, dir.path(), true);
+        assert!(!lexical.ready);
+        assert!(lexical.error.unwrap().contains("LEXICAL_ONLY"));
     }
 
     #[test]

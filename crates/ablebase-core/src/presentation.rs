@@ -5,6 +5,11 @@ use crate::models::{
     Density, PaperSize, PresentationOverrides, PresentationSettings, Skill, KNOWN_SECTIONS,
 };
 
+/// Flat heading for brand-new libraries (`PresentationSettings::default()`).
+pub const DEFAULT_SKILL_HEADINGS: &[&str] = &["Skills"];
+
+/// Pre-v2 implicit tech headings; materialized by the settings migration and the
+/// `tech-starter` preset, and used as a fallback when a configured list is empty.
 pub const SKILL_HEADINGS: &[&str] = &["Languages", "Libraries", "Tools", "Platforms", "Other"];
 
 pub fn layout_budget_scale(density: Density, paper_size: PaperSize) -> f32 {
@@ -100,6 +105,20 @@ pub fn resolve_text<'a>(
         .get(id)
         .map(|s| s.as_str())
         .unwrap_or(library_text)
+}
+
+/// Per-resume field override (`presentation.fields["{entity_id}/{field}"]`), falling back to
+/// the library value. An override of `""` blanks the field for this resume.
+pub fn resolve_field<'a>(
+    overrides: &'a PresentationOverrides,
+    entity_id: &str,
+    field: &str,
+    library_value: Option<&'a str>,
+) -> Option<&'a str> {
+    match overrides.fields.get(&format!("{entity_id}/{field}")) {
+        Some(v) => Some(v.as_str()),
+        None => library_value,
+    }
 }
 
 pub fn is_hidden(overrides: &PresentationOverrides, id: &str) -> bool {
@@ -233,11 +252,17 @@ mod tests {
         let prefs = PresentationSettings::default();
         let overrides = PresentationOverrides::default();
         let ml = sample_skill("skills/ai-ml/machine-learning", Some("ai-ml"), "skill");
-        assert_eq!(resolve_skill_heading(&ml, &overrides, &prefs), "Other");
+        assert_eq!(resolve_skill_heading(&ml, &overrides, &prefs), "Skills");
 
-        // No personal pandas/analytics slug sniffing under neutral defaults
+        // New libraries use a single flat heading: no slug/kind sniffing into tech headings.
         let pandas = sample_skill("tools/analytics/pandas", Some("analytics"), "tool");
-        assert_eq!(resolve_skill_heading(&pandas, &overrides, &prefs), "Tools");
+        assert_eq!(resolve_skill_heading(&pandas, &overrides, &prefs), "Skills");
+        assert_eq!(prefs.skill_headings, vec!["Skills".to_string()]);
+
+        // The tech-starter preset keeps the five classic headings and tool sniffing.
+        let tech = LibrarySettings::preset("tech-starter").unwrap().presentation;
+        assert_eq!(resolve_skill_heading(&ml, &overrides, &tech), "Other");
+        assert_eq!(resolve_skill_heading(&pandas, &overrides, &tech), "Tools");
     }
 
     #[test]

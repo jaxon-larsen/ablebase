@@ -54,12 +54,12 @@ pub fn parse_course_number(code: &str) -> Option<u32> {
 /// Normalize a skill name into canonical lowercase tokens, preserving `c++`/`c#`/`f#`
 /// and mapping aliases on both full phrases and individual tokens.
 pub fn normalize_skill_tokens(name: &str, aliases: &BTreeMap<String, String>) -> Vec<String> {
-    let lower = name.trim().to_lowercase();
+    let lower = fold_name(name);
     let canonical_whole = aliases.get(&lower).cloned().unwrap_or(lower);
     let mut tokens = Vec::new();
     let mut cur = String::new();
     for ch in canonical_whole.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '+' || ch == '#' || (ch == '.' && !cur.is_empty()) {
+        if ch.is_alphanumeric() || ch == '+' || ch == '#' || (ch == '.' && !cur.is_empty()) {
             cur.push(ch);
         } else if !cur.is_empty() {
             let trimmed = cur.trim_matches('.');
@@ -86,11 +86,48 @@ pub fn normalize_skill_tokens(name: &str, aliases: &BTreeMap<String, String>) ->
     tokens
 }
 
-fn is_token_subset(shorter: &[String], longer: &[String]) -> bool {
-    if shorter.is_empty() || shorter.len() >= longer.len() || longer.len() < 2 {
-        return false;
+/// Common Cyrillic / Greek letters that render like a Latin letter (already lowercased).
+fn latin_lookalike(c: char) -> char {
+    match c {
+        // Cyrillic
+        'а' => 'a',
+        'е' => 'e',
+        'о' => 'o',
+        'р' => 'p',
+        'с' => 'c',
+        'у' => 'y',
+        'х' => 'x',
+        'і' => 'i',
+        'ј' => 'j',
+        'ѕ' => 's',
+        'һ' => 'h',
+        'ԁ' => 'd',
+        // Greek
+        'α' => 'a',
+        'ο' => 'o',
+        'ρ' => 'p',
+        'ι' => 'i',
+        'κ' => 'k',
+        'ν' => 'v',
+        'τ' => 't',
+        'υ' => 'u',
+        'χ' => 'x',
+        // Latin
+        'ı' => 'i',
+        other => other,
     }
-    shorter.iter().all(|tok| longer.contains(tok))
+}
+
+/// Fold a display name for duplicate detection: Unicode compatibility normalization (full-width
+/// forms, ligatures, …), case folding, combining-mark removal, and Latin lookalike mapping.
+pub fn fold_name(name: &str) -> String {
+    use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
+    name.trim()
+        .nfkd()
+        .filter(|c| !is_combining_mark(*c))
+        .flat_map(char::to_lowercase)
+        .map(latin_lookalike)
+        .collect()
 }
 
 /// Which configured cloud family (if any) this skill is an *indirect* member of.
@@ -187,25 +224,23 @@ pub fn skills_conflict_with_groups(
     false
 }
 
+/// Two skills conflict when their normalized token lists are equal (case, Unicode lookalikes,
+/// punctuation, and configured aliases folded away). Token *subsets* do not conflict:
+/// "AWS" vs "AWS Amplify" and "React" vs "React Native" are distinct skills. Use
+/// `rules.duplicate_skill_groups` for deliberate overlaps (see [`skills_conflict_with_groups`]).
 pub fn skills_conflict(a: &Skill, b: &Skill, aliases: &BTreeMap<String, String>) -> bool {
     let ta = normalize_skill_tokens(&a.name, aliases);
     let tb = normalize_skill_tokens(&b.name, aliases);
-    if ta.is_empty() || tb.is_empty() {
-        return false;
-    }
-    if ta == tb {
-        return true;
-    }
-    is_token_subset(&ta, &tb) || is_token_subset(&tb, &ta)
+    !ta.is_empty() && ta == tb
 }
 
 pub fn effective_rules(
     settings: &LibrarySettings,
     presentation: &PresentationOverrides,
 ) -> RulesSettings {
-    // Evidence / duplicates / course floor always gate pack/fit. Heading caps apply only when
-    // `enforce_rules` is on. `presentation.enforce_rules` also decides whether validate issues
-    // are errors (`require_ok` fails) or advisory warnings.
+    // Evidence / duplicates / course floor / heading caps (when set) / umbrella cap (when clouds
+    // are configured) always gate pack/fit. `presentation.enforce_rules` only decides whether
+    // validate issues are errors (`require_ok` fails) or advisory warnings.
     let mut rules = settings.rules.clone();
     if let Some(enforce) = presentation.enforce_rules {
         rules.enforce_rules = enforce;
@@ -340,39 +375,38 @@ impl RuleContext {
                 }
             }
         }
-        // Heading caps are layout/strictness: apply only when enforce_rules is on.
-        // Evidence, duplicates, and course floor always gate (including Comprehensive).
-        if self.rules.enforce_rules {
-            if self.rules.max_skills_per_heading.is_some() {
-                if let Some(cand) = self.skill_details.get(skill_id) {
-                    if let Some(umbrella) = skill_umbrella_if_indirect(
-                        cand,
-                        matched_terms,
-                        &self.aliases,
-                        &self.rules.umbrella_clouds,
-                    ) {
-                        let umbrella_count = included
-                            .iter()
-                            .filter(|existing| {
-                                skill_umbrella_if_indirect(
-                                    existing,
-                                    matched_terms,
-                                    &self.aliases,
-                                    &self.rules.umbrella_clouds,
-                                ) == Some(umbrella)
-                            })
-                            .count();
-                        let cap = self.rules.max_umbrella_skills.max(1);
-                        if umbrella_count >= cap {
-                            return SkillGate::Reject("rule_umbrella_cap");
-                        }
+        // Evidence, duplicates, course floor, per-heading caps (whenever set), and the umbrella
+        // cap (whenever clouds are configured) always gate, including Comprehensive builds.
+        // `enforce_rules` only decides whether validate issues are errors.
+        if !self.rules.umbrella_clouds.is_empty() {
+            if let Some(cand) = self.skill_details.get(skill_id) {
+                if let Some(umbrella) = skill_umbrella_if_indirect(
+                    cand,
+                    matched_terms,
+                    &self.aliases,
+                    &self.rules.umbrella_clouds,
+                ) {
+                    let umbrella_count = included
+                        .iter()
+                        .filter(|existing| {
+                            skill_umbrella_if_indirect(
+                                existing,
+                                matched_terms,
+                                &self.aliases,
+                                &self.rules.umbrella_clouds,
+                            ) == Some(umbrella)
+                        })
+                        .count();
+                    let cap = self.rules.max_umbrella_skills.max(1);
+                    if umbrella_count >= cap {
+                        return SkillGate::Reject("rule_umbrella_cap");
                     }
                 }
             }
-            if let Some(max) = self.rules.max_skills_per_heading {
-                if heading_count >= max {
-                    return SkillGate::Reject("rule_max_skills_per_heading");
-                }
+        }
+        if let Some(max) = self.rules.max_skills_per_heading {
+            if heading_count >= max {
+                return SkillGate::Reject("rule_max_skills_per_heading");
             }
         }
         SkillGate::Allow
@@ -440,8 +474,9 @@ impl RuleContext {
             *skill_heading_counts.entry(heading).or_insert(0) += 1;
         }
 
-        // Heading caps are layout/strictness (same as pack): only when enforce_rules or --strict.
-        if rules.enforce_rules || strict {
+        // Heading caps always gate pack (whenever set), so validate always reports overflow;
+        // enforce_rules / --strict decide whether it is an error or a warning.
+        {
             if let Some(max) = rules.max_skills_per_heading {
                 let mut counts: BTreeMap<String, usize> = BTreeMap::new();
                 for skill in &unpinned_skills {
@@ -655,13 +690,30 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_skill_detection_handles_containment_and_c_variants() {
+    fn duplicate_skill_detection_ignores_token_subsets_and_handles_c_variants() {
         let mut aliases = BTreeMap::new();
         aliases.insert("postgres".into(), "postgresql".into());
 
+        // Token subsets are distinct skills, not duplicates.
+        for (a, b) in [
+            ("AWS", "AWS Amplify"),
+            ("React", "React Native"),
+            ("Linux", "Linux System Administration"),
+        ] {
+            let sa = base_skill("skills/a", a, None);
+            let sb = base_skill("skills/b", b, None);
+            assert!(!skills_conflict(&sa, &sb, &aliases), "{a} vs {b}");
+            assert!(!skills_conflict(&sb, &sa, &aliases), "{b} vs {a}");
+        }
+        // ...unless the library says so explicitly.
         let linux = base_skill("skills/linux", "Linux", None);
         let linux_admin = base_skill("skills/linux-admin", "Linux System Administration", None);
-        assert!(skills_conflict(&linux, &linux_admin, &aliases));
+        assert!(skills_conflict_with_groups(
+            &linux,
+            &linux_admin,
+            &aliases,
+            &[vec!["linux".into(), "linux system administration".into()]]
+        ));
 
         let c = base_skill("skills/c", "C", None);
         let cpp = base_skill("skills/cpp", "C++", None);
@@ -676,6 +728,36 @@ mod tests {
     }
 
     #[test]
+    fn near_copy_names_conflict_after_normalization() {
+        let aliases = BTreeMap::new();
+        let rust = base_skill("skills/rust", "Rust", None);
+        for copy in [
+            "rust",
+            "RUST",
+            "  Rust  ",
+            "\u{FF32}\u{FF55}\u{FF53}\u{FF54}", // full-width Latin
+            "R\u{03C5}st",                      // Greek upsilon
+            "Ru\u{0455}t",                      // Cyrillic dze
+        ] {
+            let other = base_skill("skills/copy", copy, None);
+            assert!(skills_conflict(&rust, &other, &aliases), "{copy:?}");
+        }
+        let py = base_skill("skills/py", "Python", None);
+        let py_cyr = base_skill("skills/py2", "Pyth\u{043E}n", None); // Cyrillic o
+        assert!(skills_conflict(&py, &py_cyr, &aliases));
+        let cafe = base_skill("skills/cafe", "Cafe\u{0301}", None);
+        let cafe2 = base_skill("skills/cafe2", "Cafe", None);
+        assert!(skills_conflict(&cafe, &cafe2, &aliases));
+        // Different skills stay distinct.
+        assert!(!skills_conflict(&rust, &py, &aliases));
+        assert!(!skills_conflict(
+            &base_skill("skills/c", "C", None),
+            &base_skill("skills/cpp", "C++", None),
+            &aliases
+        ));
+    }
+
+    #[test]
     fn validate_checks_all_rules_and_respects_pinned_classes() {
         let db = Db::open_in_memory().unwrap();
         let mut settings = LibrarySettings::preset("tech-starter").unwrap();
@@ -683,6 +765,10 @@ mod tests {
             require_evidence: true,
             max_skills_per_heading: Some(1),
             detect_duplicate_skills: true,
+            duplicate_skill_groups: vec![vec![
+                "linux".into(),
+                "linux system administration".into(),
+            ]],
             min_course_number: Some(3000),
             enforce_rules: true,
             ..RulesSettings::default()
@@ -859,10 +945,12 @@ mod tests {
         ));
 
         // Umbrella cap: 3 indirect AWS skills allowed, 4th rejected; direct match bypasses cap.
+        // Clouds come from settings/preset (empty in neutral); seed them for this gate test.
         let mut ctx = RuleContext {
             rules: RulesSettings {
                 max_skills_per_heading: Some(10),
                 enforce_rules: true,
+                umbrella_clouds: vec!["aws".into(), "azure".into(), "gcp".into()],
                 ..RulesSettings::default()
             },
             ..RuleContext::default()
@@ -906,6 +994,42 @@ mod tests {
             ),
             SkillGate::Allow
         );
+
+        // The umbrella cap needs only configured clouds: no `max_skills_per_heading`, no
+        // `enforce_rules`. Empty clouds (neutral default) disable it.
+        ctx.rules.max_skills_per_heading = None;
+        ctx.rules.enforce_rules = false;
+        assert_eq!(
+            ctx.gate_skill("tools/cognito", &refs3, 3, &matched_only_aws, false),
+            SkillGate::Reject("rule_umbrella_cap")
+        );
+        ctx.rules.umbrella_clouds.clear();
+        assert_eq!(
+            ctx.gate_skill("tools/cognito", &refs3, 3, &matched_only_aws, false),
+            SkillGate::Allow
+        );
+    }
+
+    #[test]
+    fn heading_cap_gates_whenever_set_regardless_of_enforce_rules() {
+        let mut ctx = RuleContext {
+            rules: RulesSettings {
+                max_skills_per_heading: Some(2),
+                enforce_rules: false,
+                ..RulesSettings::default()
+            },
+            ..RuleContext::default()
+        };
+        ctx.skill_details
+            .insert("tools/a".into(), base_skill("tools/a", "A", Some("tools")));
+        assert_eq!(
+            ctx.gate_skill("tools/a", &[], 2, &[], false),
+            SkillGate::Reject("rule_max_skills_per_heading")
+        );
+        assert_eq!(ctx.gate_skill("tools/a", &[], 1, &[], false), SkillGate::Allow);
+        assert_eq!(ctx.gate_skill("tools/a", &[], 2, &[], true), SkillGate::Allow);
+        ctx.rules.max_skills_per_heading = None;
+        assert_eq!(ctx.gate_skill("tools/a", &[], 99, &[], false), SkillGate::Allow);
     }
 
     #[test]

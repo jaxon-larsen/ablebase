@@ -58,6 +58,13 @@ npm run check && npm run build
 
 Set `ABLEBASE_LEXICAL_ONLY=1` to skip loading the ONNX embedding model in offline/CI runs. On Windows builds, `crates/ablebase-core/build.rs` caches `onnxruntime.dll` under `%LOCALAPPDATA%\ablebase\onnxruntime\<ver>\` (`ORT_DYLIB_PATH` overrides).
 
+## What's new (unreleased)
+
+- **Absolute scoring + general fallback.** Tailored scores are no longer stretched to `1.0` by the best hit: they are normalized against the required-passage weight, so a weak JD match stays weak. When a JD names fewer than `scoring.lexical_fit_threshold` skills directly, pack falls back to general-mode ranking instead of promoting noise. See [Scoring](docs/scoring.md).
+- **Neutral defaults for new libraries, upgrades for old ones.** New libraries start with a single `Skills` heading, a slim stop list, and no cloud umbrella cap; the `tech-starter` preset restores the Languages/Libraries/Tools/Platforms/Other layout. Existing libraries are migrated (`settings_version` 2) with their previous tech defaults written explicitly, so their packs do not change. See [Architecture](docs/architecture.md#settings-versions--migration).
+- **Packer contract.** `max_skills_per_heading` and the cloud umbrella cap now always gate when configured (including Comprehensive builds); `enforce_rules` only controls whether `validate` issues are errors. `presentation.min_skills` is a real minimum with a `warnings` note when it cannot be met. See [Packer](docs/packer.md).
+- **Per-resume overrides and award detail.** Override a graduation date for one resume without editing the library (`resume.edit` `field_override`), and print selected award/certification bullets in PDF and Word (library notes stay private and never print).
+
 ## Stack & Docs
 
 Rust workspace (`ablebase-core`, `ablebase-optimize`, `ablebase-render`, `ablebase-cli`, `apps/desktop`) · SQLite · Typst 0.15 · Tauri 2 + SvelteKit

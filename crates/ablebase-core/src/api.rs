@@ -257,9 +257,15 @@ impl App {
     }
 
     fn settings_set(&self, params: &Value) -> Result<Value> {
-        let raw = params.get("settings").unwrap_or(params);
-        let parsed: LibrarySettings =
-            serde_json::from_value(raw.clone()).map_err(|e| Error::InvalidParams(e.to_string()))?;
+        // Full-object replace only: a missing `settings` wrapper (e.g. a bare `{"rules":{}}`)
+        // is rejected rather than silently resetting every other field to defaults.
+        let raw = params.get("settings").ok_or_else(|| {
+            Error::InvalidParams(
+                "settings.set requires params.settings (the full LibrarySettings object); use settings.patch for partial updates"
+                    .into(),
+            )
+        })?;
+        let parsed = LibrarySettings::from_strict_value(raw)?;
         self.db.with_immediate_tx(|| {
             let saved = self.db.upsert_settings(&parsed)?;
             Ok(serde_json::to_value(saved)?)
@@ -503,14 +509,36 @@ impl App {
             ));
         };
 
-        let selected: Vec<Value> = if let Some(ref target) = params.listing_id {
+        // Listing ids are the job identity: the same slug twice in one file is ambiguous.
+        let mut first_seen: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for (index, item) in listings.iter().enumerate() {
+            let Some(raw_id) = item
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let slug = raw_id.strip_prefix("job/").unwrap_or(raw_id).to_string();
+            if let Some(prev) = first_seen.insert(slug.clone(), index) {
+                return Err(Error::InvalidParams(format!(
+                    "listings[{index}]: duplicate listing id '{slug}' (first used by listings[{prev}])"
+                )));
+            }
+        }
+
+        let total = listings.len();
+        let indexed = listings.into_iter().enumerate();
+        let selected: Vec<(usize, Value)> = if let Some(ref target) = params.listing_id {
             let needle = target.trim();
-            let found: Vec<Value> = listings
-                .into_iter()
-                .filter(|item| {
-                    item.get("id").and_then(Value::as_str).is_some_and(|raw_id| {
-                        raw_id == needle || format!("job/{raw_id}") == needle
-                    })
+            let found: Vec<(usize, Value)> = indexed
+                .filter(|(_, item)| {
+                    item.get("id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .is_some_and(|raw_id| raw_id == needle || format!("job/{raw_id}") == needle)
                 })
                 .collect();
             if found.is_empty() {
@@ -518,9 +546,8 @@ impl App {
             }
             found
         } else if params.all {
-            listings
-                .into_iter()
-                .filter(|item| {
+            indexed
+                .filter(|(_, item)| {
                     params.status.as_deref().is_none_or(|want| {
                         item.get("status")
                             .and_then(Value::as_str)
@@ -528,28 +555,30 @@ impl App {
                     })
                 })
                 .collect()
-        } else if listings.len() == 1 {
-            listings
+        } else if total == 1 {
+            indexed.collect()
         } else {
             return Err(Error::InvalidParams(format!(
-                "file contains {} listings; pass listing_id (--id) or all: true (--all)",
-                listings.len()
+                "file contains {total} listings; pass listing_id (--id) or all: true (--all)"
             )));
         };
 
         let (loaded, skipped) = self.db.with_immediate_tx(|| {
             let mut loaded = Vec::new();
             let mut skipped: Vec<String> = Vec::new();
-            for item in selected {
+            for (index, item) in selected {
+                let ctx = format!("listings[{index}]");
                 let raw_id = item
                     .get("id")
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .ok_or_else(|| Error::InvalidParams("listing missing non-empty id".into()))?;
+                    .ok_or_else(|| {
+                        Error::InvalidParams(format!("{ctx}: listing missing non-empty id"))
+                    })?;
                 if raw_id.chars().any(char::is_whitespace) {
                     return Err(Error::InvalidParams(format!(
-                        "listing id '{raw_id}' must not contain whitespace"
+                        "{ctx}: listing id '{raw_id}' must not contain whitespace"
                     )));
                 }
                 let job_id = if raw_id.starts_with("job/") {
@@ -560,7 +589,7 @@ impl App {
                 let slug = job_id.strip_prefix("job/").unwrap_or(job_id.as_str());
                 if slug.is_empty() {
                     return Err(Error::InvalidParams(format!(
-                        "listing id '{raw_id}' has an empty job slug"
+                        "{ctx}: listing id '{raw_id}' has an empty job slug"
                     )));
                 }
                 let jd_text = item
@@ -579,7 +608,7 @@ impl App {
                     .to_string();
                 if mode != "job" && mode != "general" {
                     return Err(Error::InvalidParams(format!(
-                        "listing '{raw_id}' has invalid mode '{mode}' (expected job|general)"
+                        "{ctx}: listing '{raw_id}' has invalid mode '{mode}' (expected job|general)"
                     )));
                 }
                 if mode == "job" && jd_text.is_empty() {
@@ -588,38 +617,33 @@ impl App {
                         continue;
                     }
                     return Err(Error::InvalidParams(format!(
-                        "listing '{raw_id}' has empty jd/jd_text"
+                        "{ctx}: listing '{raw_id}' has empty jd/jd_text"
                     )));
                 }
-                let title = item
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                let company = item
-                    .get("company")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                let source_url = item
-                    .get("source_url")
-                    .or_else(|| item.get("url"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                let saved_id = self.db.upsert_job(Job {
-                    id: job_id,
-                    title: title.clone(),
-                    company: company.clone(),
-                    source_url,
-                    jd_text,
-                    mode,
-                    created_at: String::new(),
-                    updated_at: String::new(),
-                })?;
+                let opt_str = |keys: &[&str]| -> Option<String> {
+                    keys.iter()
+                        .find_map(|k| item.get(*k))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                };
+                let title = opt_str(&["title"]);
+                let company = opt_str(&["company"]);
+                let source_url = opt_str(&["source_url", "url"]);
+                let saved_id = self
+                    .db
+                    .upsert_job(Job {
+                        id: job_id,
+                        title: title.clone(),
+                        company: company.clone(),
+                        source_url,
+                        jd_text,
+                        mode,
+                        created_at: String::new(),
+                        updated_at: String::new(),
+                    })
+                    .map_err(|e| e.with_context(&ctx))?;
                 loaded.push(json!({
                     "id": saved_id,
                     "title": title,
@@ -886,6 +910,28 @@ fn apply_once_edit(
         "unhide" => {
             sel.presentation.hidden.retain(|h| h != target);
         }
+        // Per-resume field override; `target` is `{entity_id}/{field}` (e.g.
+        // `education/bs/graduation`). Blank text is allowed and blanks the field on this resume.
+        "field_override" => {
+            let value = text
+                .ok_or_else(|| Error::InvalidParams("missing value for field_override".into()))?;
+            let supported = target
+                .rsplit_once('/')
+                .is_some_and(|(id, field)| {
+                    EntityKind::Education.id_matches(id) && field == "graduation"
+                });
+            if !supported {
+                return Err(Error::InvalidParams(format!(
+                    "field_override target must be `education/<id>/graduation`, got {target}"
+                )));
+            }
+            sel.presentation
+                .fields
+                .insert(target.to_string(), value.trim().to_string());
+        }
+        "clear_field_override" => {
+            sel.presentation.fields.remove(target);
+        }
         "name" => {
             // One-time display name for skill/entity
             let t = require_non_blank(text, "missing text for name override")?;
@@ -931,6 +977,10 @@ mod tests {
         let mut app = App {
             db: Db::open_in_memory().unwrap(),
         };
+        // Neutral libraries have a single "Skills" heading; opt into the tech headings.
+        app.db
+            .upsert_settings(&LibrarySettings::preset("tech-starter").unwrap())
+            .unwrap();
         let kinds = app
             .handle(Request {
                 schema_version: SCHEMA_VERSION,
@@ -1043,7 +1093,8 @@ mod tests {
                 params: json!({}),
             })
             .unwrap();
-        assert_eq!(initial["scoring"]["downrank_soft_roles"], false);
+        assert!(initial["scoring"].get("downrank_soft_roles").is_none());
+        assert_eq!(initial["scoring"]["lexical_fit_threshold"], 1);
 
         let preset = app
             .handle(Request {
@@ -1053,9 +1104,9 @@ mod tests {
                 params: json!({ "preset": "tech-starter" }),
             })
             .unwrap();
-        assert_eq!(preset["scoring"]["downrank_soft_roles"], false);
-        assert_eq!(preset["scoring"]["boost_rules"], json!([]));
-        assert_eq!(preset["scoring"]["soft_markers"], json!([]));
+        for inert in ["downrank_soft_roles", "boost_rules", "soft_markers"] {
+            assert!(preset["scoring"].get(inert).is_none(), "{inert}");
+        }
         assert_eq!(preset["scoring"]["aliases"]["amazon web services"], "aws");
         assert_eq!(preset["rules"]["max_umbrella_skills"], 3);
         assert_eq!(
@@ -1396,9 +1447,9 @@ mod tests {
 
         // 3. Reject duplicate / aliased skills on write (aliases + duplicate groups come from
         // settings; tech-starter seeds them).
-        app.db
-            .upsert_settings(&crate::models::LibrarySettings::preset("tech-starter").unwrap())
-            .unwrap();
+        let mut dup_settings = crate::models::LibrarySettings::preset("tech-starter").unwrap();
+        dup_settings.rules.detect_duplicate_skills = true;
+        app.db.upsert_settings(&dup_settings).unwrap();
         for (id, name) in [
             ("skills/languages/python", "Python"),
             ("skills/tools/docker", "Docker"),
@@ -1416,7 +1467,7 @@ mod tests {
             .unwrap();
         }
         for (dup_id, dup_name) in [
-            ("skills/languages/python3", "Python 3"),
+            ("skills/languages/python-copy", "PYTHON"),
             ("skills/languages/py", "py"),
             ("skills/tools/containerization", "Containerization"),
             ("skills/testing/automated-testing", "Automated Testing"),

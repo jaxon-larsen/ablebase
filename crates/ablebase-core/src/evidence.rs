@@ -412,13 +412,29 @@ pub fn skill_set_heading(db: &Db, skill_id: &str, heading: Option<&str>) -> Resu
     })
 }
 
-/// Shallow-merge top-level LibrarySettings objects (presentation/scoring/rules/…).
+/// Merge a partial settings object into the stored settings.
+///
+/// * Unknown top-level and nested keys are rejected (typos are errors, not no-ops).
+/// * Section objects (`presentation`, `scoring`, `rules`, …) merge field-by-field.
+/// * String-map fields (`scoring.aliases`, `presentation.category_map`,
+///   `presentation.section_titles`, `presentation.skill_heading_overrides`) deep-merge entry by
+///   entry; a `null` entry **deletes** that key.
+/// * For every other field, `null` is a value (e.g. `presentation.max_skills: null` = no cap),
+///   never a removal.
 pub fn settings_patch(db: &Db, patch: &Value) -> Result<Value> {
-    let raw = if let Some(inner) = patch.get("settings") {
-        inner
-    } else {
-        patch
+    let raw = match patch.get("settings") {
+        Some(inner) => {
+            if patch.as_object().is_some_and(|o| o.len() > 1) {
+                return Err(Error::InvalidParams(
+                    "settings.patch: pass either `settings: {…}` or the fields directly, not both"
+                        .into(),
+                ));
+            }
+            inner
+        }
+        None => patch,
     };
+    crate::models::reject_unknown_settings_keys(raw, "settings.patch")?;
     let patch = raw
         .as_object()
         .ok_or_else(|| Error::InvalidParams("settings.patch requires an object".into()))?;
@@ -429,14 +445,33 @@ pub fn settings_patch(db: &Db, patch: &Value) -> Result<Value> {
             .as_object_mut()
             .ok_or_else(|| Error::Internal("settings serialize failed".into()))?;
         for (key, part) in patch {
-            match (obj.get_mut(key), part) {
-                (Some(Value::Object(dst)), Value::Object(src)) => {
-                    for (k, v) in src {
-                        dst.insert(k.clone(), v.clone());
+            match part {
+                Value::Object(src) => {
+                    if !crate::models::SETTINGS_SECTION_KEYS
+                        .iter()
+                        .any(|(name, _)| name == key)
+                    {
+                        return Err(Error::InvalidParams(format!(
+                            "settings.patch: '{key}' must not be an object"
+                        )));
                     }
+                    let dst = obj
+                        .entry(key.clone())
+                        .or_insert_with(|| Value::Object(Default::default()))
+                        .as_object_mut()
+                        .ok_or_else(|| Error::Internal(format!("settings.{key} not an object")))?;
+                    merge_settings_section(key, dst, src)?;
                 }
-                _ => {
-                    obj.insert(key.clone(), part.clone());
+                other => {
+                    if crate::models::SETTINGS_SECTION_KEYS
+                        .iter()
+                        .any(|(name, _)| name == key)
+                    {
+                        return Err(Error::InvalidParams(format!(
+                            "settings.patch: '{key}' must be a JSON object"
+                        )));
+                    }
+                    obj.insert(key.clone(), other.clone());
                 }
             }
         }
@@ -445,4 +480,49 @@ pub fn settings_patch(db: &Db, patch: &Value) -> Result<Value> {
         let saved = db.upsert_settings(&parsed)?;
         Ok(serde_json::to_value(saved)?)
     })
+}
+
+fn merge_settings_section(
+    section: &str,
+    dst: &mut serde_json::Map<String, Value>,
+    src: &serde_json::Map<String, Value>,
+) -> Result<()> {
+    for (field, part) in src {
+        let map_rule = crate::models::SETTINGS_MAP_FIELDS
+            .iter()
+            .find(|(s, f, _)| *s == section && f == field);
+        let Some((_, _, lowercase_keys)) = map_rule else {
+            // Scalars and arrays replace wholesale; `null` is a legitimate value.
+            dst.insert(field.clone(), part.clone());
+            continue;
+        };
+        let entries = part.as_object().ok_or_else(|| {
+            Error::InvalidParams(format!(
+                "settings.patch: '{section}.{field}' must be an object of entries (null deletes an entry)"
+            ))
+        })?;
+        let target = dst
+            .entry(field.clone())
+            .or_insert_with(|| Value::Object(Default::default()))
+            .as_object_mut()
+            .ok_or_else(|| Error::Internal(format!("settings.{section}.{field} not an object")))?;
+        for (raw_key, entry) in entries {
+            let key = if *lowercase_keys {
+                raw_key.trim().to_lowercase()
+            } else {
+                raw_key.trim().to_string()
+            };
+            if key.is_empty() {
+                return Err(Error::InvalidParams(format!(
+                    "settings.patch: '{section}.{field}' has an empty key"
+                )));
+            }
+            if entry.is_null() {
+                target.remove(&key);
+            } else {
+                target.insert(key, entry.clone());
+            }
+        }
+    }
+    Ok(())
 }

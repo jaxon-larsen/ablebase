@@ -41,6 +41,7 @@ fn library_info(state: tauri::State<'_, Arc<AppState>>) -> Result<Value, String>
         Ok(json!({
             "db_path": h.db_path.to_string_lossy(),
             "settings": settings,
+            "migration_warnings": h.app.db.migration_warnings(),
         }))
     })
 }
@@ -346,9 +347,9 @@ mod tests {
             .iter()
             .filter(|id| id.starts_with("skills/lang") || *id == "skills/python")
             .count();
-        assert!(
-            lang_count > 1,
-            "comprehensive build must be exempt from max_skills_per_heading=1, got {:?}",
+        assert_eq!(
+            lang_count, 1,
+            "comprehensive builds still honor max_skills_per_heading=1, got {:?}",
             selection.included.skills
         );
         assert_eq!(selection.page_target, 4.0);

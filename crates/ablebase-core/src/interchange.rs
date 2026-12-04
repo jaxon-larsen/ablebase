@@ -44,7 +44,7 @@ pub struct LibraryBundle {
     pub jobs: Vec<Job>,
     #[serde(default)]
     pub selections: Vec<Selection>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_migrated_settings")]
     pub settings: Option<LibrarySettings>,
 }
 
@@ -104,7 +104,8 @@ impl Db {
         let validated_settings = match &bundle.settings {
             Some(s) => {
                 let mut cloned = s.clone();
-                cloned.normalize_and_validate()?;
+                // Backups from older versions may carry legacy values; load tolerantly.
+                cloned.normalize_for_load()?;
                 Some(cloned)
             }
             None => None,
@@ -316,15 +317,19 @@ pub fn import_zip(
     mode: ImportMode,
     include_settings: Option<bool>,
 ) -> Result<usize> {
-    let file = File::open(path).map_err(|e| Error::Internal(e.to_string()))?;
-    let mut zip = ZipArchive::new(file).map_err(|e| Error::Internal(e.to_string()))?;
+    // The archive is user-supplied input: unreadable / corrupt zips are the caller's problem.
+    let file = File::open(path)
+        .map_err(|e| Error::InvalidParams(format!("open library zip '{}': {e}", path.display())))?;
+    let mut zip = ZipArchive::new(file).map_err(|e| {
+        Error::InvalidParams(format!("invalid library zip '{}': {e}", path.display()))
+    })?;
     let mut entry = zip
         .by_name(MANIFEST)
         .map_err(|e| Error::InvalidParams(format!("zip missing {MANIFEST}: {e}")))?;
     let mut buf = String::new();
-    entry
-        .read_to_string(&mut buf)
-        .map_err(|e| Error::Internal(e.to_string()))?;
+    entry.read_to_string(&mut buf).map_err(|e| {
+        Error::InvalidParams(format!("corrupt library zip entry {MANIFEST}: {e}"))
+    })?;
     let bundle: LibraryBundle =
         serde_json::from_str(&buf).map_err(|e| Error::InvalidParams(e.to_string()))?;
     db.import_library_bundle(&bundle, mode, include_settings)

@@ -869,7 +869,7 @@ mod tests {
     }
 
     #[test]
-    fn pack_no_rules_relaxes_heading_caps_but_keeps_evidence_gates() {
+    fn pack_no_rules_keeps_heading_caps_and_evidence_gates() {
         std::env::set_var("ABLEBASE_LEXICAL_ONLY", "1");
         let tmp = tempfile::tempdir().unwrap();
         let mut app = App {
@@ -967,7 +967,8 @@ mod tests {
             })
             .unwrap();
 
-        // enforce_rules=false relaxes heading caps; evidence/duplicates/course floor still gate.
+        // enforce_rules=false only softens validate severity: per-heading caps (when set),
+        // evidence, duplicates, and the course floor all still gate pack.
         let (pack_resp, exit) = dispatch(
             &mut app,
             Request {
@@ -986,8 +987,8 @@ mod tests {
             .unwrap();
         assert_eq!(
             skills.len(),
-            3,
-            "heading cap must not gate when enforce_rules=false: {skills:?}"
+            1,
+            "heading cap must gate even when enforce_rules=false: {skills:?}"
         );
 
         let (val_resp, exit) = dispatch(

@@ -68,25 +68,20 @@ export type LibrarySettings = {
   };
   scoring: {
     aliases: Record<string, string>;
-    downrank_soft_roles: boolean;
-    downranked_tags: string[];
-    soft_markers: string[];
-    technical_jd_markers: string[];
     common_missing_terms: string[];
-    boost_rules: string[];
     stop_terms: string[];
     embedding_model: string;
-    embedding_model_path?: string | null;
     embedding_checksum?: string | null;
     embed_weight_pct: number;
     sparse_blend_pct: number;
     semantic_only_floor_pct: number;
     semantic_only_ceiling_pct: number;
     sparse_fade_pcts: [number, number, number];
+    /** Minimum direct skill-name passage weight to keep tailored ranking (0..=40, 0 = off). */
+    lexical_fit_threshold: number;
   };
   rules: {
     require_evidence: boolean;
-    skill_link_mode?: "off" | "library" | "selection";
     max_skills_per_heading: number | null;
     detect_duplicate_skills: boolean;
     duplicate_skill_groups?: string[][];
@@ -100,6 +95,8 @@ export type LibrarySettings = {
 export type LibraryInfo = {
   db_path: string;
   settings: LibrarySettings;
+  /** Non-fatal problems from migrating this library on open (e.g. skipped skill-id renames). */
+  migration_warnings: string[];
 };
 
 export type RenderResult = {
@@ -189,6 +186,8 @@ export async function getSettings(): Promise<LibrarySettings> {
 }
 
 export async function saveSettings(settings: LibrarySettings): Promise<LibrarySettings> {
+  // Model / checksum may have changed: re-run preflight before the next tailored build.
+  preflightPromise = null;
   return api<LibrarySettings>("settings.set", { settings });
 }
 
@@ -196,17 +195,44 @@ export type EmbedderInfo = {
   model_id: string;
   checksum: string;
   cache_dir: string;
-  custom_path?: string;
+  /** Weights are present in the model cache (not necessarily loaded yet). */
+  cached?: boolean;
+  /** A SHA-256 pin applies to this model. */
+  pinned?: boolean;
   ready: boolean;
   error?: string;
 };
 
 export const EMBEDDING_MODELS = ["all-MiniLM-L6-v2-q", "all-MiniLM-L6-v2", "all-MiniLM-L12-v2"] as const;
 
+let preflightPromise: Promise<EmbedderInfo> | null = null;
+
+/** Downloads / loads the ranking model. `embed.status` never does; call this first. */
 export async function embedPreflight(): Promise<EmbedderInfo> {
   return api<EmbedderInfo>("embed.preflight");
 }
 
+/**
+ * Run `embed.preflight` once per session (and again after settings change or a failure) before
+ * the first tailored pack / score, so scoring never triggers a surprise model download mid-build.
+ */
+export function ensureEmbedPreflight(): Promise<EmbedderInfo> {
+  if (!preflightPromise) {
+    const run = embedPreflight();
+    preflightPromise = run;
+    run.then(
+      (info) => {
+        if (!info.ready && preflightPromise === run) preflightPromise = null;
+      },
+      () => {
+        if (preflightPromise === run) preflightPromise = null;
+      },
+    );
+  }
+  return preflightPromise;
+}
+
+/** Report cache / pin / ready state only; never downloads or loads the model. */
 export async function embedStatus(): Promise<EmbedderInfo> {
   return api<EmbedderInfo>("embed.status");
 }

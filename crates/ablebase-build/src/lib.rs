@@ -49,6 +49,9 @@ pub struct BuildReport {
     pub dropped: Vec<DroppedItem>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub omitted_required_skills: Vec<OmittedSkill>,
+    /// Non-fatal pack notes (e.g. fewer printed skills than `presentation.min_skills`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     pub trimmed: Vec<String>,
     pub overflow_pages: usize,
     pub fill_ratio: Option<f32>,
@@ -115,6 +118,7 @@ pub fn build_resume(db: &Db, mut req: BuildRequest) -> Result<BuildReport> {
             budget_units: pack_out.budget_units,
             dropped,
             omitted_required_skills,
+            warnings: pack_out.warnings,
             trimmed,
             overflow_pages: fit.as_ref().map(|f| f.overflow_pages).unwrap_or(0),
             fill_ratio: fit.as_ref().and_then(|f| f.fill_ratio),

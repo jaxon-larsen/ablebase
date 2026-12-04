@@ -10,6 +10,9 @@ use crate::interchange::{ImportMode, LibraryBundle};
 use crate::models::*;
 use crate::timeutil::now_iso;
 
+/// Longest accepted entity name / title (in characters).
+pub const MAX_NAME_CHARS: usize = 500;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LibraryRevision {
     pub id: i64,
@@ -167,12 +170,15 @@ impl Db {
         &self,
         kind: EntityKind,
         entity: &Value,
-        check_skill_dups: bool,
+        // `strict` is the live API path: new skill ids must be ASCII lowercase slugs and
+        // duplicate-skill detection applies. Revert / restore paths pass `false` so historical
+        // snapshots can always be put back.
+        strict: bool,
     ) -> Result<String> {
         let incoming = entity
             .as_object()
             .ok_or_else(|| Error::InvalidParams("entity must be a JSON object".into()))?;
-        let id = resolve_and_validate_entity_id(kind, incoming)?;
+        let id = resolve_entity_id(kind, incoming, strict)?;
         let existing = self.get_entity_opt(kind, &id)?;
 
         let effective_val = if let Some(ref old_entity) = existing {
@@ -186,17 +192,19 @@ impl Db {
         let mut parsed = deserialize_entity(kind, effective_val)?;
         self.validate_entity(&mut parsed)?;
 
-        if check_skill_dups {
+        if strict {
             if let crate::Entity::Skill(ref new_skill) = parsed {
                 let name_changed = match existing {
-                    Some(crate::Entity::Skill(ref old_skill)) => !old_skill
-                        .name
-                        .trim()
-                        .eq_ignore_ascii_case(new_skill.name.trim()),
+                    Some(crate::Entity::Skill(ref old_skill)) => {
+                        crate::validate::fold_name(&old_skill.name)
+                            != crate::validate::fold_name(&new_skill.name)
+                    }
                     _ => true,
                 };
-                if name_changed {
-                    let settings = self.get_settings()?;
+                let settings = self.get_settings()?;
+                // Respect the library flag: with `detect_duplicate_skills` off, upserts never
+                // reject on duplicates (validate / pack use the same flag).
+                if name_changed && settings.rules.detect_duplicate_skills {
                     for other in self.list_skills()? {
                         if other.id == new_skill.id {
                             continue;
@@ -220,23 +228,45 @@ impl Db {
         self.upsert_entity(parsed)
     }
 
-    fn validate_entity(&self, entity: &mut crate::Entity) -> Result<()> {
+    pub(crate) fn validate_entity(&self, entity: &mut crate::Entity) -> Result<()> {
         fn require_non_blank(val: &str, field: &str) -> Result<()> {
             if val.trim().is_empty() {
                 return Err(Error::InvalidParams(format!("{field} must not be blank")));
             }
             Ok(())
         }
-        match entity {
-            crate::Entity::Profile(p) => require_non_blank(&p.full_name, "full_name"),
-            crate::Entity::Experience(e) => {
-                require_non_blank(&e.title, "title")?;
-                require_non_blank(&e.organization, "organization")
+        /// Required single-line label (name / title / …): non-blank, no line breaks, bounded.
+        fn require_name(val: &str, field: &str) -> Result<()> {
+            require_non_blank(val, field)?;
+            if val.contains(['\n', '\r']) {
+                return Err(Error::InvalidParams(format!(
+                    "{field} must be a single line (no newlines)"
+                )));
             }
-            crate::Entity::Education(e) => require_non_blank(&e.institution, "institution"),
-            crate::Entity::Project(p) => require_non_blank(&p.name, "name"),
+            if val.chars().count() > MAX_NAME_CHARS {
+                return Err(Error::InvalidParams(format!(
+                    "{field} must be at most {MAX_NAME_CHARS} characters"
+                )));
+            }
+            Ok(())
+        }
+        match entity {
+            crate::Entity::Profile(p) => require_name(&p.full_name, "full_name"),
+            crate::Entity::Experience(e) => {
+                require_name(&e.title, "title")?;
+                require_name(&e.organization, "organization")
+            }
+            crate::Entity::Education(e) => require_name(&e.institution, "institution"),
+            crate::Entity::Project(p) => require_name(&p.name, "name"),
             crate::Entity::Skill(s) => {
-                require_non_blank(&s.name, "name")?;
+                require_name(&s.name, "name")?;
+                if let Some(years) = s.years {
+                    if !years.is_finite() || years < 0.0 {
+                        return Err(Error::InvalidParams(format!(
+                            "years must be a non-negative number, got {years}"
+                        )));
+                    }
+                }
                 if s.skill_kind.trim().is_empty() {
                     s.skill_kind = "skill".into();
                 } else if s.skill_kind != "skill" && s.skill_kind != "tool" {
@@ -247,13 +277,13 @@ impl Db {
                 }
                 Ok(())
             }
-            crate::Entity::Award(a) => require_non_blank(&a.name, "name"),
-            crate::Entity::Certification(c) => require_non_blank(&c.name, "name"),
+            crate::Entity::Award(a) => require_name(&a.name, "name"),
+            crate::Entity::Certification(c) => require_name(&c.name, "name"),
             crate::Entity::Class(c) => {
-                require_non_blank(&c.code, "code")?;
-                require_non_blank(&c.name, "name")
+                require_name(&c.code, "code")?;
+                require_name(&c.name, "name")
             }
-            crate::Entity::Publication(p) => require_non_blank(&p.title, "title"),
+            crate::Entity::Publication(p) => require_name(&p.title, "title"),
             crate::Entity::Bullet(b) => {
                 require_non_blank(&b.entity_id, "entity_id")?;
                 require_non_blank(&b.text, "text")?;
@@ -373,6 +403,43 @@ pub(crate) fn resolve_and_validate_entity_id(
     kind: EntityKind,
     obj: &serde_json::Map<String, Value>,
 ) -> Result<String> {
+    resolve_entity_id(kind, obj, true)
+}
+
+/// Check that a skill id is an ASCII lowercase slug: `skills/…` or `tools/…` followed by
+/// `[a-z0-9._-]` segments separated by single `/`.
+pub fn check_skill_slug(id: &str) -> std::result::Result<(), String> {
+    if !EntityKind::Skill.id_matches(id) {
+        return Err(format!("skill id '{id}' must start with skills/ or tools/"));
+    }
+    if !id.is_ascii() {
+        return Err(format!("skill id '{id}' must be ASCII"));
+    }
+    if id.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Err(format!("skill id '{id}' must be lowercase"));
+    }
+    if let Some(bad) = id
+        .chars()
+        .find(|c| !(c.is_ascii_lowercase() || c.is_ascii_digit() || "._-/".contains(*c)))
+    {
+        return Err(format!(
+            "skill id '{id}' contains '{bad}' (allowed: a-z 0-9 . _ - and / separators)"
+        ));
+    }
+    if id.contains("//") || id.ends_with('/') {
+        return Err(format!("skill id '{id}' has an empty path segment"));
+    }
+    if id.split('/').any(|seg| seg == "." || seg == "..") {
+        return Err(format!("skill id '{id}' must not contain '.' or '..' segments"));
+    }
+    Ok(())
+}
+
+pub(crate) fn resolve_entity_id(
+    kind: EntityKind,
+    obj: &serde_json::Map<String, Value>,
+    strict: bool,
+) -> Result<String> {
     if kind == EntityKind::Profile {
         if let Some(raw) = obj.get("id") {
             let s = raw
@@ -413,6 +480,11 @@ pub(crate) fn resolve_and_validate_entity_id(
                 "non-bullet id '{id}' must not contain ':'"
             )));
         }
+        if id.contains("//") {
+            return Err(Error::InvalidParams(format!(
+                "entity id '{id}' must not contain '//'"
+            )));
+        }
         let has_slug = kind
             .id_prefixes()
             .iter()
@@ -423,6 +495,9 @@ pub(crate) fn resolve_and_validate_entity_id(
                 kind.as_str(),
                 kind.id_prefixes().join(" or ")
             )));
+        }
+        if strict && kind == EntityKind::Skill {
+            check_skill_slug(&id).map_err(Error::InvalidParams)?;
         }
     }
     Ok(id)
@@ -515,4 +590,297 @@ fn deserialize_entity(kind: EntityKind, val: Value) -> Result<crate::Entity> {
         }
     };
     Ok(parsed)
+}
+
+// ---------------------------------------------------------------------------
+// Skill id migration: legacy mixed-case / non-ASCII ids -> ASCII lowercase slugs
+// ---------------------------------------------------------------------------
+
+/// Derive the canonical slug id for a legacy skill id. `Ok(None)` when already canonical.
+fn canonical_skill_id(id: &str) -> Result<Option<String>> {
+    if check_skill_slug(id).is_ok() {
+        return Ok(None);
+    }
+    let prefix = EntityKind::Skill
+        .id_prefixes()
+        .iter()
+        .find(|p| id.starts_with(**p))
+        .copied()
+        .ok_or_else(|| Error::InvalidParams(format!("skill id '{id}' has no skills/ or tools/ prefix")))?;
+    let folded = crate::validate::fold_name(&id[prefix.len()..]);
+    let mut slug = String::new();
+    for ch in folded.chars() {
+        let ch = if ch.is_ascii_lowercase() || ch.is_ascii_digit() || "._-/".contains(ch) {
+            ch
+        } else {
+            '-'
+        };
+        // Collapse runs of separators so "a  b" -> "a-b" and "a//b" -> "a/b".
+        if let Some(last) = slug.chars().last() {
+            if (ch == '-' || ch == '/') && (last == '-' || last == '/') {
+                if ch == '/' {
+                    slug.pop();
+                    slug.push('/');
+                }
+                continue;
+            }
+        }
+        slug.push(ch);
+    }
+    let slug: String = slug
+        .split('/')
+        .map(|seg| seg.trim_matches('-'))
+        .filter(|seg| !seg.is_empty() && *seg != "." && *seg != "..")
+        .collect::<Vec<_>>()
+        .join("/");
+    if slug.is_empty() {
+        return Err(Error::InvalidParams(format!(
+            "cannot derive an ASCII slug for skill id '{id}'; rename it manually"
+        )));
+    }
+    let new_id = format!("{prefix}{slug}");
+    check_skill_slug(&new_id).map_err(Error::InvalidParams)?;
+    Ok(Some(new_id))
+}
+
+/// Rewrite id references in a JSON document. Matches exact ids and `id:position` bullet refs,
+/// in both string values and object keys. Values under a `text` object are user prose and are
+/// left alone (only their keys, which are ids, are rewritten).
+fn rewrite_ids(value: &mut Value, map: &std::collections::HashMap<String, String>) -> bool {
+    fn rewrite_str(s: &str, map: &std::collections::HashMap<String, String>) -> Option<String> {
+        if let Some(n) = map.get(s) {
+            return Some(n.clone());
+        }
+        let (head, tail) = s.rsplit_once(':')?;
+        if tail.is_empty() || !tail.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        map.get(head).map(|n| format!("{n}:{tail}"))
+    }
+    match value {
+        Value::String(s) => match rewrite_str(s, map) {
+            Some(n) => {
+                *s = n;
+                true
+            }
+            None => false,
+        },
+        Value::Array(items) => {
+            let mut changed = false;
+            for item in items {
+                changed |= rewrite_ids(item, map);
+            }
+            changed
+        }
+        Value::Object(obj) => {
+            let mut changed = false;
+            let old = std::mem::take(obj);
+            for (key, mut val) in old {
+                if key == "text" {
+                    if let Value::Object(texts) = &mut val {
+                        let inner = std::mem::take(texts);
+                        for (k, v) in inner {
+                            match rewrite_str(&k, map) {
+                                Some(nk) => {
+                                    changed = true;
+                                    texts.insert(nk, v);
+                                }
+                                None => {
+                                    texts.insert(k, v);
+                                }
+                            }
+                        }
+                        obj.insert(key, val);
+                        continue;
+                    }
+                }
+                changed |= rewrite_ids(&mut val, map);
+                match rewrite_str(&key, map) {
+                    Some(nk) => {
+                        changed = true;
+                        obj.insert(nk, val);
+                    }
+                    None => {
+                        obj.insert(key, val);
+                    }
+                }
+            }
+            changed
+        }
+        _ => false,
+    }
+}
+
+/// Outcome of [`Db::migrate_skill_ids`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MigrationReport {
+    /// `(old, new)` renames performed, sorted by old id.
+    pub renames: Vec<(String, String)>,
+    /// Renames that were skipped (collisions, unsluggable ids, failed backup). The affected
+    /// skills keep their legacy ids and the library stays usable.
+    pub warnings: Vec<String>,
+}
+
+impl Db {
+    /// Rewrite legacy skill ids (mixed case or non-ASCII) to ASCII lowercase slugs, updating
+    /// `entity_link`, `bullet`, selections (`included` / `presentation` / score snapshot) and
+    /// `presentation.skill_heading_overrides` in settings.
+    ///
+    /// A rename whose target id already exists, or two skills that map to the same target, is
+    /// skipped with a warning: ids are never silently merged and the library never becomes
+    /// unopenable. Idempotent; runs on every [`Db::open`].
+    pub fn migrate_skill_ids(&self) -> Result<MigrationReport> {
+        self.migrate_skill_ids_with_backup(None)
+    }
+
+    /// Like [`Self::migrate_skill_ids`]; when `backup` is set and renames are pending, first
+    /// snapshots the database there (only if that file does not exist yet). A failed backup
+    /// skips every rename.
+    pub(crate) fn migrate_skill_ids_with_backup(
+        &self,
+        backup: Option<&std::path::Path>,
+    ) -> Result<MigrationReport> {
+        let mut report = MigrationReport::default();
+        let skills = self.list_skills()?;
+        let existing: std::collections::HashSet<&str> =
+            skills.iter().map(|s| s.id.as_str()).collect();
+        let mut targets: std::collections::BTreeMap<String, Vec<String>> =
+            std::collections::BTreeMap::new();
+        for skill in &skills {
+            match canonical_skill_id(&skill.id) {
+                Ok(Some(new_id)) => targets.entry(new_id).or_default().push(skill.id.clone()),
+                Ok(None) => {}
+                Err(e) => report
+                    .warnings
+                    .push(format!("skill id migration skipped '{}': {e}", skill.id)),
+            }
+        }
+        for (new_id, mut old_ids) in targets {
+            old_ids.sort();
+            if existing.contains(new_id.as_str()) {
+                for old in &old_ids {
+                    report.warnings.push(format!(
+                        "skill id migration skipped: '{old}' would become '{new_id}', which already exists; rename or delete one of them"
+                    ));
+                }
+            } else if old_ids.len() > 1 {
+                report.warnings.push(format!(
+                    "skill id migration skipped: {} all map to '{new_id}'; rename all but one",
+                    old_ids
+                        .iter()
+                        .map(|id| format!("'{id}'"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            } else if let Some(old) = old_ids.pop() {
+                report.renames.push((old, new_id));
+            }
+        }
+        if report.renames.is_empty() {
+            return Ok(report);
+        }
+        report.renames.sort();
+        if let Some(path) = backup.filter(|p| !p.exists()) {
+            if let Err(e) = self.conn().execute(
+                "VACUUM INTO ?1",
+                params![path.to_string_lossy().to_string()],
+            ) {
+                report.warnings.push(format!(
+                    "skill id migration skipped: could not back up the library to {}: {e}",
+                    path.display()
+                ));
+                report.renames.clear();
+                return Ok(report);
+            }
+        }
+        let renames = report.renames.clone();
+        let map: std::collections::HashMap<String, String> = renames.iter().cloned().collect();
+
+        self.with_immediate_tx(|| {
+            let conn = self.conn();
+            for (old_id, new_id) in &renames {
+                conn.execute(
+                    "UPDATE skill SET id = ?1 WHERE id = ?2",
+                    params![new_id, old_id],
+                )?;
+                conn.execute(
+                    "UPDATE entity_link SET from_id = ?1 WHERE from_id = ?2",
+                    params![new_id, old_id],
+                )?;
+                conn.execute(
+                    "UPDATE entity_link SET to_id = ?1 WHERE to_id = ?2",
+                    params![new_id, old_id],
+                )?;
+                conn.execute(
+                    "UPDATE bullet SET id = ?1 || ':' || position, entity_id = ?1 WHERE entity_id = ?2",
+                    params![new_id, old_id],
+                )?;
+            }
+
+            let rows: Vec<(String, String, Option<String>, String)> = {
+                let mut stmt = conn.prepare(
+                    "SELECT id, included_json, score_snapshot, presentation_json FROM selection",
+                )?;
+                let rows = stmt.query_map([], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()?
+            };
+            for (sel_id, included, snapshot, presentation) in rows {
+                let rewrite = |raw: &str| -> Option<String> {
+                    let mut v: Value = serde_json::from_str(raw).ok()?;
+                    rewrite_ids(&mut v, &map).then(|| v.to_string())
+                };
+                let included = rewrite(&included);
+                let presentation = rewrite(&presentation);
+                let snapshot = snapshot.as_deref().and_then(|s| rewrite(s));
+                if included.is_none() && presentation.is_none() && snapshot.is_none() {
+                    continue;
+                }
+                if let Some(j) = included {
+                    conn.execute(
+                        "UPDATE selection SET included_json = ?1 WHERE id = ?2",
+                        params![j, sel_id],
+                    )?;
+                }
+                if let Some(j) = presentation {
+                    conn.execute(
+                        "UPDATE selection SET presentation_json = ?1 WHERE id = ?2",
+                        params![j, sel_id],
+                    )?;
+                }
+                if let Some(j) = snapshot {
+                    conn.execute(
+                        "UPDATE selection SET score_snapshot = ?1 WHERE id = ?2",
+                        params![j, sel_id],
+                    )?;
+                }
+            }
+
+            // Raw JSON surgery on stored settings: no validation, so legacy values survive.
+            let raw: Option<String> = conn
+                .query_row(
+                    "SELECT value FROM meta WHERE key = 'library_settings'",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(raw) = raw {
+                if let Ok(mut settings) = serde_json::from_str::<Value>(&raw) {
+                    if let Some(overrides) = settings
+                        .pointer_mut("/presentation/skill_heading_overrides")
+                    {
+                        if rewrite_ids(overrides, &map) {
+                            conn.execute(
+                                "UPDATE meta SET value = ?1 WHERE key = 'library_settings'",
+                                params![settings.to_string()],
+                            )?;
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        Ok(report)
+    }
 }

@@ -20,6 +20,9 @@ use document::{build_document, load_profile};
 use typst::emit_typst;
 
 #[cfg(test)]
+mod phase3_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use ablebase_core::models::{
@@ -526,6 +529,7 @@ mod tests {
             require_evidence: true,
             max_skills_per_heading: Some(10),
             detect_duplicate_skills: true,
+            duplicate_skill_groups: vec![vec!["linux".into(), "linux administration".into()]],
             min_course_number: Some(3000),
             enforce_rules: true,
             ..Default::default()
@@ -834,6 +838,8 @@ mod tests {
         .unwrap();
 
         let sel = db.get_selection("selection/order").unwrap();
+        db.upsert_settings(&LibrarySettings::preset("tech-starter").unwrap())
+            .unwrap();
         let settings = db.get_settings().unwrap();
         let doc = build_document(
             &db,

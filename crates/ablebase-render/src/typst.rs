@@ -290,16 +290,28 @@ fn emit_credential_line(out: &mut String, entry: &CredentialEntry) {
     if let Some(d) = &date_suffix {
         line.push_str(&escape_typst(d));
     }
-    out.push_str(&format!("#text(size: 10pt)[{line}]\\\n"));
+    if !entry.bullets.is_empty() {
+        out.push_str(&format!(
+            "#text(size: 10pt)[{line}]\n#block(above: 3pt, below: 4pt)[#list({},)]\n\n",
+            typst_bullets(&entry.bullets)
+        ));
+    } else {
+        out.push_str(&format!("#text(size: 10pt)[{line}]\\\n"));
+    }
 }
 
 fn emit_education(out: &mut String, e: &EducationEntry, show_gpa: bool) {
     let institution = escape_typst(&e.institution);
     let loc = e.location.as_deref().map(escape_typst).unwrap_or_default();
-    let degree = e.degree.clone().unwrap_or_else(|| "Degree".into());
-    let mut degree_line = escape_typst(&degree);
-    if let Some(minor) = &e.minor {
-        degree_line.push_str(", Minor in ");
+    // Never invent a degree: omit the line when the library has none.
+    let degree = e.degree.as_deref().map(str::trim).filter(|d| !d.is_empty());
+    let minor = e.minor.as_deref().map(str::trim).filter(|m| !m.is_empty());
+    let mut degree_line = degree.map(escape_typst).unwrap_or_default();
+    if let Some(minor) = minor {
+        if !degree_line.is_empty() {
+            degree_line.push_str(", ");
+        }
+        degree_line.push_str("Minor in ");
         degree_line.push_str(&escape_typst(minor));
     }
     let grad_raw =
@@ -339,8 +351,13 @@ fn emit_education(out: &mut String, e: &EducationEntry, show_gpa: bool) {
         )
     };
 
+    let left = if degree_line.is_empty() {
+        left_org
+    } else {
+        format!("{left_org} \\\n    #emph[{degree_line}]")
+    };
     out.push_str(&format!(
-        "#block(breakable: false)[\n#grid(\n  columns: (1fr, auto),\n  align: (left, right),\n  [ {left_org} \\\n    #emph[{degree_line}] ],\n  [ {right} ]\n)\n]\n\n"
+        "#block(breakable: false)[\n#grid(\n  columns: (1fr, auto),\n  align: (left, right),\n  [ {left} ],\n  [ {right} ]\n)\n]\n\n"
     ));
 }
 

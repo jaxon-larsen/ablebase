@@ -55,6 +55,17 @@ impl Error {
         }
     }
 
+    /// Prefix the message of caller-facing errors (`InvalidParams` / `NotFound` / `Conflict`)
+    /// with `ctx` (e.g. `listings[3]`), preserving the error code. Other errors pass through.
+    pub fn with_context(self, ctx: &str) -> Self {
+        match self {
+            Self::InvalidParams(m) => Self::InvalidParams(format!("{ctx}: {m}")),
+            Self::NotFound(m) => Self::NotFound(format!("{ctx}: {m}")),
+            Self::Conflict(m) => Self::Conflict(format!("{ctx}: {m}")),
+            other => other,
+        }
+    }
+
     pub fn details(&self) -> Value {
         json!({})
     }

@@ -384,26 +384,43 @@ impl Db {
     ) -> Result<()> {
         let (kind, id) = infer_library_target(target)?;
         if kind == EntityKind::Profile {
-            let mut p = self.get_profile().unwrap_or(Profile {
-                id: "profile".into(),
-                full_name: "Candidate".into(),
-                headline: None,
-                email: None,
-                phone: None,
-                location: None,
-                links: serde_json::json!({}),
-                summary: None,
-                updated_at: String::new(),
-            });
-            if target == "profile" || target == "profile.full_name" {
-                p.full_name = new_text.to_string();
-            } else if target == "profile.summary" {
-                p.summary = Some(new_text.to_string());
-            } else {
+            let is_name = target == "profile" || target == "profile.full_name";
+            if !is_name && target != "profile.summary" {
                 return Err(Error::InvalidParams(format!(
                     "unsupported profile target: {target}"
                 )));
             }
+            // Never invent a name: a missing profile can only be created by naming it.
+            let mut p = match self.get_profile() {
+                Ok(p) => p,
+                Err(Error::NotFound(_)) if is_name => Profile {
+                    id: "profile".into(),
+                    full_name: String::new(),
+                    headline: None,
+                    email: None,
+                    phone: None,
+                    location: None,
+                    links: serde_json::json!({}),
+                    summary: None,
+                    updated_at: String::new(),
+                },
+                Err(Error::NotFound(_)) => {
+                    return Err(Error::InvalidParams(
+                        "no profile yet: set the profile name before editing its summary".into(),
+                    ));
+                }
+                Err(e) => return Err(e),
+            };
+            if is_name {
+                p.full_name = new_text.to_string();
+            } else {
+                p.summary = Some(new_text.to_string());
+            }
+            let mut entity = Entity::Profile(p);
+            self.validate_entity(&mut entity)?;
+            let Entity::Profile(p) = entity else {
+                unreachable!("validate_entity keeps the entity kind");
+            };
             self.upsert_profile(p)?;
             return Ok(());
         }
@@ -419,6 +436,8 @@ impl Db {
         }
         let mut entity = self.get_entity(kind, id)?;
         entity.set_primary_text(new_text.to_string())?;
+        // Same blank / newline / length rules as `entity.upsert`.
+        self.validate_entity(&mut entity)?;
         self.upsert_entity(entity)?;
         Ok(())
     }

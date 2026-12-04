@@ -197,6 +197,13 @@
     }
   });
 
+  /** Required text field: refuse blank input instead of inventing placeholder text. */
+  function required(s: string | undefined, label: string): string {
+    const t = (s ?? "").trim();
+    if (!t) throw new Error(`${label} is required.`);
+    return t;
+  }
+
   function opt(s: string): string | null {
     const t = s.trim();
     return t ? t : null;
@@ -211,7 +218,7 @@
     if (kind === "profile") {
       return {
         id: "profile",
-        full_name: form.full_name.trim() || "Candidate",
+        full_name: required(form.full_name, "Full name"),
         headline: opt(form.headline),
         email: opt(form.email),
         phone: opt(form.phone),
@@ -234,7 +241,8 @@
         form.institution ||
         form.organization ||
         form.full_name ||
-        "item";
+        "";
+      if (!label.trim()) throw new Error("A name is required.");
       id = newEntityId(kind, label);
       form.id = id;
     }
@@ -244,8 +252,8 @@
     if (kind === "experience") {
       return {
         ...common,
-        title: form.title.trim() || "Role",
-        organization: form.organization.trim() || "Organization",
+        title: required(form.title, "Title"),
+        organization: required(form.organization, "Organization"),
         location: opt(form.location),
         start_date: opt(form.start_date),
         end_date: opt(form.end_date),
@@ -256,7 +264,7 @@
     if (kind === "education") {
       return {
         ...common,
-        institution: form.institution.trim() || "Institution",
+        institution: required(form.institution, "Institution"),
         location: opt(form.location),
         degree: opt(form.degree),
         minor: opt(form.minor),
@@ -269,7 +277,7 @@
     if (kind === "project") {
       return {
         ...common,
-        name: form.name.trim() || "Project",
+        name: required(form.name, "Name"),
         project_type: opt(form.project_type),
         status: opt(form.status),
         date: opt(form.date),
@@ -282,7 +290,7 @@
       const parsedYears = form.years.trim() ? Number(form.years) : NaN;
       return {
         ...common,
-        name: form.name.trim() || "Skill",
+        name: required(form.name, "Name"),
         category: opt(form.category),
         skill_kind: form.skill_kind.trim() || "skill",
         years: Number.isFinite(parsedYears) ? parsedYears : null,
@@ -293,7 +301,7 @@
     if (kind === "award") {
       return {
         ...common,
-        name: form.name.trim() || "Award",
+        name: required(form.name, "Name"),
         issuer: opt(form.issuer),
         date: opt(form.date),
         notes: opt(form.notes),
@@ -302,8 +310,8 @@
     if (kind === "class") {
       return {
         ...common,
-        code: form.code.trim() || "CS 1000",
-        name: form.name.trim() || "Course",
+        code: required(form.code, "Course code"),
+        name: required(form.name, "Course name"),
         semester: opt(form.semester),
         institution: opt(form.institution),
         notes: opt(form.notes),
@@ -312,7 +320,7 @@
     if (kind === "publication") {
       return {
         ...common,
-        title: form.title.trim() || "Publication",
+        title: required(form.title, "Title"),
         pub_type: opt(form.pub_type),
         venue: opt(form.venue),
         date: opt(form.date),
@@ -323,7 +331,7 @@
     }
     return {
       ...common,
-      name: form.name.trim() || "Certification",
+      name: required(form.name, "Name"),
       issuer: opt(form.issuer),
       date: opt(form.date),
       expires: opt(form.expires),
@@ -353,7 +361,7 @@
       });
       onsaved(got);
     } catch (e) {
-      error = String(e);
+      error = e instanceof Error ? e.message : String(e);
     } finally {
       busy = false;
     }

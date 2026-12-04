@@ -5,6 +5,7 @@
     api,
     buildResume,
     encodeSelectionId,
+    ensureEmbedPreflight,
     FILE_KIND_LABELS,
     libraryInfo,
     resumeTitle,
@@ -88,8 +89,22 @@
       return;
     }
     busy = true;
-    status = "Selecting evidence for your resume…";
+    let preflightWarning = "";
     try {
+      if (mode === "job") {
+        // Warm the embedding model here (first run may download) instead of mid-build. A
+        // failure (e.g. offline) does not block: low-fit JDs fall back to general ranking,
+        // and scoring itself reports a clear error if embeddings are truly required.
+        status = "Preparing the ranking model (the first run downloads it)…";
+        try {
+          await ensureEmbedPreflight();
+        } catch (e) {
+          preflightWarning = `Ranking model unavailable (${String(e)}); continuing without it.`;
+        }
+      }
+      status = preflightWarning
+        ? `${preflightWarning} Selecting evidence for your resume…`
+        : "Selecting evidence for your resume…";
       const label = name.trim() || (mode === "general" ? "Comprehensive resume" : null);
       const id = newEntityId("job", label || [company.trim(), title.trim()].filter(Boolean).join("-") || "resume");
       const enforceOverride = !hasLibraryRules
@@ -115,7 +130,7 @@
       });
       await goto(`/resume/${encodeSelectionId(built.selection_id)}`);
     } catch (e) {
-      error = String(e);
+      error = preflightWarning ? `${String(e)} — ${preflightWarning}` : String(e);
       status = "";
       void loadSaved();
     } finally {
@@ -184,7 +199,7 @@
         {#if hasLibraryRules}
           <label class="rule-toggle">
             <input type="checkbox" bind:checked={enforceRules[mode]} disabled={busy || loadingDefaults} />
-            <span>Strict rules: fail on violations and apply skill heading caps (course level and evidence always apply)</span>
+            <span>Strict rules: treat validate findings as errors (heading caps apply whenever set; course level and evidence always apply)</span>
           </label>
         {/if}
       </details>

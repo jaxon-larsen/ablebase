@@ -162,6 +162,7 @@ fn emit_credential_line(paragraphs: &mut Vec<Paragraph>, entry: &CredentialEntry
         runs.push(TextRun::new(&d, None));
     }
     push_line(paragraphs, ParagraphKind::Body, runs);
+    word_bullets(paragraphs, &entry.bullets);
 }
 
 fn emit_education(paragraphs: &mut Vec<Paragraph>, e: &EducationEntry, show_gpa: bool) {

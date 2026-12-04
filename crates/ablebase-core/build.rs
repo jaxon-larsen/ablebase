@@ -1,7 +1,10 @@
 //! Locate / download Microsoft's ONNX Runtime shared library for ort `load-dynamic`.
 //!
-//! Cache layout (matches `embed.rs`): `<cache>/ablebase/onnxruntime/<ver>/<lib>` where `<cache>` is
-//! `%LOCALAPPDATA%`, else `$XDG_CACHE_HOME`, else `$HOME/.cache`.
+//! Fixed install destination (matches `embed.rs`): `<cache>/ablebase/onnxruntime/<ORT_VERSION>/<lib>`
+//! where `<cache>` is `%LOCALAPPDATA%`, else `$XDG_CACHE_HOME`, else `$HOME/.cache`. The runtime is
+//! installed there and nowhere else; it is never copied next to build outputs. After a successful
+//! install the downloaded `.nupkg`, the `.zip` copy, and the `extract/` scratch directory are
+//! deleted, and sibling version directories other than `<ORT_VERSION>` are pruned.
 //!
 //! - Windows: downloads `runtimes/win-x64/native/onnxruntime.dll` from the NuGet package.
 //! - Linux:   `runtimes/linux-x64|linux-arm64/native/libonnxruntime.so`.
@@ -105,7 +108,7 @@ fn main() {
         return;
     };
 
-    copy_beside_outputs(&lib, plat.lib);
+    cleanup_cache(&cache);
     println!("cargo:rustc-env=ABLEBASE_ORT_DLL={}", lib.display());
 }
 
@@ -133,20 +136,50 @@ fn cache_dir() -> PathBuf {
     base.join("ablebase").join("onnxruntime").join(ORT_VERSION)
 }
 
-/// Copy beside build outputs so `cargo run` / tests can find the library next to the binary.
-fn copy_beside_outputs(lib: &Path, name: &str) {
-    let Ok(out_dir) = env::var("OUT_DIR") else {
+/// Remove download leftovers from the version directory and prune stale version directories
+/// (`.../onnxruntime/<other-version>`). Best effort: a library that is still loaded (Windows)
+/// or a read-only directory is simply left alone.
+fn cleanup_cache(cache: &Path) {
+    remove_download_artifacts(cache);
+    let Some(root) = cache.parent() else {
         return;
     };
-    // OUT_DIR is .../target/<profile>/build/ablebase-core-xxx/out; walk up to target/<profile>.
-    let mut profile_dir = PathBuf::from(&out_dir);
-    for _ in 0..3 {
-        profile_dir.pop();
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let looks_like_version = name
+            .to_str()
+            .is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()));
+        if path.is_dir() && looks_like_version && name != std::ffi::OsStr::new(ORT_VERSION) {
+            let _ = fs::remove_dir_all(&path);
+        }
     }
-    let _ = fs::copy(lib, profile_dir.join(name));
-    let _ = fs::copy(lib, profile_dir.join("deps").join(name));
 }
 
+/// Delete the nupkg, the zip copy used for `Expand-Archive`, and the extraction scratch dir.
+fn remove_download_artifacts(cache: &Path) {
+    let _ = fs::remove_file(cache.join(format!("Microsoft.ML.OnnxRuntime.{ORT_VERSION}.nupkg")));
+    let _ = fs::remove_file(cache.join("ort.zip"));
+    let _ = fs::remove_dir_all(cache.join("extract"));
+}
+
+/// Copy `src` to `dest` via a temp file + rename so a half-written library is never visible.
+fn install_runtime(src: &Path, dest: &Path) -> Result<(), String> {
+    let tmp = dest.with_extension("tmp");
+    fs::copy(src, &tmp).map_err(|e| e.to_string())?;
+    if let Err(e) = fs::rename(&tmp, dest) {
+        // Windows cannot rename over an existing file in some cases; fall back to replace.
+        let _ = fs::remove_file(dest);
+        if fs::rename(&tmp, dest).is_err() {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.to_string());
+        }
+    }
+    Ok(())
+}
 fn search_system(plat: &Platform) -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     match plat.os {
@@ -270,9 +303,10 @@ fn download_ort(plat: &Platform, cache: &Path) -> Result<(), String> {
     if !src.is_file() {
         return Err(format!("{} not found in nupkg ({})", plat.lib, src.display()));
     }
-    fs::copy(&src, cache.join(plat.lib)).map_err(|e| e.to_string())?;
-    let _ = fs::remove_dir_all(&extract);
-    Ok(())
+    let installed = install_runtime(&src, &cache.join(plat.lib));
+    // Always drop the nupkg / zip / extract scratch, whether or not the install succeeded.
+    remove_download_artifacts(cache);
+    installed
 }
 
 /// Extract a single entry from the nupkg (zip) using whichever tool is available.

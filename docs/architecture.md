@@ -77,7 +77,7 @@ Opening or creating a library in Desktop updates `state.json`.
 
 Settings resolve **later wins**:
 
-1. **Neutral built-in defaults** (fresh databases without `library_settings`)
+1. **Neutral built-in defaults** (fresh databases without `library_settings`): flat `Skills` heading, slim `stop_terms`, empty `umbrella_clouds`
 2. **Per-library `LibrarySettings`** inside `library.db` (`settings.get` / `settings.set` / `settings.preset` / Desktop **Settings**)
 3. **Per-selection `presentation_json`** (draft layout chosen in Desktop or `resume.edit` scope `once`) + per-selection page target (Desktop or `--pages`)
 
@@ -93,28 +93,44 @@ Settings resolve **later wins**:
 | `render` | `accent_color` | hex `#RRGGBB` | `"#0B57D0"` | Link highlight color |
 | `presentation` | `section_order` | string[] | education → skills → experience → projects → publications → classes → certifications → awards | Section order |
 | `presentation` | `section_titles` | map<section, string> | `{}` | Custom section heading overrides |
-| `presentation` | `skill_headings` | string[] | `["Languages", "Libraries", "Tools", "Platforms", "Other"]` | Allowed resume skill headings |
-| `presentation` | `category_map` | map<category, heading> | `{}` | Maps `skill.category` → heading (else case-insensitive match or `"Other"`) |
+| `presentation` | `skill_headings` | string[] | `["Skills"]` (flat) | Allowed resume skill headings. `tech-starter` seeds `["Languages", "Libraries", "Tools", "Platforms", "Other"]` |
+| `presentation` | `category_map` | map<category, heading> | `{}` | Maps `skill.category` → heading (else case-insensitive match, `"Other"` if configured, or the last heading) |
 | `presentation` | `skill_heading_overrides` | map<skill_id, heading> | `{}` | Permanent per-skill heading overrides |
 | `presentation` | `show_project_type` | bool | `false` | Show `project_type` under project title |
 | `presentation` | `show_gpa` | bool | `true` | Show GPA on education entries (stored text; no auto `/ 4.0`) |
-| `presentation` | `min_skills` / `max_skills` | usize / Option | `10` / `16` | Skills section pack/fit bounds |
+| `presentation` | `min_skills` / `max_skills` | usize / Option | `10` / `16` | Skills section pack/fit bounds. Pack **reserves** `min_skills` of budget and then **tops up** to it from the remaining eligible skills in score order (zero scores allowed; rule gates and budget still apply). If it still falls short, `PackOutput.warnings` / `BuildReport.warnings` carry a note. `max_skills` is ignored above 2 pages |
 | `scoring` | `aliases` | map<string, string> | `{}` | Canonical synonym map |
-| `scoring` | `stop_terms` | string[] | built-in defaults | JD/vocab tokens ignored for match + missing reports |
+| `scoring` | `stop_terms` | string[] | slim neutral list (articles + HR boilerplate) | JD/vocab tokens ignored for match + missing reports. `tech-starter` adds role/domain stops (`data`, `software`, …) |
 | `scoring` | `embedding_model` | string | `all-MiniLM-L6-v2-q` | Allowlisted MiniLM id (lazy download) |
 | `scoring` | `embed_weight_pct` / `sparse_blend_pct` | 0..=100 | `30` / `50` | Hybrid embed weight; sparse→general blend |
-| `scoring` | `semantic_only_floor_pct` / `semantic_only_ceiling_pct` | 0..=100 | `35` / `18` | Zero-lexical promote floor / score ceiling |
-| `scoring` | `sparse_fade_pcts` | `[u8; 3]` | `[100, 60, 30]` | Sparse→general fade at 0 / 1 / 2 direct skill hits |
+| `scoring` | `semantic_only_floor_pct` / `semantic_only_ceiling_pct` | 0..=100 | `35` / `18` | Zero-lexical promote floor / score ceiling (`floor >= ceiling`) |
+| `scoring` | `sparse_fade_pcts` | `[u8; 3]` | `[100, 60, 30]` | Sparse→general fade at 0 / 1 / 2 direct skill hits (non-increasing) |
+| `scoring` | `lexical_fit_threshold` | 0..=40 | `1` | Min direct skill-name weight sum; below → general-mode ranking (`0` disables) |
 | `scoring` | `embedding_checksum` | hex \| null | built-in pin | Expected SHA-256 of model weights |
-| `scoring` | `downrank_soft_roles` / `downranked_tags` / `soft_markers` / `technical_jd_markers` / `boost_rules` | legacy | inert | Retained for settings/API compatibility; scoring ignores them |
 | `scoring` | `common_missing_terms` | string[] | `[]` | Diagnostic watchlist for `missing_critical_terms` |
 | `rules` | `require_evidence` | bool | `false` | Skills need library `entity_link` evidence (pack always gates) |
-| `rules` | `skill_link_mode` | deprecated | `"off"` | Migrates to `require_evidence` on normalize |
-| `rules` | `max_skills_per_heading` | integer \| null | `null` | Cap skills per resolved heading in `pack`/`validate` when `enforce_rules` is on |
-| `rules` | `max_umbrella_skills` / `umbrella_clouds` | usize / string[] | `3` / `aws,azure,gcp` | Cap indirect cloud-family skills when heading caps apply |
+| `rules` | `max_skills_per_heading` | integer \| null | `null` | Cap skills per resolved heading. Applies in `pack`/`fit` **whenever set** (including `enforce_rules=false`, Comprehensive, and `page_target > 2`); `validate` always reports overflow |
+| `rules` | `max_umbrella_skills` / `umbrella_clouds` | usize / string[] | `3` / `[]` (tech-starter: aws,azure,gcp) | Cap indirect cloud-family skills per family. Active whenever `umbrella_clouds` is non-empty (independent of heading caps and `enforce_rules`) |
 | `rules` | `detect_duplicate_skills` | bool | `false` | Flag overlapping skills using `duplicate_skill_groups` + aliases |
 | `rules` | `min_course_number` | integer \| null | `null` | Drop/flag non-pinned classes below course number |
 | `rules` | `duplicate_skill_groups` | string[][] | `[]` | Editable groups of equivalent skill names |
-| `rules` | `enforce_rules` | bool | `false` | Strict validate / `require_ok`; also enables pack heading caps / umbrella |
+| `rules` | `enforce_rules` | bool | `false` | Strict validate / `require_ok` only (issues become errors). It no longer toggles any pack gate |
 
+Removed keys: `scoring.downrank_soft_roles` / `downranked_tags` / `soft_markers` / `technical_jd_markers` / `boost_rules` (never applied) and `scoring.embedding_model_path` (custom ONNX paths are unsupported) are ignored when stored settings load and rejected by `settings.set` / `settings.patch`. A stored `rules.skill_link_mode` of `library` or `selection` still migrates to `require_evidence: true` on load; the key itself is no longer serialized or accepted on write.
+
+### Settings versions & migration
+
+`settings_version` is `2` (`LIBRARY_SETTINGS_VERSION`). Version `1` libraries implicitly meant the tech defaults whenever `presentation.skill_headings`, `scoring.stop_terms`, or `rules.umbrella_clouds` were omitted from the stored JSON. When a library opens (and when an older backup `.zip` is imported), any stored settings with an older `settings_version`, or with one of those three keys missing, are migrated **before** the neutral defaults apply: the missing keys are materialized as the previous tech defaults (`Languages / Libraries / Tools / Platforms / Other`, the tech-starter stop terms, and `aws` / `azure` / `gcp`), `settings_version` is bumped to `2`, and the upgraded settings are written back once by the open-time migration (`settings.get` and other reads never write). Explicit values (including empty lists) are never overwritten, so existing libraries resolve the same headings, stops, and umbrella caps as before. Only brand-new libraries (no `library_settings` row) get the neutral defaults. Settings with a newer `settings_version` than the binary supports are rejected.
+
+### Per-resume field overrides
+
+`selection.presentation.fields` is a map keyed `{entity_id}/{field}`; renderers resolve the override before formatting and never touch the library row. Currently `education/<id>/graduation` is honored (the value still passes through the month/year and `Expected …` formatting; an empty string hides the date on that resume). Set it with `resume.edit` (`scope: "once"`, `field: "field_override"`, `target: "education/bs/graduation"`, `text: "Dec 2028"`) and clear it with `field: "clear_field_override"`.
+
+### Awards & certifications detail
+
+Awards and certifications render library **bullets** that are in `included.bullets` as a list under the entry (PDF and Word). Library `notes` are private commentary and never print on a resume; add a bullet for any detail that should appear.
+
+### Skill-id migration on open
+
+Opening a library rewrites legacy skill ids (mixed case or non-ASCII) to lowercase ASCII slugs and updates every reference. Before the first rewrite, a file-backed library is snapshotted to `<db file>.bak-id-migrate` (written once; an existing snapshot is kept). A rename whose target id already exists, or two legacy ids that map to the same slug, is skipped rather than merged: the library still opens, the affected skills keep their legacy ids, and the reason is reported in `Db::migration_warnings()` (printed to stderr by the CLI and returned as `migration_warnings` by the desktop `library_info` command). Rename or delete one of the colliding skills and reopen to finish the migration.
 `settings.preset` supports `"neutral"` and `"tech-starter"` through the JSON API. Desktop **Settings** exposes paper size, ranking/embedding controls, and full-library `.zip` backup and restore. Use `embed.preflight` / `embed.status` to check the pinned MiniLM model. Full backups include saved jobs, selections, and library settings.

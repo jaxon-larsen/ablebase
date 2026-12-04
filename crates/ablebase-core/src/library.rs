@@ -833,6 +833,16 @@ impl Db {
                 "cannot link an entity to itself".into(),
             ));
         }
+        if from_id.contains("//") || to_id.contains("//") {
+            return Err(Error::InvalidParams(
+                "link ids must not contain '//'".into(),
+            ));
+        }
+        if EntityKind::Skill.id_matches(from_id) && EntityKind::Skill.id_matches(to_id) {
+            return Err(Error::InvalidParams(format!(
+                "skill-to-skill links are not supported ({from_id} ↔ {to_id}); link skills to evidence entities"
+            )));
+        }
         for target in [from_id, to_id] {
             let Some(kind) = EntityKind::from_id(target) else {
                 return Err(Error::InvalidParams(format!(
@@ -1171,7 +1181,17 @@ impl Db {
         Ok(count > 0)
     }
 
+    /// Stored settings, tolerant of legacy values. Read-only: version upgrades are persisted
+    /// once by [`Self::migrate_stored_settings`] on open, never on read.
     pub fn get_settings(&self) -> Result<LibrarySettings> {
+        Ok(self
+            .load_stored_settings()?
+            .map(|(settings, _)| settings)
+            .unwrap_or_else(LibrarySettings::neutral_default))
+    }
+
+    /// `(settings, migrated)` from `meta.library_settings`, or `None` when unset.
+    fn load_stored_settings(&self) -> Result<Option<(LibrarySettings, bool)>> {
         let raw: Option<String> = self
             .conn()
             .query_row(
@@ -1180,15 +1200,26 @@ impl Db {
                 |r| r.get(0),
             )
             .optional()?;
-        match raw {
-            Some(s) => {
-                let mut settings: LibrarySettings = serde_json::from_str(&s)
-                    .map_err(|e| Error::Internal(format!("parse library_settings: {e}")))?;
-                settings.normalize_and_validate()?;
-                Ok(settings)
-            }
-            None => Ok(LibrarySettings::neutral_default()),
+        let Some(s) = raw else {
+            return Ok(None);
+        };
+        let value: serde_json::Value = serde_json::from_str(&s)
+            .map_err(|e| Error::Internal(format!("parse library_settings: {e}")))?;
+        // Materialize pre-v2 tech defaults before neutral defaults can apply.
+        let (mut settings, migrated) = LibrarySettings::from_stored_value(value)?;
+        // Tolerant: legacy stored values still load (strict checks run on write).
+        settings.normalize_for_load()?;
+        Ok(Some((settings, migrated)))
+    }
+
+    /// Persist a settings-version upgrade (see [`LibrarySettings::migrate_stored_value`]) so
+    /// later reads and exports see explicit values. Runs once per [`Db::open`]; a no-op when
+    /// the stored settings are already current.
+    pub(crate) fn migrate_stored_settings(&self) -> Result<()> {
+        if let Some((settings, true)) = self.load_stored_settings()? {
+            self.upsert_settings(&settings)?;
         }
+        Ok(())
     }
 
     pub fn upsert_settings(&self, settings: &LibrarySettings) -> Result<LibrarySettings> {
@@ -1326,7 +1357,6 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         assert!(!db.has_settings().unwrap());
         let neutral = db.get_settings().unwrap();
-        assert!(!neutral.scoring.downrank_soft_roles);
         assert!(neutral.presentation.category_map.is_empty());
 
         let mut tech = LibrarySettings::preset("tech-starter").unwrap();

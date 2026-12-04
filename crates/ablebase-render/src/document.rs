@@ -9,7 +9,7 @@ use ablebase_core::models::{
     Profile,
 };
 use ablebase_core::presentation::{
-    is_hidden, resolve_section_order, resolve_section_title, resolve_show_project_type,
+    is_hidden, resolve_field, resolve_section_order, resolve_section_title, resolve_show_project_type,
     resolve_skill_heading, resolve_text, SKILL_HEADINGS,
 };
 use ablebase_core::timeutil::now_iso;
@@ -135,6 +135,9 @@ pub struct CredentialEntry {
     pub name: String,
     pub issuer: Option<String>,
     pub date: Option<String>,
+    /// Library bullets selected for this entry (`included.bullets`), in position order.
+    /// Library `notes` are private commentary and never print.
+    pub bullets: Vec<DocumentBlock>,
 }
 
 #[derive(Debug, Clone)]
@@ -147,7 +150,8 @@ pub struct ClassEntry {
 pub(crate) fn load_profile(db: &Db) -> Profile {
     db.get_profile().unwrap_or(Profile {
         id: "profile".into(),
-        full_name: "Candidate".into(),
+        // Never invent a name: a library without a profile renders with an empty header.
+        full_name: String::new(),
         headline: None,
         email: None,
         phone: None,
@@ -523,6 +527,10 @@ fn build_education_section(
     for e in &edu {
         let inst = resolve_text(presentation, &e.id, &e.institution).to_string();
         push_block(map, &e.id, "entity", "education", &inst);
+        // Per-resume override (`education/<slug>/graduation`) wins over the library row, which
+        // is never modified; the result still goes through `format_education_graduation`.
+        let graduation = resolve_field(presentation, &e.id, "graduation", e.graduation.as_deref())
+            .map(str::to_owned);
         entries.push(EducationEntry {
             id: e.id.clone(),
             institution: inst,
@@ -530,7 +538,7 @@ fn build_education_section(
             degree: e.degree.clone(),
             minor: e.minor.clone(),
             gpa: e.gpa.clone(),
-            graduation: e.graduation.clone(),
+            graduation,
             status: e.status.clone(),
         });
     }
@@ -703,6 +711,21 @@ fn build_projects_section(
     Some(ResumeSection::Projects { title, entries })
 }
 
+/// Selected library bullets under a certification/award, appended to the document map.
+/// Library `notes` are private commentary and are never rendered.
+fn credential_detail(
+    included: &Included,
+    entity_id: &str,
+    db: &Db,
+    presentation: &PresentationOverrides,
+    section: &str,
+    map: &mut Vec<DocumentBlock>,
+) -> Vec<DocumentBlock> {
+    let bullets = bullets_for(included, entity_id, db, presentation, section);
+    map.extend(bullets.iter().cloned());
+    bullets
+}
+
 fn build_certs_section(
     db: &Db,
     included: &Included,
@@ -725,11 +748,13 @@ fn build_certs_section(
     for c in &certs {
         let name = resolve_text(presentation, &c.id, &c.name).to_string();
         push_block(map, &c.id, "entity", "certifications", &name);
+        let bullets = credential_detail(included, &c.id, db, presentation, "certifications", map);
         entries.push(CredentialEntry {
             id: c.id.clone(),
             name,
             issuer: c.issuer.clone(),
             date: c.date.clone(),
+            bullets,
         });
     }
     Some(ResumeSection::Certifications { title, entries })
@@ -851,11 +876,13 @@ fn build_awards_section(
     for a in &awards {
         let name = resolve_text(presentation, &a.id, &a.name).to_string();
         push_block(map, &a.id, "entity", "awards", &name);
+        let bullets = credential_detail(included, &a.id, db, presentation, "awards", map);
         entries.push(CredentialEntry {
             id: a.id.clone(),
             name,
             issuer: a.issuer.clone(),
             date: a.date.clone(),
+            bullets,
         });
     }
     Some(ResumeSection::Awards { title, entries })
