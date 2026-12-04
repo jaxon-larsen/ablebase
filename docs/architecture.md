@@ -6,7 +6,8 @@ Ablebase is a **local evidence library** and **tailored resume builder**:
 - **Entity identity (`ablebase-core::entity`):** `EntityKind::from_id` / `id_matches`, `BulletRef` (`entity:position`), and `Entity` primary/scoring text — one seam for kind↔prefix ladders used by API, scoring, pack, and render.
 - **Persistence:** `Db::record_render` owns the `render` table; `conn()` is crate-private. Job/selection lists live in `library.rs` with shared row mappers.
 - **Rules (`RuleContext`):** One load from `LibrarySettings` + selection presentation drives pack gates, fit prune/fill, and `validate` / `require_ok` so the three paths agree.
-- **Scoring (`ablebase-core`):** Keyword tiers + low-weight local MiniLM (fail-closed for tailored runs; lazy download). Settings own stop terms, model choice, and sparse blend ([scoring.md](scoring.md)).
+- **Matching (`ablebase-core::matching`):** One word-boundary matcher; skill `aliases` / `case_sensitive` / `needs_context` flags; the `match` proposal and `resolve_confirmed_skills` that every build goes through ([scoring.md](scoring.md#matching)).
+- **Scoring (`ablebase-core`):** Keyword tiers over the confirmed skill set + low-weight local MiniLM (fail-closed for tailored runs; lazy download). Settings own stop terms, model choice, and sparse blend ([scoring.md](scoring.md)).
 - **Packer (`ablebase-optimize`):** Calibrated greedy page-budget selection emitting `selection` rows; eligibility gates always apply ([packer.md](packer.md)).
 - **Render (`ablebase-render`):** Builds a format-neutral `ResumeDocument` once (`document`), then sinks to Typst PDF/SVG (`typst`) and OOXML DOCX (`docx`); `fit` owns closed-loop page fitting and `output` owns public render entry points. Word determines DOCX pagination. Does not invent content (e.g. GPA scale).
 - **Automation (`ablebase-cli`):** JSON stdin/stdout API plus thin subcommand wrappers ([cli.md](cli.md)).
@@ -37,7 +38,7 @@ flowchart TB
   Rend --> Core
 ```
 
-- **Build (`ablebase-build`):** Shared `build_resume` orchestration — job resolve/upsert, pack, optional PDF fit, dropped/trimmed merge — used by Desktop and CLI. Also owns unified JSON protocol dispatch (`handle_request` / `dispatch`) for `pack`, `render`, `site.export`, plus core commands.
+- **Build (`ablebase-build`):** Shared `build_resume` orchestration — job resolve/upsert, skill confirmation (`accept_matches` / `confirmed_skills`, see [cli.md](cli.md#match-confirm-pack)), pack, optional PDF fit, dropped/trimmed merge — used by Desktop and CLI. Also owns unified JSON protocol dispatch (`handle_request` / `dispatch`) for `pack`, `render`, `site.export`, plus core commands.
 - **Protocol (`ablebase-core::command`):** Typed `Command` + params (`PackParams`, `RenderParams`, …). CLI JSON and Tauri `api` share one dispatch path.
 - **Desktop seams:** `entity.kinds` form descriptors; `selection.evidence` / `selection.apply_evidence` (eligibility + pin coupling); `skill.set_heading` (used by `EntityForm`) and `settings.patch` (partial settings updates).
 

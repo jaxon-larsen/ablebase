@@ -25,7 +25,7 @@ Deterministic, no-LLM relevance scoring of library evidence against a job descri
 | `semantic_only_ceiling_pct` | `18` | Cap ×100 on promoted zero-lexical scores (default → `0.18`). |
 | `sparse_blend_pct` | `50` | `0..=100`; when few skills are named in the JD, blends `w = sparse_blend_pct/100 × fade` of the general-mode skill ranking. Direct lexical hits are never modified. |
 | `sparse_fade_pcts` | `[100, 60, 30]` | Fade percents at `0 / 1 / 2` direct skill-name hits (`3+` → `0`). |
-| `lexical_fit_threshold` | `1` | Minimum sum of direct skill-name passage weights to keep tailored ranking. Below this (after aliases), scoring falls back to general-mode order. `0` disables the gate. |
+| `lexical_fit_threshold` | `1` | Minimum sum of confirmed direct-skill passage weights to keep tailored ranking. Below this (after aliases and confirmation), scoring falls back to general-mode order. `0` disables the gate. |
 | `embedding_model` | `all-MiniLM-L6-v2-q` | Allowlisted model id (`all-MiniLM-L6-v2-q`, `all-MiniLM-L6-v2`, `all-MiniLM-L12-v2`). |
 | `embedding_checksum` | built-in pin for default model | Expected SHA-256 (hex) of model weights; unset uses the built-in pin for the default model. |
 ### Rules settings (pack / validate gates)
@@ -38,8 +38,8 @@ Deterministic, no-LLM relevance scoring of library evidence against a job descri
 
 ## Vocabulary & Passage Weighting
 
-1. Collect all entity `keywords`, skill names, skill keywords, and certification names (lowercased), normalized via `settings.scoring.aliases` (e.g. `js` → `javascript`, `k8s` → `kubernetes`).
-2. Drop noise stop words; retain 1-character tokens only when allowlisted (`SHORT_ALLOW`: `c`, `go`, `r`, `ai`, `ml`, `ui`, `ux`).
+1. Collect all entity `keywords`, skill names, skill keywords, and certification names (lowercased), normalized via `settings.scoring.aliases` plus each skill's own `aliases` (e.g. `js` → `javascript`, `k8s` → `kubernetes`). Library `scoring.aliases` win when both define the same alias.
+2. Drop `stop_terms` and 1-character keywords. Skill names are explicit vocabulary and skip the length rule, so a skill named `R` or `C` still matches (subject to its flags, below).
 3. Split JD into passages (`\n`, `;`, `. `) and assign passage weight:
 
 | Priority | Weight | Triggers |
@@ -48,7 +48,37 @@ Deterministic, no-LLM relevance scoring of library evidence against a job descri
 | `preferred` | 2 | Short headings with `preferred qualifications`, `desired qualifications`, `nice to have` / `nice-to-have`; or lines starting with `preferred` / `bonus` / `desired` / `nice to have` |
 | `context` | 1 | Short `responsibilities` / `what you` / `about` / `benefits` headings, otherwise default |
 
-Term JD weight = max weight across passages containing a word-boundary/alias match (treating `&` and 1-char separators like `-`/`.`/`'` properly so `R&D` does not match `R`, while normalizing phrases such as `"amazon web services"` → `aws`).
+Term JD weight = max weight across passages containing a word-boundary/alias match (normalizing phrases such as `"amazon web services"` → `aws`). Skill names go through the flag-aware skill matcher below; other vocabulary terms use the plain word-boundary matcher.
+
+<a id="matching"></a>
+## Matching
+
+`crates/ablebase-core/src/matching.rs` owns JD ↔ vocabulary matching. There is one matcher for every term and no per-term engine rules: ambiguity for short words such as `Go`, `AI`, `R`, or `C` lives in skill data plus user confirmation.
+
+**Word boundaries (all terms).** A hit needs a non-alphanumeric neighbor on both sides. `&` between letters joins a word (`R&D` does not name `R`). A term ending in a letter or digit rejects a following `+` / `#` (`C` does not match `C++` or `C#`). Terms of 1–2 characters also reject hyphen / dot / apostrophe compounds (`go-to`, `AI-FOO`, `x.r`). Matching is case-insensitive unless a skill sets `case_sensitive`.
+
+**Skill flags** (on each skill entry; see [schema.md](schema.md)):
+
+| Flag | Effect |
+|---|---|
+| `aliases` | Extra JD spellings for this skill (e.g. `K8s`, `Golang`). Merged with `scoring.aliases`. |
+| `case_sensitive` | The name and the skill's own `aliases` match only with the exact case written (`Go` matches `Go`, not `go`). Library `scoring.aliases` stay case-insensitive. |
+| `needs_context` | Neighbor words; a hit counts only when one appears within 40 characters of it (e.g. `R` with `statistics`, `statistical`). |
+| `exclude` | Never proposed and never scored. |
+
+A skill whose spelling appears in the JD but whose flags reject every occurrence is **unresolved**: it is reported in the match proposal with the reason, and it does not count unless confirmed. Wrong matches cost a click (uncheck) or a flag edit, never a code change. Embeddings never decide whether a word names a skill.
+
+<a id="confirmation"></a>
+### Confirmation and fit
+
+Build is match → confirm → pack ([cli.md](cli.md#match-confirm-pack)). The confirmed skill ids replace the matcher's own verdicts for scoring:
+
+- Each confirmed skill is a **direct hit** at its strongest passage weight. A confirmed unresolved skill uses the weight of its rejected occurrence. A hand-added skill absent from the JD counts as `required` (weight 4) and is listed in `required_skills`.
+- A matched skill left unconfirmed stops counting as a JD term, so it no longer lifts entities or bullets through `wanted` terms (unless another confirmed skill shares its canonical name).
+- `lexical_fit_threshold` runs on the confirmed direct-hit weights. Confirming nothing on a tailored job therefore falls back to general-mode ranking; hand-adding skills can lift a weak posting back above the gate. Fit is still lexical: confirmation never lets embeddings decide general vs tailored.
+- With no confirmation given, `score` and `pack` confirm exactly the `matched` list (Accept all).
+
+The stored `selection.confirmed_skills` records what was confirmed for that build.
 
 Evidence links (`entity_link`) are a **pack/validate gate** via `rules.require_evidence`, not a scoring boost.
 
@@ -59,11 +89,9 @@ For each scorable entity (`experience`, `project`, `education`, `award`, `certif
 - **Entity text** = title/name (+ `code`/institution/degree/minor/venue/coauthors/semester/issuer/notes where present) + keywords
 - **Entity raw** = `Σ(matched JD term weights in entity text)` (no tier bonus, no recency nudge)
 - **Bullet raw** = `1.5 × Σ(weights of terms in bullet)` + `min(0.1 × entity_raw, 1.0)` inheritance from the parent entity
-- **Skill raw** = direct canonical skill-name match uses the passage weight (`4` / `2` / `1`) + `0.1 × (keyword-weight sum + 0.25 × notes-weight sum)` for auxiliary hits. Direct name matches always outrank pure aux hits before normalization.
+- **Skill raw** = a confirmed (direct) skill uses its passage weight (`4` / `2` / `1`; see [Confirmation and fit](#confirmation)) + `0.1 × (keyword-weight sum + 0.25 × notes-weight sum)` for auxiliary hits. Direct hits always outrank pure aux hits before normalization.
 
 Normalize bullet, entity, and skill scores independently by dividing by `max(observed_max, required-passage weight)` (reference = 4), rounded to 3 decimal places — so a lone weak keyword hit cannot become `1.0`. Sparse JDs then blend non-direct skills toward general-mode ranking via `sparse_blend_pct`.
-
-Ambiguous short vocabulary tokens `go` and `ai` match only with tech-looking case (`Go`, all-caps `AI`). `SHORT_ALLOW` tokens also reject hyphen/compound neighbors (so `AI-FOO` does not name `ai`, and `R&D` does not name `R`).
 
 ## Hybrid Blend
 
@@ -93,7 +121,7 @@ ScoreResult {
   bullet_scores: map bullet_ref -> f32   // "entity_id:position"
   entity_scores: map entity_id -> f32
   skill_scores: map skill_id -> f32
-  required_skills: sorted unique skill IDs matching required JD passages
+  required_skills: sorted unique confirmed skill IDs at required weight (incl. hand-added)
   matched_terms: sorted unique
   missing_critical_terms: terms with JD weight >= 3 (excluding generic role filler) absent from library matches
   fit_summary: short deterministic string

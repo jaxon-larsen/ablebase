@@ -1,6 +1,6 @@
 # SQLite Schema
 
-Single SQLite file (`library.db`) storing library evidence, revision snapshots, settings, jobs, selections, and render records. Primary keys are stable string slugs (e.g. `experience/acme-intern`). Ablebase initializes or upgrades supported libraries to schema version 7 and uses WAL mode and `busy_timeout`.
+Single SQLite file (`library.db`) storing library evidence, revision snapshots, settings, jobs, selections, and render records. Primary keys are stable string slugs (e.g. `experience/acme-intern`). Ablebase initializes or upgrades supported libraries to schema version 8 and uses WAL mode and `busy_timeout`.
 
 ## Conventions
 
@@ -18,7 +18,7 @@ CREATE TABLE meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
--- schema_version = '7'; optional key 'library_settings' holds serialized LibrarySettings JSON.
+-- schema_version = '8'; optional key 'library_settings' holds serialized LibrarySettings JSON.
 ```
 
 ### `profile` (singleton)
@@ -107,6 +107,9 @@ CREATE TABLE skill (
   notes          TEXT,
   keywords_json  TEXT NOT NULL DEFAULT '[]',
   tags_json      TEXT NOT NULL DEFAULT '[]',
+  aliases_json   TEXT NOT NULL DEFAULT '[]',     -- extra JD spellings (API: aliases)
+  case_sensitive INTEGER NOT NULL DEFAULT 0,     -- name + aliases match exact case only
+  needs_context_json TEXT NOT NULL DEFAULT '[]', -- neighbor words required near a hit (API: needs_context)
   exclude        INTEGER NOT NULL DEFAULT 0,
   exclude_from_portfolio INTEGER NOT NULL DEFAULT 0,
   sort_hint      INTEGER NOT NULL DEFAULT 0,
@@ -226,7 +229,8 @@ CREATE TABLE selection (
   page_target       REAL NOT NULL DEFAULT 1.0,
   included_json     TEXT NOT NULL DEFAULT '{}',
   score_snapshot    TEXT,
-  presentation_json TEXT NOT NULL DEFAULT '{}', -- density, file_kind, enforce_rules, section_order, skill_categories, text, hidden, pinned_*
+  presentation_json TEXT NOT NULL DEFAULT '{}', -- density, file_kind, enforce_rules, section_order, bullet_order, entity_order, skill_categories, text, hidden, pinned_*, fields
+  confirmed_skills_json TEXT,                   -- skill ids confirmed for this build (API: confirmed_skills); NULL for general / pre-confirmation selections
   created_at        TEXT NOT NULL,
   updated_at        TEXT NOT NULL
 );
@@ -264,6 +268,8 @@ CREATE INDEX idx_library_revision_target ON library_revision(target_id);
   "density": "standard",
   "file_kind": "pdf",
   "section_order": ["education", "skills", "experience", "projects", "publications", "classes", "certifications", "awards"],
+  "bullet_order": ["experience/northwind:2"],
+  "entity_order": ["projects/ablebase", "skills/languages/python"],
   "skill_categories": { "skills/ai-ml/machine-learning": "Other" },
   "text": { "experience/northwind:2": "One-time bullet wording" },
   "hidden": ["projects/ablebase:0"],

@@ -40,7 +40,8 @@ cargo build -p ablebase-cli
 Get-Content fixtures/demo/seed.jsonl | ForEach-Object {
   $_ | cargo run -q -p ablebase-cli -- json --db library.db
 }
-cargo run -q -p ablebase-cli -- pack --job job/demo-data-engineer --db library.db
+cargo run -q -p ablebase-cli -- match --job job/demo-data-engineer --db library.db
+cargo run -q -p ablebase-cli -- pack --job job/demo-data-engineer --accept-matches --db library.db
 cargo run -q -p ablebase-cli -- render --selection selection/job/demo-data-engineer --out output --db library.db
 ```
 
@@ -60,6 +61,9 @@ Set `ABLEBASE_LEXICAL_ONLY=1` to skip loading the ONNX embedding model in offlin
 
 ## What's new (unreleased)
 
+- **Match → confirm → pack.** A tailored build first proposes skills (`match`): matched, unresolved, and job terms no skill claims. Desktop shows it as a checklist before building; bots pass `pack --accept-matches` or an edited `--skills a,b,c`. Confirmed skills drive fit, and the selection stores them. See [CLI](docs/cli.md#match-confirm-pack).
+- **Vocabulary in data, not code.** The old engine rules for `go` / `ai` are gone. Skills carry their own `aliases`, `case_sensitive`, and `needs_context` flags; a flagged-out hit shows up as unresolved instead of being silently dropped. See [Scoring](docs/scoring.md#matching).
+- **Bot-editable print order.** `bullet_order` / `entity_order` overrides (via `selection.patch` or `resume.edit`) reorder bullets and entries within a section; `job.load` accepts `jd`, `url` / `link`, and `employer` aliases.
 - **Absolute scoring + general fallback.** Tailored scores are no longer stretched to `1.0` by the best hit: they are normalized against the required-passage weight, so a weak JD match stays weak. When a JD names fewer than `scoring.lexical_fit_threshold` skills directly, pack falls back to general-mode ranking instead of promoting noise. See [Scoring](docs/scoring.md).
 - **Neutral defaults for new libraries, upgrades for old ones.** New libraries start with a single `Skills` heading, a slim stop list, and no cloud umbrella cap; the `tech-starter` preset restores the Languages/Libraries/Tools/Platforms/Other layout. Existing libraries are migrated (`settings_version` 2) with their previous tech defaults written explicitly, so their packs do not change. See [Architecture](docs/architecture.md#settings-versions--migration).
 - **Packer contract.** `max_skills_per_heading` and the cloud umbrella cap now always gate when configured (including Comprehensive builds); `enforce_rules` only controls whether `validate` issues are errors. `presentation.min_skills` is a real minimum with a `warnings` note when it cannot be met. See [Packer](docs/packer.md).

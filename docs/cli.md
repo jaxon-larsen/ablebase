@@ -13,8 +13,9 @@ In `json` mode, **stdout contains only the JSON response envelope**; diagnostics
 Human subcommands wrap the same handlers:
 
 ```text
-ablebase score --job <id>
-ablebase pack [--job <id>] [--pages 1] [--selection <id>] [--general] [--density compact|standard|spacious] [--label <str>] [--format pdf|docx] [--no-rules | --enforce-rules]
+ablebase match --job <id>
+ablebase score --job <id> [--accept-matches] [--skills <id,id,…>]
+ablebase pack [--job <id>] [--pages 1] [--selection <id>] [--general] [--density compact|standard|spacious] [--label <str>] [--format pdf|docx] [--no-rules | --enforce-rules] [--accept-matches] [--skills <id,id,…>]
 ablebase render --selection <id> [--out <dir>] [--format pdf|docx] [--no-trim]
 ablebase edit --selection <id> --target <ref> --scope once|library [--text <str>] [--field <name>] [--confirm-library] [--render] [--format pdf|docx] [--out <dir>]
 ablebase validate --selection <id> [--strict] [--check-links]
@@ -99,13 +100,14 @@ Entity JSON uses [schema.md](schema.md) field names in snake_case with friendly 
 | `job.load` | `path` (YAML/JSON queue file), optional `listing_id`, `all`, `status` | `{ "loaded": [...], "count": n }` |
 | `job.get` | `id` | job object |
 | `job.list` | _(none)_ | `{ "items": [...] }` |
+| `match` (alias `job.match`) | `job_id` | `MatchProposal`: `{ job_id, mode, matched, unresolved, unmatched_jd_terms }` (see [Match → confirm → pack](#match-confirm-pack)) |
 | `selection.list` | _(none)_ | `{ "items": [...] }` |
-| `selection.get` | `id` | selection object (includes `presentation`) |
-| `selection.patch` | `id`, optional `include` (ID list or `{ entities, bullets, skills }` lists), `exclude` / `unhide` (ID lists), `pin_bullets`, `pin_entities` | updated selection |
+| `selection.get` | `id` | selection object (includes `presentation` and `confirmed_skills`) |
+| `selection.patch` | `id`, optional `include` (ID list or `{ entities, bullets, skills }` lists), `exclude` / `unhide` (ID lists), `pin_bullets`, `pin_entities`, `bullet_order` / `entity_order` (ID lists; `null` or `[]` restores default order) | updated selection |
 | `selection.evidence` | `id` | evidence picker catalog (`included_ids`, section/group/choice tree with eligibility) |
 | `selection.apply_evidence` | `id`, `include` / `exclude` / `unhide` (same shape as patch) | updated selection (pins newly included bullets/entities) |
-| `score` | `job_id` | `ScoreResult` ([scoring.md](scoring.md)) |
-| `pack` | `job_id` (optional with `general: true`), optional `general`, `page_target`, `selection_id`, `density`, `label`, `file_kind`, `enforce_rules` (bool) | `PackResult` (includes `trimmed`, `overflow_pages`, `fill_ratio`) |
+| `score` | `job_id`, optional `accept_matches` (bool), `confirmed_skills` (skill ids) | `ScoreResult` ([scoring.md](scoring.md)) |
+| `pack` | `job_id` (optional with `general: true`), optional `general`, `page_target`, `selection_id`, `density`, `label`, `file_kind`, `enforce_rules` (bool), `accept_matches` (bool), `confirmed_skills` (skill ids) | `PackResult` (includes `trimmed`, `overflow_pages`, `fill_ratio`) |
 | `resume.edit` | `selection_id`, `target`, `scope` (`once` \| `library`), optional `text` / `value`, optional `field`, `confirm_library` (required `true` for `library`) | `{ "selection", "scope", "target", "field" }` |
 | `validate` | `selection_id`, optional `strict` (bool) | `{ "ok", "selection_id", "enforced", "errors", "warnings", "skill_heading_counts" }` |
 | `links.check` | optional `selection_id`, optional `include_excluded` (bool), optional `strict` (bool) | `{ "ok", "checked", "broken", "inconclusive", "items": [...] }` |
@@ -116,7 +118,8 @@ Notes:
 - Pack/build reports include `warnings` (string[], omitted when empty), e.g. when fewer than `presentation.min_skills` skills could be printed after the `min_skills` top-up.
 - JSON also exposes `embed.preflight` / `embed.status` (model readiness) and `job.load` returns `skipped` / `skipped_count` for empty-JD listings under `--all`.
 - Build/pack reports include `omitted_required_skills` (post-fit in `BuildReport`), plus `embedding_model` and `embedding_checksum` when embeddings ran.
-- `resume.edit` with `scope: "once"` updates `selection.presentation_json` (or `label`); `scope: "library"` requires `confirm_library: true` (`--confirm-library`), logs a `library_revision` entry, updates the evidence row, and clears conflicting one-time text overrides. Valid `field` values: `text`, `name`, `skill_category`, `show_project_type`, `section_order`, `hidden`, `unhide` (`once`), `field_override` / `clear_field_override` (`once`; `target` is `education/<id>/graduation`, `text` is the display value), `density` (`once`), `file_kind` (`once`), `label` (`once`).
+- `resume.edit` with `scope: "once"` updates `selection.presentation_json` (or `label`); `scope: "library"` requires `confirm_library: true` (`--confirm-library`), logs a `library_revision` entry, updates the evidence row, and clears conflicting one-time text overrides. Valid `field` values: `text`, `name`, `skill_category`, `show_project_type`, `section_order`, `bullet_order` / `entity_order` (`once`; `value` is an ID array or `text` a JSON array, `[]` restores default order; inferred from `target: "bullet_order"` / `"entity_order"`), `hidden`, `unhide` (`once`), `field_override` / `clear_field_override` (`once`; `target` is `education/<id>/graduation`, `text` is the display value), `density` (`once`), `file_kind` (`once`), `label` (`once`). `field_override` accepts only education graduation today; other per-resume field overrides are not supported.
+- `bullet_order` lists bullet refs to print first within their entry; `entity_order` lists entity or skill ids to print first within their section (skills: within their heading). Unlisted items follow in the default order (bullets: library position; experience: most recent first; projects / publications: newest date first; classes: course code; skills: pack order). Overrides live in `presentation` and survive re-packing.
 - `render` uses the DB `render` layout settings (`template`, `paper_size`, `density` unless overridden by `selection.presentation.density`, `font_preset`, `accent_color`), records SHA-256 hashes in `render.typst_hash`, and writes `*.map.json` beside PDFs.
 
 ```json
@@ -136,12 +139,58 @@ Notes:
 }
 ```
 
+<a id="match-confirm-pack"></a>
+## Match → confirm → pack
+
+A tailored build settles the skill set before ranking evidence. Desktop and the CLI call the same three steps.
+
+1. **Match:** `match` (`ablebase match --job <id>`) returns a proposal:
+   - `matched`: skills the matcher accepts, each with `skill_id`, `name`, `term` (text found in the JD), `priority` (`required` / `preferred` / `context`), and `reason` (`name`, `skill alias '…'`, or `library alias '…'`).
+   - `unresolved`: skills whose spelling appears but whose `case_sensitive` / `needs_context` flags rejected every occurrence. They are never dropped silently; confirm them to count them.
+   - `unmatched_jd_terms`: JD terms from library vocabulary or `common_missing_terms` that no skill claims (candidates to add as skills).
+   - General jobs return `mode: "general"` with empty lists.
+2. **Confirm:** pick the skill ids. Accept all (`accept_matches: true`, `--accept-matches`) confirms exactly `matched`. An edited list (`confirmed_skills`, `--skills a,b,c`) may drop matches, include unresolved skills, or hand-add library skills absent from the JD. `--accept-matches --skills x` confirms the matches plus `x`. `--skills=` (or JSON `confirmed_skills: []`) confirms nothing.
+3. **Pack:** `pack` with the same fields. With neither field, pack confirms `matched` (same as Accept all). Unknown or excluded ids fail with `invalid_params`; `confirmed_skills` on a general job fails. The written selection stores the list in `confirmed_skills`.
+
+`score` accepts the same `accept_matches` / `confirmed_skills` fields. Re-running `pack` does not reuse a stored list: to rebuild with the same confirmation, pass `selection.get` → `confirmed_skills` back as `--skills`. How confirmation changes fit is in [scoring.md](scoring.md#confirmation).
+
+<a id="job-load-field-aliases"></a>
+## `job.load` field aliases
+
+Queue files may be one object, an array, or `{ listings: [...] }` (YAML or JSON). Each listing needs `id` (`job/` is prefixed when missing). Other fields take the first non-blank of these keys:
+
+| Job field | Accepted keys |
+|---|---|
+| `jd_text` | `jd_text`, `jd` |
+| `source_url` | `source_url`, `url`, `link` |
+| `company` | `company`, `employer` |
+| `title` | `title` |
+| `mode` | `mode` (`job` default, or `general`) |
+
+`status` is read only for the `--status` filter. A `job` listing with no JD text fails, or is reported in `skipped` under `--all`. Paths come from `--file`; nothing in the engine assumes a queue location.
+
 <a id="automation-loop"></a>
 ## Automation Loop
 
 1. Update evidence: `entity.upsert` / `entity.delete` / `link.upsert`
-2. Store target JD: `job.upsert` (or pass `general: true` directly to `pack`)
-3. Pack selection: `pack` → `selection/{job_id}`
-4. Optional edits: `selection.patch` or `resume.edit`
-5. Compile PDF & outline: `render` → `pdf_path`, `page_count`, `document_map`, `*.map.json`
-6. Optional portfolio data export with `site.export` or `ablebase export-site --out <site-root>`.
+2. Store target JD: `job.upsert` or `job.load` (or pass `general: true` directly to `pack`)
+3. Match: `match` → review `matched` / `unresolved` / `unmatched_jd_terms`
+4. Confirm and pack: `pack` with `accept_matches: true` or `confirmed_skills` → `selection/{job_id}`
+5. Optional edits: `selection.patch` (include / exclude / pin, `bullet_order`, `entity_order`) or `resume.edit` (text, headings, section order, graduation override)
+6. Compile PDF & outline: `render` → `pdf_path`, `page_count`, `document_map`, `*.map.json`
+7. Optional portfolio data export with `site.export` or `ablebase export-site --out <site-root>`.
+
+### Queue switch-over (apply bot)
+
+A bot moving its queue onto Ablebase runs the same path non-interactively. Paths below are the bot's own workspace; pass whatever your runner mounts.
+
+```text
+ablebase job load --file /workspace/shared-queue/queue.yaml --all --status ready
+ablebase job list
+ablebase match --job job/acme-backend
+ablebase pack --job job/acme-backend --accept-matches
+# or, after editing the proposal:
+ablebase pack --job job/acme-backend --skills skills/languages/python,skills/tools/docker
+ablebase validate --selection selection/job/acme-backend
+ablebase render --selection selection/job/acme-backend --out /workspace/shared-queue/out-2
+```
