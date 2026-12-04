@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use ablebase_core::models::{Bullet, EntityLink, Experience, Job, LibrarySettings, Project, Skill};
 use ablebase_core::scoring::score_job;
 // Hold for the whole test body whenever scoring/pack may read `ABLEBASE_LEXICAL_ONLY`.
-use ablebase_core::test_env::{hybrid_embeddings_guard, lexical_only_guard};
+use ablebase_core::test_env::{fail_embeddings_guard, hybrid_embeddings_guard, lexical_only_guard};
 use ablebase_core::Db;
 use ablebase_optimize::{pack_job, PackOutput};
 
@@ -511,5 +511,25 @@ fn dense_jd_hybrid_embeddings_report_model_and_checksum() {
     }
 
     let out = pack_job(&db, "job/dense-hybrid", 1.0, None).unwrap();
+    assert_skill_range(&out);
+}
+
+/// A scoring lexical-fallback warning is copied onto the pack output, ahead of pack warnings.
+#[test]
+fn embedding_failure_warning_reaches_pack_output() {
+    let _env = hybrid_embeddings_guard();
+    let _fail = fail_embeddings_guard("onnxruntime not found");
+    let db = fixture_db();
+    add_job(&db, "job/dense-fallback", JD_DENSE);
+
+    let out = pack_job(&db, "job/dense-fallback", 1.0, None)
+        .expect("missing embeddings must not fail pack");
+    assert!(
+        out.warnings.first().is_some_and(|w| {
+            w.contains("Lexical-only fallback") && w.contains("onnxruntime not found")
+        }),
+        "scoring warning must lead pack warnings: {:?}",
+        out.warnings
+    );
     assert_skill_range(&out);
 }

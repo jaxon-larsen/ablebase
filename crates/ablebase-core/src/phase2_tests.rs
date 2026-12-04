@@ -236,6 +236,87 @@ fn settings_set_rejects_unknown_fields_but_db_load_stays_tolerant() {
     assert_eq!(app.db.get_settings().unwrap(), loaded);
 }
 
+/// A stored `category_map.devops` (retired) warns on open, never affects heading resolution,
+/// stays in the stored row until the next settings save, and that save does not bring it back.
+#[test]
+fn stored_devops_category_mapping_is_ignored_and_not_resaved() {
+    fn stored(app: &App) -> Value {
+        let raw: String = app
+            .db
+            .conn()
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'library_settings'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        serde_json::from_str(&raw).unwrap()
+    }
+    let has_devops = |v: &Value| {
+        v["presentation"]["category_map"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .any(|k| k.trim().eq_ignore_ascii_case("devops"))
+    };
+
+    let mut app = app();
+    let mut settings = LibrarySettings::default();
+    settings.presentation.skill_headings =
+        vec!["Languages".into(), "Ops Stuff".into(), "Other".into()];
+    let mut raw = serde_json::to_value(&settings).unwrap();
+    raw["presentation"]["category_map"] = json!({ "DevOps": "Ops Stuff", "cloud": "Languages" });
+    app.db
+        .conn()
+        .execute(
+            "INSERT INTO meta (key, value) VALUES ('library_settings', ?1)",
+            [raw.to_string()],
+        )
+        .unwrap();
+
+    // Opening warns but leaves the stored row alone.
+    let warnings = app.db.migrate_stored_settings().unwrap();
+    assert!(
+        warnings.iter().any(|w| w.contains("category_map.devops")),
+        "{warnings:?}"
+    );
+    assert!(has_devops(&stored(&app)), "open must not rewrite the row");
+
+    // The runtime view drops the key, so it cannot decide a skill's heading; other mappings stay.
+    let loaded = app.db.get_settings().unwrap();
+    assert!(!loaded
+        .presentation
+        .category_map
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("devops")));
+    let heading = |category: &str| {
+        let mut s = skill("skills/ops/x", "X");
+        s.category = Some(category.into());
+        crate::presentation::resolve_skill_heading(
+            &s,
+            &PresentationOverrides::default(),
+            &loaded.presentation,
+        )
+    };
+    assert_ne!(heading("devops"), "Ops Stuff");
+    assert_ne!(heading("DevOps"), "Ops Stuff");
+    assert_eq!(heading("cloud"), "Languages");
+    let got = call(&mut app, "settings.get", json!({})).unwrap();
+    assert!(!has_devops(&got), "settings.get must not return devops");
+
+    // Saving settings replaces the stored value without the retired key.
+    call(
+        &mut app,
+        "settings.patch",
+        json!({ "render": { "accent_color": "#112233" } }),
+    )
+    .unwrap();
+    let saved = stored(&app);
+    assert!(!has_devops(&saved), "{saved}");
+    assert_eq!(saved["presentation"]["category_map"]["cloud"], "Languages");
+    assert_eq!(saved["render"]["accent_color"], "#112233");
+}
+
 #[test]
 fn settings_key_tables_match_serialized_fields() {
     // Populate every skip-if-empty field so serialization shows the full key set.

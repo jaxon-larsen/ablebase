@@ -234,3 +234,76 @@ fn maybe_fit_and_merge(
     }
     Ok((fit, dropped))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ablebase_core::models::Skill;
+    use ablebase_core::test_env::{fail_embeddings_guard, hybrid_embeddings_guard};
+
+    /// The lexical-fallback warning from scoring reaches `BuildReport.warnings` (Docx skips the
+    /// PDF fit, so no render is needed).
+    #[test]
+    fn build_report_carries_lexical_fallback_warning() {
+        let _env = hybrid_embeddings_guard();
+        let _fail = fail_embeddings_guard("onnxruntime not found");
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_skill(Skill {
+            id: "skills/python".into(),
+            name: "Python".into(),
+            category: None,
+            skill_kind: "skill".into(),
+            years: None,
+            started: None,
+            notes: None,
+            keywords: vec![],
+            tags: vec![],
+            aliases: vec![],
+            case_sensitive: false,
+            needs_context: vec![],
+            exclude: false,
+            exclude_from_portfolio: None,
+            sort_hint: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+        db.upsert_job(Job {
+            id: "job/py".into(),
+            title: None,
+            company: None,
+            source_url: None,
+            jd_text: "Requirements: Python.".into(),
+            mode: "job".into(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+
+        let report = build_resume(
+            &db,
+            BuildRequest {
+                job: JobSource::Existing {
+                    job_id: Some("job/py".into()),
+                    general: false,
+                },
+                page_target: 1.0,
+                selection_id: None,
+                options: PackOptions {
+                    accept_matches: true,
+                    file_kind: Some(ResumeFileKind::Docx),
+                    ..PackOptions::default()
+                },
+                strict_page_target: false,
+            },
+        )
+        .expect("missing embeddings must not fail the build");
+        assert!(
+            report.warnings.first().is_some_and(|w| {
+                w.contains("Lexical-only fallback") && w.contains("onnxruntime not found")
+            }),
+            "{:?}",
+            report.warnings
+        );
+    }
+}

@@ -54,8 +54,8 @@ enum JobAction {
 
 #[derive(Subcommand, Debug)]
 enum LibraryAction {
-    /// Re-run open-time migrations (skill-id rewrite) after fixing what blocked them;
-    /// prints renames and any warnings that still need a manual fix
+    /// Re-run open-time migrations (skill-id rewrite and settings check) after fixing what
+    /// blocked them; prints renames and any warnings that still need a manual fix
     Repair,
 }
 
@@ -69,7 +69,7 @@ enum Commands {
         /// Accept all: confirm every matched skill (plus any --skills)
         #[arg(long)]
         accept_matches: bool,
-        /// Confirmed skill ids, comma-separated
+        /// Confirmed skill ids, comma-separated; an empty `--skills=` confirms none
         #[arg(long, value_delimiter = ',')]
         skills: Option<Vec<String>>,
     },
@@ -103,7 +103,8 @@ enum Commands {
         /// Accept all: confirm every matched skill from `match` (plus any --skills)
         #[arg(long)]
         accept_matches: bool,
-        /// Confirmed skill ids, comma-separated (unresolved and hand-added skills allowed)
+        /// Confirmed skill ids, comma-separated (unresolved and hand-added skills allowed); an
+        /// empty `--skills=` confirms none
         #[arg(long, value_delimiter = ',')]
         skills: Option<Vec<String>>,
     },

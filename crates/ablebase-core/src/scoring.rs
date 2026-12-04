@@ -582,12 +582,6 @@ fn lexical_fallback_note(reason: &str) -> String {
     format!("Lexical-only fallback: embeddings unavailable ({reason}); evidence ranked by keyword matches only.")
 }
 
-#[cfg(test)]
-thread_local! {
-    /// Test hook: make [`embed_and_blend`] fail without touching ONNX Runtime.
-    static FAIL_EMBEDDINGS: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
-}
-
 /// Load the configured model and blend embedding similarity into the score maps.
 /// Returns `(model_id, checksum)`; the error is the human-readable load/embed failure.
 #[allow(clippy::too_many_arguments)]
@@ -600,8 +594,8 @@ fn embed_and_blend(
     entity_scores: &mut BTreeMap<String, f32>,
     skill_scores: &mut BTreeMap<String, f32>,
 ) -> std::result::Result<(String, String), String> {
-    #[cfg(test)]
-    if let Some(reason) = FAIL_EMBEDDINGS.with(std::cell::Cell::get) {
+    // Test hook (`test_env::fail_embeddings_guard`); always `None` outside tests.
+    if let Some(reason) = crate::test_env::forced_embedding_failure() {
         return Err(reason.to_string());
     }
     let opts = crate::embed::load_opts_from_scoring(scoring);
@@ -2189,14 +2183,13 @@ mod tests {
     #[test]
     fn embedding_failure_falls_back_to_lexical_with_warning() {
         let _env = crate::test_env::hybrid_embeddings_guard();
-        FAIL_EMBEDDINGS.with(|f| f.set(Some("onnxruntime not found")));
+        let _fail = crate::test_env::fail_embeddings_guard("onnxruntime not found");
         let db = Db::open_in_memory().unwrap();
         db.upsert_skill(flagged_skill("skills/python", "Python", false, &[]))
             .unwrap();
         job(&db, "job/py", "Requirements: Python.");
-        let result = score_job(&db, "job/py");
-        FAIL_EMBEDDINGS.with(|f| f.set(None));
-        let s = result.expect("missing embeddings must not fail tailored scoring");
+        let s =
+            score_job(&db, "job/py").expect("missing embeddings must not fail tailored scoring");
 
         assert_eq!(s.engine, "local-heuristic");
         assert!(s.embedding_model.is_none() && s.embedding_checksum.is_none());
