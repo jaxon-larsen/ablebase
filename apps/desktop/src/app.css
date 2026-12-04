@@ -106,3 +106,17 @@ h3 {
   color: var(--danger);
   white-space: pre-wrap;
 }
+
+.warn {
+  margin: 0;
+  padding: 0.6rem 0.85rem;
+  border: 1px solid #e8d29a;
+  border-radius: 8px;
+  background: #fbf3dc;
+  color: var(--ink);
+}
+
+.warn ul {
+  margin: 0.3rem 0 0;
+  padding-left: 1.2rem;
+}

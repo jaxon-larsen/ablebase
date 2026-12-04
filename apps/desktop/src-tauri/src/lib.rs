@@ -143,8 +143,8 @@ fn build_resume(
         confirmed_skills,
     };
     let guard = state.inner.lock();
-    let selection_id = build_resume_draft(&guard.app.db, job, page_target, options)?;
-    Ok(json!({ "selection_id": selection_id }))
+    let report = build_resume_draft(&guard.app.db, job, page_target, options)?;
+    Ok(json!({ "selection_id": report.selection_id, "warnings": report.warnings }))
 }
 
 fn build_resume_draft(
@@ -152,8 +152,8 @@ fn build_resume_draft(
     job: Job,
     page_target: u8,
     options: ablebase_optimize::PackOptions,
-) -> Result<String, String> {
-    let report = ablebase_build::build_resume(
+) -> Result<ablebase_build::BuildReport, String> {
+    ablebase_build::build_resume(
         db,
         ablebase_build::BuildRequest {
             job: ablebase_build::JobSource::Upsert(job),
@@ -166,8 +166,7 @@ fn build_resume_draft(
     .map_err(|e| match e {
         ablebase_core::Error::InvalidParams(msg) => msg,
         other => other.to_string(),
-    })?;
-    Ok(report.selection_id)
+    })
 }
 
 #[tauri::command]
@@ -347,7 +346,8 @@ mod tests {
                 ..Default::default()
             },
         )
-        .unwrap();
+        .unwrap()
+        .selection_id;
         let selection = app.db.get_selection(&selection_id).unwrap();
         assert_eq!(selection.presentation.enforce_rules, Some(false));
         let lang_count = selection

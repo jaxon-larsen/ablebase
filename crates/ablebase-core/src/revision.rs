@@ -739,6 +739,26 @@ pub struct MigrationReport {
     /// Renames that were skipped (collisions, unsluggable ids, failed backup). The affected
     /// skills keep their legacy ids and the library stays usable.
     pub warnings: Vec<String>,
+    /// Snapshot written before the renames, when a backup base was given.
+    pub backup_path: Option<std::path::PathBuf>,
+}
+
+/// `<base>-<UTC yyyymmddThhmmssZ>`, suffixed `-2`, `-3`, … if that name is taken, so every
+/// migration run keeps its own snapshot and older ones are never overwritten.
+fn timestamped_backup_path(base: &std::path::Path) -> std::path::PathBuf {
+    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+    let mut name = base.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(format!("-{stamp}"));
+    let first = base.with_file_name(&name);
+    let mut candidate = first.clone();
+    let mut n = 2;
+    while candidate.exists() {
+        let mut numbered = name.clone();
+        numbered.push(format!("-{n}"));
+        candidate = first.with_file_name(numbered);
+        n += 1;
+    }
+    candidate
 }
 
 impl Db {
@@ -754,8 +774,8 @@ impl Db {
     }
 
     /// Like [`Self::migrate_skill_ids`]; when `backup` is set and renames are pending, first
-    /// snapshots the database there (only if that file does not exist yet). A failed backup
-    /// skips every rename.
+    /// snapshots the database to a new timestamped file next to `backup` (see
+    /// [`timestamped_backup_path`]). A failed backup skips every rename.
     pub(crate) fn migrate_skill_ids_with_backup(
         &self,
         backup: Option<&std::path::Path>,
@@ -800,7 +820,8 @@ impl Db {
             return Ok(report);
         }
         report.renames.sort();
-        if let Some(path) = backup.filter(|p| !p.exists()) {
+        if let Some(base) = backup {
+            let path = timestamped_backup_path(base);
             if let Err(e) = self.conn().execute(
                 "VACUUM INTO ?1",
                 params![path.to_string_lossy().to_string()],
@@ -812,6 +833,7 @@ impl Db {
                 report.renames.clear();
                 return Ok(report);
             }
+            report.backup_path = Some(path);
         }
         let renames = report.renames.clone();
         let map: std::collections::HashMap<String, String> = renames.iter().cloned().collect();

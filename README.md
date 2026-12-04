@@ -61,7 +61,7 @@ Set `ABLEBASE_LEXICAL_ONLY=1` to skip loading the ONNX embedding model in offlin
 
 ## What's new (unreleased)
 
-- **Match → confirm → pack.** A tailored build first proposes skills (`match`): matched, unresolved, and job terms no skill claims. Desktop shows it as a checklist before building; bots pass `pack --accept-matches` or an edited `--skills a,b,c`. Confirmed skills drive fit, and the selection stores them. See [CLI](docs/cli.md#match-confirm-pack).
+- **Match → confirm → pack.** A tailored build first proposes skills (`match`): matched, unresolved, and job terms no skill claims. Desktop shows it as a checklist before building; bots must pass `pack --accept-matches` or an edited `--skills a,b,c` (a tailored pack with neither is rejected). Confirmed skills drive fit, and the selection stores them. See [CLI](docs/cli.md#match-confirm-pack).
 - **Vocabulary in data, not code.** The old engine rules for `go` / `ai` are gone. Skills carry their own `aliases`, `case_sensitive`, and `needs_context` flags; a flagged-out hit shows up as unresolved instead of being silently dropped. See [Scoring](docs/scoring.md#matching).
 - **Bot-editable print order.** `bullet_order` / `entity_order` overrides (via `selection.patch` or `resume.edit`) reorder bullets and entries within a section; `job.load` accepts `jd`, `url` / `link`, and `employer` aliases.
 - **Absolute scoring + general fallback.** Tailored scores are no longer stretched to `1.0` by the best hit: they are normalized against the required-passage weight, so a weak JD match stays weak. When a JD names fewer than `scoring.lexical_fit_threshold` skills directly, pack falls back to general-mode ranking instead of promoting noise. See [Scoring](docs/scoring.md).

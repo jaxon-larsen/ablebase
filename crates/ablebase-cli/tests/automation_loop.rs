@@ -136,10 +136,24 @@ fn match_confirm_pack_persists_confirmed_skills() {
     let sel = app.db.get_selection(&sel_id).unwrap();
     assert_eq!(sel.confirmed_skills.as_deref(), Some(matched.as_slice()));
 
-    // With neither field, pack confirms the matched skills too.
-    call(&mut app, "pack", json!({ "job_id": job })).expect("pack default");
+    // With neither field, tailored pack and score refuse to guess a confirmation.
+    for command in ["pack", "score"] {
+        let err = call(&mut app, command, json!({ "job_id": job })).unwrap_err();
+        assert_eq!(err.code(), "invalid_params", "{command}: {err}");
+        assert!(err.to_string().contains("accept_matches"), "{command}: {err}");
+    }
     let sel = app.db.get_selection(&sel_id).unwrap();
     assert_eq!(sel.confirmed_skills.as_deref(), Some(matched.as_slice()));
+
+    // An explicit empty list confirms nothing (CLI `--skills=`).
+    call(
+        &mut app,
+        "pack",
+        json!({ "job_id": job, "confirmed_skills": [] }),
+    )
+    .expect("pack confirm-none");
+    let sel = app.db.get_selection(&sel_id).unwrap();
+    assert_eq!(sel.confirmed_skills.as_deref(), Some(&[][..]));
 
     // An edited list: drop pytest, hand-add Rust (absent from the JD). Rust counts as a
     // required-tier direct hit; pytest no longer counts as asked for.

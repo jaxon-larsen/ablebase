@@ -372,16 +372,7 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
             .get(&pub_row.id)
             .cloned()
             .unwrap_or_default();
-        let url_key = if pub_row
-            .url
-            .as_deref()
-            .is_some_and(|u| u.contains("ieeexplore"))
-        {
-            "ieee"
-        } else {
-            "website"
-        };
-        let web = web_map(pub_row.url.as_deref(), None, url_key);
+        let web = web_map(pub_row.url.as_deref(), None, "website");
         entities.insert(
             pub_row.id.clone(),
             SiteEntity {

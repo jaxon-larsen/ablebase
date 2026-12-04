@@ -285,6 +285,7 @@ fn score_general(db: &Db) -> Result<ScoreResult> {
         fit_summary: "general mode: prioritized by sort_hint, evidence links, and recency".into(),
         embedding_model: None,
         embedding_checksum: None,
+        warnings: vec![],
     })
 }
 
@@ -503,6 +504,7 @@ fn score_text(db: &Db, jd: &str, confirmed: Option<&HashSet<String>>) -> Result<
     let mut entity_scores = normalize_map(entity_raw);
     let mut skill_scores = normalize_map(skill_raw);
 
+    let mut warnings: Vec<String> = Vec::new();
     let (engine, embedding_model, embedding_checksum, fit_extra) = if crate::embed::lexical_only()
     {
         (
@@ -512,30 +514,28 @@ fn score_text(db: &Db, jd: &str, confirmed: Option<&HashSet<String>>) -> Result<
             " Lexical-only (ABLEBASE_LEXICAL_ONLY).".to_string(),
         )
     } else {
-        let opts = crate::embed::load_opts_from_scoring(scoring);
-        let (id, checksum) = crate::embed::with_global(&opts, |embedder| {
-            blend_with_embeddings(
-                embedder,
-                db,
-                jd,
-                scoring,
-                &mut bullet_scores,
-                &bullet_own_scores,
-                &mut entity_scores,
-                &mut skill_scores,
-            )?;
-            Ok((
-                embedder.model_id().to_string(),
-                embedder.checksum().to_string(),
-            ))
-        })
-        .map_err(|reason| {
-            crate::Error::InvalidParams(format!(
-                "embeddings required for tailored scoring but unavailable: {reason}"
-            ))
-        })?;
-        let fit_extra = format!(" Hybrid embedding ranking active ({id}).");
-        (format!("hybrid-{id}"), Some(id), Some(checksum), fit_extra)
+        // Blend into copies so a mid-run failure cannot leave half-blended scores behind.
+        let mut blended = (bullet_scores.clone(), entity_scores.clone(), skill_scores.clone());
+        match embed_and_blend(
+            db,
+            jd,
+            scoring,
+            &mut blended.0,
+            &bullet_own_scores,
+            &mut blended.1,
+            &mut blended.2,
+        ) {
+            Ok((id, checksum)) => {
+                (bullet_scores, entity_scores, skill_scores) = blended;
+                let fit_extra = format!(" Hybrid embedding ranking active ({id}).");
+                (format!("hybrid-{id}"), Some(id), Some(checksum), fit_extra)
+            }
+            Err(reason) => {
+                let note = lexical_fallback_note(&reason);
+                warnings.push(note.clone());
+                ("local-heuristic".to_string(), None, None, format!(" {note}"))
+            }
+        }
     };
 
     blend_sparse_skills_with_general(db, scoring, &direct_skill_ids, &mut skill_scores)?;
@@ -555,6 +555,52 @@ fn score_text(db: &Db, jd: &str, confirmed: Option<&HashSet<String>>) -> Result<
         missing_critical_terms: missing.into_iter().collect(),
         embedding_model,
         embedding_checksum,
+        warnings,
+    })
+}
+
+fn lexical_fallback_note(reason: &str) -> String {
+    format!("Lexical-only fallback: embeddings unavailable ({reason}); evidence ranked by keyword matches only.")
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test hook: make [`embed_and_blend`] fail without touching ONNX Runtime.
+    static FAIL_EMBEDDINGS: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// Load the configured model and blend embedding similarity into the score maps.
+/// Returns `(model_id, checksum)`; the error is the human-readable load/embed failure.
+#[allow(clippy::too_many_arguments)]
+fn embed_and_blend(
+    db: &Db,
+    jd: &str,
+    scoring: &ScoringSettings,
+    bullet_scores: &mut BTreeMap<String, f32>,
+    bullet_own_scores: &BTreeMap<String, f32>,
+    entity_scores: &mut BTreeMap<String, f32>,
+    skill_scores: &mut BTreeMap<String, f32>,
+) -> std::result::Result<(String, String), String> {
+    #[cfg(test)]
+    if let Some(reason) = FAIL_EMBEDDINGS.with(std::cell::Cell::get) {
+        return Err(reason.to_string());
+    }
+    let opts = crate::embed::load_opts_from_scoring(scoring);
+    crate::embed::with_global(&opts, |embedder| {
+        blend_with_embeddings(
+            embedder,
+            db,
+            jd,
+            scoring,
+            bullet_scores,
+            bullet_own_scores,
+            entity_scores,
+            skill_scores,
+        )?;
+        Ok((
+            embedder.model_id().to_string(),
+            embedder.checksum().to_string(),
+        ))
     })
 }
 
@@ -2020,5 +2066,55 @@ mod tests {
             "no direct hits: general ranking drives order: {:?}",
             none.skill_scores
         );
+    }
+
+    /// Two required-tier direct hits give lexical fit 2 × WEIGHT_REQUIRED. A threshold one above
+    /// that falls back to general ranking; a threshold at or below it keeps the tailored path.
+    #[test]
+    fn lexical_fit_threshold_boundary_is_inclusive() {
+        let _env = crate::test_env::lexical_only_guard();
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_skill(flagged_skill("skills/python", "Python", false, &[])).unwrap();
+        db.upsert_skill(flagged_skill("skills/sql", "SQL", false, &[])).unwrap();
+        job(&db, "job/fit", "Requirements: Python and SQL.");
+        let fit = 2 * WEIGHT_REQUIRED;
+        let tailored = |s: &ScoreResult| !s.fit_summary.contains("Low lexical fit");
+
+        for (threshold, want_tailored) in [(fit + 1, false), (fit, true), (fit - 1, true)] {
+            let mut settings = LibrarySettings::default();
+            settings.scoring.lexical_fit_threshold = u8::try_from(threshold).unwrap();
+            db.upsert_settings(&settings).unwrap();
+            let s = score_job(&db, "job/fit").unwrap();
+            assert_eq!(tailored(&s), want_tailored, "threshold {threshold}: {}", s.fit_summary);
+            if !want_tailored {
+                assert!(
+                    s.fit_summary.contains(&format!("({fit} < {threshold})")),
+                    "{}",
+                    s.fit_summary
+                );
+            }
+        }
+    }
+
+    /// When embeddings cannot load, tailored scoring continues on lexical scores and says so
+    /// in both `fit_summary` and `warnings` instead of failing.
+    #[test]
+    fn embedding_failure_falls_back_to_lexical_with_warning() {
+        let _env = crate::test_env::hybrid_embeddings_guard();
+        FAIL_EMBEDDINGS.with(|f| f.set(Some("onnxruntime not found")));
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_skill(flagged_skill("skills/python", "Python", false, &[])).unwrap();
+        job(&db, "job/py", "Requirements: Python.");
+        let result = score_job(&db, "job/py");
+        FAIL_EMBEDDINGS.with(|f| f.set(None));
+        let s = result.expect("missing embeddings must not fail tailored scoring");
+
+        assert_eq!(s.engine, "local-heuristic");
+        assert!(s.embedding_model.is_none() && s.embedding_checksum.is_none());
+        assert!(s.fit_summary.contains("Lexical-only fallback"), "{}", s.fit_summary);
+        assert!(s.fit_summary.contains("onnxruntime not found"), "{}", s.fit_summary);
+        assert_eq!(s.warnings.len(), 1, "{:?}", s.warnings);
+        assert!(s.warnings[0].contains("onnxruntime not found"));
+        assert!(s.skill_scores["skills/python"] >= 0.99, "{s:?}");
     }
 }

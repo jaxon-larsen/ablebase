@@ -26,13 +26,13 @@ Before adding behavior, ask what could be drastically simplified in the app — 
 
 **This means:** Do not start an ILP packer rewrite, LLM job-description rewriting, soft-role resurrection, larger embedding models before a quality harness exists, or new matcher special cases “just in case.” Land real product bugs; do not expand nostalgia tests.
 
-## 4. Let the model propose; a person (or Accept-all) decides
+## 4. Match lexically; a person (or Accept-all) decides
 
-Matching always runs lexical vocabulary plus embeddings and proposes a skill set with scores. The confirm step is where mistakes get fixed: accept, reject, or add. Pack uses the confirmed set. Build is match → confirm → pack, on one path both UIs call.
+Matching is lexical (vocabulary plus flags) and proposes a skill set. A person or Accept-all fixes it at confirm, and pack uses the confirmed set. Embeddings rank bullets and evidence only after confirm. If they can't load, the build falls back to lexical-only and says so loudly. Build is match → confirm → pack, on one path both UIs call.
 
-**Why:** A small embedding model will sometimes be wrong about things like “Go.” Fixing that by hand is cheaper and easier to maintain than engine rules that try to make it right.
+**Why:** A small embedding model can't reliably tell apart senses of a short word like “Go,” so it shouldn't decide skill identity. Fixing a wrong match by hand is cheaper and easier to maintain than engine rules that try to make it right.
 
-**This means:** No per-term special cases to rescue the model. Bots use the same Accept-all action (`--accept-matches` or equivalent) and fix things with `selection.patch` afterward.
+**This means:** No embedding scores decide the match proposal, and no per-term special cases. Bots use the same explicit Accept-all (`--accept-matches` or equivalent) and fix things with `selection.patch` afterward. Missing embeddings produce a visible lexical-only warning, never a silent hybrid or a hard failure.
 
 ## 5. Desktop and CLI share one contract
 

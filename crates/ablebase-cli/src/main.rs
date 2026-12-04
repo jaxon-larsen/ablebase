@@ -53,6 +53,13 @@ enum JobAction {
 }
 
 #[derive(Subcommand, Debug)]
+enum LibraryAction {
+    /// Re-run open-time migrations (skill-id rewrite) after fixing what blocked them;
+    /// prints renames and any warnings that still need a manual fix
+    Repair,
+}
+
+#[derive(Subcommand, Debug)]
 enum Commands {
     /// JSON request/response envelope on stdin/stdout
     Json,
@@ -175,6 +182,11 @@ enum Commands {
     Job {
         #[command(subcommand)]
         action: JobAction,
+    },
+    /// Library maintenance
+    Library {
+        #[command(subcommand)]
+        action: LibraryAction,
     },
 }
 
@@ -516,6 +528,19 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 Ok(ExitCode::from(exit as u8))
             }
         },
+        Commands::Library {
+            action: LibraryAction::Repair,
+        } => {
+            let req = Request {
+                schema_version: SCHEMA_VERSION,
+                id: None,
+                command: "library.repair".into(),
+                params: json!({}),
+            };
+            let (resp, exit) = ablebase_build::dispatch(&mut app, req);
+            println!("{}", serde_json::to_string_pretty(&resp)?);
+            Ok(ExitCode::from(exit as u8))
+        }
     }
 }
 
@@ -643,7 +668,8 @@ mod tests {
                     "job_id": "job/cli",
                     "density": "compact",
                     "label": "Compact Draft",
-                    "file_kind": "docx"
+                    "file_kind": "docx",
+                    "accept_matches": true
                 }),
             },
         );
@@ -880,7 +906,7 @@ mod tests {
                 schema_version: SCHEMA_VERSION,
                 id: None,
                 command: "pack".into(),
-                params: json!({ "job_id": "job/posting", "page_target": 1.0 }),
+                params: json!({ "job_id": "job/posting", "page_target": 1.0, "accept_matches": true }),
             },
         );
         assert_eq!(exit, 0);
@@ -1040,6 +1066,7 @@ mod tests {
                 params: json!({
                     "job_id": "job/override",
                     "enforce_rules": false,
+                    "accept_matches": true,
                 }),
             },
         );

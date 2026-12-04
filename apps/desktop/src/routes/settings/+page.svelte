@@ -25,6 +25,7 @@
   let embedModel = $state("");
   let embedWeight = $state(0);
   let sparseBlend = $state(0);
+  let lexicalFit = $state(1);
   let minSkills = $state(1);
   let maxSkills = $state<number | null>(null);
   let requireEvidence = $state(false);
@@ -40,6 +41,7 @@
     embedModel = s.scoring.embedding_model;
     embedWeight = s.scoring.embed_weight_pct;
     sparseBlend = s.scoring.sparse_blend_pct;
+    lexicalFit = s.scoring.lexical_fit_threshold;
     minSkills = s.presentation.min_skills;
     maxSkills = s.presentation.max_skills ?? null;
     requireEvidence = s.rules.require_evidence;
@@ -66,6 +68,11 @@
       error = "Max skills must be empty or at least the minimum.";
       return;
     }
+    const fit = Math.round(Number(lexicalFit));
+    if (!Number.isFinite(fit) || fit < 0 || fit > 40) {
+      error = "Lexical fit threshold must be a whole number from 0 to 40.";
+      return;
+    }
     busy = true;
     error = "";
     status = "";
@@ -76,6 +83,7 @@
         embedding_model: embedModel,
         embed_weight_pct: clampPct(embedWeight),
         sparse_blend_pct: clampPct(sparseBlend),
+        lexical_fit_threshold: fit,
       },
       presentation: { ...settings.presentation, min_skills: min, max_skills: max },
       rules: { ...settings.rules, require_evidence: requireEvidence },
@@ -254,6 +262,10 @@
         <label>
           <span>Sparse blend (%)</span>
           <input type="number" min="0" max="100" step="1" bind:value={sparseBlend} disabled={busy} />
+        </label>
+        <label title="Minimum weight of job-named skills to tailor ranking; below it, the resume uses general ranking. 0 turns the check off.">
+          <span>Lexical fit threshold (0–40)</span>
+          <input type="number" min="0" max="40" step="1" bind:value={lexicalFit} disabled={busy} />
         </label>
         <label>
           <span>Min skills</span>

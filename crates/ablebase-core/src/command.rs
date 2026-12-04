@@ -35,8 +35,8 @@ pub struct PackParams {
     /// Accept-all: confirm every `matched` skill from `match` (plus any `confirmed_skills`).
     #[serde(default)]
     pub accept_matches: bool,
-    /// Exact confirmed skill ids (may include unresolved or hand-added skills). With neither
-    /// field set, pack confirms the matched skills, same as `accept_matches`.
+    /// Exact confirmed skill ids (may include unresolved or hand-added skills); `[]` confirms
+    /// none. Tailored packs need this field or `accept_matches`.
     #[serde(default)]
     pub confirmed_skills: Option<Vec<String>>,
 }
@@ -134,6 +134,7 @@ pub enum Command {
     EntityKinds,
     LibraryExport(LibraryExportParams),
     LibraryImport(LibraryImportParams),
+    LibraryRepair,
     EmbedPreflight,
     EmbedStatus,
     Pack(PackParams),
@@ -175,6 +176,7 @@ impl Command {
             "entity.kinds" => Self::EntityKinds,
             "library.export" => Self::LibraryExport(parse_params(params)?),
             "library.import" => Self::LibraryImport(parse_params(params)?),
+            "library.repair" => Self::LibraryRepair,
             "embed.preflight" => Self::EmbedPreflight,
             "embed.status" => Self::EmbedStatus,
             "pack" => Self::Pack(parse_params(params)?),

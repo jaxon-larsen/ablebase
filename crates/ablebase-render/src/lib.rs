@@ -692,6 +692,7 @@ mod tests {
             fit_summary: String::new(),
             embedding_model: None,
             embedding_checksum: None,
+            warnings: vec![],
         };
 
         let report = fit_selection_pdf(&db, "selection/h", &scores).unwrap();

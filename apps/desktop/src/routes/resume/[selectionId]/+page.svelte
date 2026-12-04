@@ -12,6 +12,7 @@
     renderSelection,
     resumeTitle,
     saveResume,
+    takeBuildWarnings,
     type DocxPreview,
     type DocumentBlock,
     type EvidencePatch,
@@ -36,6 +37,7 @@
   let renderError = $state("");
   let status = $state("");
   let evidenceNotice = $state("");
+  let buildWarnings = $state<string[]>([]);
   let pdfUrl = $state("");
   let showEvidence = $state(false);
   let previewViewport = $state<HTMLDivElement | null>(null);
@@ -148,6 +150,9 @@
         showEvidence = false;
         const selection = await api<ResumeSelection>("selection.get", { id: targetId });
         fileKind = selection.presentation.file_kind ?? "pdf";
+        buildWarnings = [
+          ...new Set([...takeBuildWarnings(targetId), ...(selection.score_snapshot?.warnings ?? [])]),
+        ];
         loadedSelectionId = targetId;
         void loadTitle(selection);
       }
@@ -300,6 +305,14 @@
     </div>
   </header>
 
+  {#if buildWarnings.length}
+    <div class="warn" role="alert">
+      <strong>Built with warnings</strong>
+      <ul>
+        {#each buildWarnings as warning (warning)}<li>{warning}</li>{/each}
+      </ul>
+    </div>
+  {/if}
   {#if error}<p class="err" role="alert">{error}</p>{/if}
   {#if status}<p class="muted" role="status">{status}</p>{/if}
   {#if evidenceNotice}<p class="muted" role="status">{evidenceNotice}</p>{/if}

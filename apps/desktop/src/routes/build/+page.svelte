@@ -10,6 +10,7 @@
     libraryInfo,
     matchJob,
     resumeTitle,
+    stashBuildWarnings,
     upsertJob,
     type Density,
     type Job,
@@ -195,8 +196,8 @@
     try {
       if (mode === "job") {
         // Warm the embedding model here (first run may download) instead of mid-build. A
-        // failure (e.g. offline) does not block: low-fit JDs fall back to general ranking,
-        // and scoring itself reports a clear error if embeddings are truly required.
+        // failure (e.g. offline) does not block: scoring falls back to lexical-only ranking
+        // and returns a warning the resume page shows.
         status = "Preparing the ranking model (the first run downloads it)…";
         try {
           await ensureEmbedPreflight();
@@ -227,6 +228,7 @@
         acceptMatches: tailored && acceptAll,
         confirmedSkills: tailored && !acceptAll ? confirmedIds : null,
       });
+      stashBuildWarnings(built.selection_id, built.warnings ?? []);
       await goto(`/resume/${encodeSelectionId(built.selection_id)}`);
     } catch (e) {
       error = preflightWarning ? `${String(e)} — ${preflightWarning}` : String(e);

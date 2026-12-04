@@ -711,8 +711,9 @@ pub fn match_job(db: &Db, job_id: &str) -> Result<MatchProposal> {
 /// Resolve the skill set a pack/score should use.
 ///
 /// * `accept_matches` → every `matched` id from [`match_job`] (plus `confirmed`, if given).
-/// * `confirmed` alone → exactly that list (may include unresolved or hand-added skills).
-/// * neither → same as `accept_matches`.
+/// * `confirmed` alone → exactly that list (may include unresolved or hand-added skills);
+///   an empty list confirms nothing.
+/// * neither → `invalid_params`: tailored builds need an explicit confirmation.
 ///
 /// Returns `None` for general jobs (nothing to confirm). Unknown or excluded ids fail.
 pub fn resolve_confirmed_skills(
@@ -732,6 +733,13 @@ pub fn resolve_confirmed_skills(
         }
         return Ok(None);
     }
+    if !accept_matches && confirmed.is_none() {
+        return Err(Error::InvalidParams(format!(
+            "{job_id} is a tailored job: confirm skills explicitly with accept_matches: true \
+             (--accept-matches) or confirmed_skills (--skills a,b; --skills= confirms none). \
+             Run `match` to see the proposal."
+        )));
+    }
     for id in confirmed.unwrap_or_default() {
         let skill = db.get_skill(id).map_err(|e| match e {
             Error::NotFound(_) => Error::InvalidParams(format!("confirmed skill not found: {id}")),
@@ -744,7 +752,7 @@ pub fn resolve_confirmed_skills(
         }
     }
     let mut out: Vec<String> = Vec::new();
-    if accept_matches || confirmed.is_none() {
+    if accept_matches {
         out.extend(match_job(db, job_id)?.matched_ids());
     }
     for id in confirmed.unwrap_or_default() {

@@ -1187,12 +1187,12 @@ impl Db {
     pub fn get_settings(&self) -> Result<LibrarySettings> {
         Ok(self
             .load_stored_settings()?
-            .map(|(settings, _)| settings)
+            .map(|stored| stored.settings)
             .unwrap_or_else(LibrarySettings::neutral_default))
     }
 
-    /// `(settings, migrated)` from `meta.library_settings`, or `None` when unset.
-    fn load_stored_settings(&self) -> Result<Option<(LibrarySettings, bool)>> {
+    /// Runtime settings from `meta.library_settings`, or `None` when unset.
+    fn load_stored_settings(&self) -> Result<Option<StoredSettings>> {
         let raw: Option<String> = self
             .conn()
             .query_row(
@@ -1207,20 +1207,32 @@ impl Db {
         let value: serde_json::Value = serde_json::from_str(&s)
             .map_err(|e| Error::Internal(format!("parse library_settings: {e}")))?;
         // Materialize pre-v2 tech defaults before neutral defaults can apply.
-        let (mut settings, migrated) = LibrarySettings::from_stored_value(value)?;
+        let (mut settings, upgraded) = LibrarySettings::from_stored_value(value)?;
         // Tolerant: legacy stored values still load (strict checks run on write).
-        settings.normalize_for_load()?;
-        Ok(Some((settings, migrated)))
+        let warnings = settings.normalize_for_load()?;
+        Ok(Some(StoredSettings {
+            settings,
+            upgraded,
+            warnings,
+        }))
     }
 
     /// Persist a settings-version upgrade (see [`LibrarySettings::migrate_stored_value`]) so
-    /// later reads and exports see explicit values. Runs once per [`Db::open`]; a no-op when
-    /// the stored settings are already current.
-    pub(crate) fn migrate_stored_settings(&self) -> Result<()> {
-        if let Some((settings, true)) = self.load_stored_settings()? {
-            self.upsert_settings(&settings)?;
+    /// later reads and exports see explicit values, and return warnings for stored values the
+    /// runtime cannot use as-is. Only the version bump and materialized defaults are written:
+    /// legacy values are never rewritten here (the strict write path is `settings.set` /
+    /// `settings.patch`). Runs once per [`Db::open`] and on [`Db::repair`].
+    pub(crate) fn migrate_stored_settings(&self) -> Result<Vec<String>> {
+        let Some(stored) = self.load_stored_settings()? else {
+            return Ok(Vec::new());
+        };
+        if let Some(upgraded) = &stored.upgraded {
+            self.conn().execute(
+                "UPDATE meta SET value = ?1 WHERE key = 'library_settings'",
+                params![upgraded.to_string()],
+            )?;
         }
-        Ok(())
+        Ok(stored.warnings)
     }
 
     pub fn upsert_settings(&self, settings: &LibrarySettings) -> Result<LibrarySettings> {
@@ -1241,6 +1253,15 @@ impl Db {
             .execute("DELETE FROM meta WHERE key = 'library_settings'", [])?;
         Ok(())
     }
+}
+
+struct StoredSettings {
+    /// Runtime view after [`LibrarySettings::normalize_for_load`].
+    settings: LibrarySettings,
+    /// Upgraded stored JSON when a settings-version migration applies.
+    upgraded: Option<serde_json::Value>,
+    /// Stored values the runtime view had to replace or ignore.
+    warnings: Vec<String>,
 }
 
 #[cfg(test)]

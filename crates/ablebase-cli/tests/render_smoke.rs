@@ -70,6 +70,7 @@ fn demo_pack_render_is_one_page() {
         PackOptions {
             density: Some(Density::Compact),
             label: Some("Compact draft".into()),
+            accept_matches: true,
             ..PackOptions::default()
         },
     )
@@ -121,6 +122,7 @@ fn docx_cli_exports_the_reviewed_draft_as_editable_word_content() {
         PackOptions {
             density: Some(Density::Compact),
             file_kind: Some(ResumeFileKind::Docx),
+            accept_matches: true,
             ..PackOptions::default()
         },
     )
@@ -464,6 +466,7 @@ fn paired_posting_layout_education_methods_density_general_and_omitted_skills() 
         None,
         PackOptions {
             density: Some(Density::Compact),
+            accept_matches: true,
             ..Default::default()
         },
     )

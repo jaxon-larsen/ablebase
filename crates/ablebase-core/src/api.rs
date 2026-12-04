@@ -134,6 +134,7 @@ impl App {
             Command::EntityKinds => self.entity_kinds(),
             Command::LibraryExport(p) => self.library_export(&p),
             Command::LibraryImport(p) => self.library_import(&p),
+            Command::LibraryRepair => self.library_repair(),
             Command::EmbedPreflight => self.embed_preflight(),
             Command::EmbedStatus => self.embed_status(),
             Command::Pack(_) | Command::Render(_) | Command::SiteExport(_) => {
@@ -142,6 +143,21 @@ impl App {
                 ))
             }
         }
+    }
+
+    /// Re-run open-time data migrations (skill-id rewrite, settings version) after the user
+    /// fixed what blocked them. `warnings` is what still needs a manual fix.
+    fn library_repair(&mut self) -> Result<Value> {
+        let report = self.db.repair()?;
+        Ok(json!({
+            "renames": report
+                .renames
+                .iter()
+                .map(|(from, to)| json!({ "from": from, "to": to }))
+                .collect::<Vec<_>>(),
+            "warnings": report.warnings,
+            "backup_path": report.backup_path.map(|p| p.display().to_string()),
+        }))
     }
 
     fn entity_kinds(&self) -> Result<Value> {

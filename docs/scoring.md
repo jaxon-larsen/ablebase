@@ -2,9 +2,9 @@
 
 Deterministic, no-LLM relevance scoring of library evidence against a job description (JD).
 
-- **Hybrid engine (`hybrid-all-MiniLM-L6-v2-q`):** blends always-on lexical/alias scoring with quantized `all-MiniLM-L6-v2` (INT8 ONNX via `fastembed`) CPU embeddings. Tailored scoring fails closed if the model cannot load (unless `ABLEBASE_LEXICAL_ONLY=1` for tests/CI).
-- **Lexical-only (`local-heuristic`):** used when `ABLEBASE_LEXICAL_ONLY=1` (tests/CI) or for general/empty-JD scoring. `embedding_model` is `None` in this mode.
-- **Fail-closed embeddings:** for tailored (job) scoring without `ABLEBASE_LEXICAL_ONLY`, a missing ONNX Runtime or model load/download failure is an error (`embeddings required for tailored scoring but unavailable: …`), not a silent lexical fallback. The model downloads on first tailored score/pack.
+- **Hybrid engine (`hybrid-all-MiniLM-L6-v2-q`):** blends always-on lexical/alias scoring with quantized `all-MiniLM-L6-v2` (INT8 ONNX via `fastembed`) CPU embeddings. Embeddings only rank evidence after confirm; matching stays lexical.
+- **Lexical-only (`local-heuristic`):** used when `ABLEBASE_LEXICAL_ONLY=1` (tests/CI), for general/empty-JD scoring, or as the loud fallback below. `embedding_model` is `None` in this mode.
+- **Loud lexical fallback:** for tailored (job) scoring without `ABLEBASE_LEXICAL_ONLY`, a missing ONNX Runtime, a model load/download failure, or a blend error does not fail the run. Scoring keeps the lexical scores, reports `engine: "local-heuristic"`, appends `Lexical-only fallback: embeddings unavailable (<reason>); evidence ranked by keyword matches only.` to `fit_summary`, and adds the same note to `ScoreResult.warnings`. Pack and build copy it into their `warnings`, so the CLI prints it and Desktop shows it on the resume page. `ABLEBASE_LEXICAL_ONLY=1` stays silent (no warning). The model downloads on first tailored score/pack.
 - **Evidence-grounded:** scores only verified claims in the database; surfaces matched and missing terms as diagnostics without rewriting prose.
 
 ## Inputs
@@ -76,7 +76,8 @@ Build is match → confirm → pack ([cli.md](cli.md#match-confirm-pack)). The c
 - Each confirmed skill is a **direct hit** at its strongest passage weight. A confirmed unresolved skill uses the weight of its rejected occurrence. A hand-added skill absent from the JD counts as `required` (weight 4) and is listed in `required_skills`.
 - A matched skill left unconfirmed stops counting as a JD term, so it no longer lifts entities or bullets through `wanted` terms (unless another confirmed skill shares its canonical name).
 - `lexical_fit_threshold` runs on the confirmed direct-hit weights. Confirming nothing on a tailored job therefore falls back to general-mode ranking; hand-adding skills can lift a weak posting back above the gate. Fit is still lexical: confirmation never lets embeddings decide general vs tailored.
-- With no confirmation given, `score` and `pack` confirm exactly the `matched` list (Accept all).
+- Tailored `score` and `pack` require an explicit confirmation: `accept_matches: true` (Accept all) and/or `confirmed_skills` (an empty list confirms none). A request with neither fails with `invalid_params`.
+- `lexical_fit_threshold` is inclusive: fit equal to the threshold keeps tailored ranking; fit one below falls back.
 
 The stored `selection.confirmed_skills` records what was confirmed for that build.
 
@@ -124,7 +125,8 @@ ScoreResult {
   required_skills: sorted unique confirmed skill IDs at required weight (incl. hand-added)
   matched_terms: sorted unique
   missing_critical_terms: terms with JD weight >= 3 (excluding generic role filler) absent from library matches
-  fit_summary: short deterministic string
+  fit_summary: short deterministic string (ends with the lexical-fallback note when embeddings failed)
+  warnings?: string[]   // omitted when empty; e.g. the lexical-only fallback note
 }
 ```
 

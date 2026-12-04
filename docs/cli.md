@@ -24,6 +24,7 @@ ablebase revision list [--target <id>] [--limit 50]
 ablebase revision revert --id <revision_id>
 ablebase job load --file <path> [--id <listing_id>] [--all] [--status <status>]
 ablebase job list
+ablebase library repair
 ablebase export-site --out <json-or-site-root> [--include-excluded] [--resume <selection_id>=<dest_path>]...
 ```
 
@@ -60,6 +61,7 @@ Error: `{ "schema_version": 1, "id": "req-1", "ok": false, "error": { "code": "n
 |---|---|---|
 | `library.export` | `path` (zip out), optional `include_jobs` (bool, default `false`) | `{ "path": "..." }` |
 | `library.import` | `path`, `mode` (`merge` \| `replace`, default `merge`), optional `include_settings` (bool) | `{ "upserted": n }` |
+| `library.repair` | _(none)_ | `{ "renames": [{ "from", "to" }], "warnings": [...], "backup_path": "..." \| null }` (re-runs the open-time migrations; see below) |
 | `settings.get` | _(none)_ | current DB `LibrarySettings` |
 | `settings.set` | `settings` (full `LibrarySettings` object) | updated `LibrarySettings` |
 | `settings.patch` | partial `LibrarySettings` fields, bare or wrapped as `settings: {…}` (see below) | updated `LibrarySettings` |
@@ -71,7 +73,11 @@ Error: `{ "schema_version": 1, "id": "req-1", "ok": false, "error": { "code": "n
 
 `settings.patch` merges into the stored settings rather than replacing them. Section objects (`pack`, `render`, `presentation`, `scoring`, `rules`) merge field by field. The string-map fields `scoring.aliases`, `presentation.category_map`, `presentation.section_titles`, and `presentation.skill_heading_overrides` deep-merge entry by entry, and a `null` entry deletes that key. Every other field (scalars and lists) is replaced wholesale, and `null` there is a value (for example `presentation.max_skills: null` means no cap), never a removal; non-nullable fields reject `null`. The merged result is validated like `settings.set`.
 
-`settings.set` and `settings.patch` reject unknown keys. They also reject keys that older versions accepted but that no longer do anything: `scoring.downrank_soft_roles`, `scoring.downranked_tags`, `scoring.soft_markers`, `scoring.technical_jd_markers`, `scoring.boost_rules`, `scoring.embedding_model_path` (custom ONNX paths are unsupported), and `rules.skill_link_mode` (use `rules.require_evidence`). `settings.get` no longer returns them. Stored settings and backup bundles that still contain them load normally. `render.template` accepts only `"default"`.
+`settings.set` and `settings.patch` reject unknown keys. They also reject keys that older versions accepted but that no longer do anything: `scoring.downrank_soft_roles`, `scoring.downranked_tags`, `scoring.soft_markers`, `scoring.technical_jd_markers`, `scoring.boost_rules`, `scoring.embedding_model_path` (custom ONNX paths are unsupported), and `rules.skill_link_mode` (use `rules.require_evidence`). `settings.get` no longer returns them. Stored settings and backup bundles that still contain them load normally. `render.template` accepts only `"default"`; omitting it saves `"default"`.
+
+Opening a library never rewrites stored setting values. Only the `settings_version` upgrade is persisted. A legacy value that is now invalid (for example `presentation.min_skills: 0`, an unsupported `render.template`, a heading override naming no heading, a retired embedding model, or a malformed checksum) stays in the database as written. The running app uses a safe default in its place and reports a `migration_warnings` entry. Saving settings with `settings.set` / `settings.patch` replaces the value.
+
+`library.repair` (`ablebase library repair`) re-runs the open-time migrations: the skill-id rewrite (see [architecture.md](architecture.md)) and the settings check. Run it after fixing whatever a migration warning names, for example a colliding skill id. It returns the ids it renamed, the warnings that still need a manual fix, and the backup written before the rename (`null` when nothing was renamed or the library is in memory).
 
 `site.export` writes the library snapshot to the supplied `.json` path or to `src/data/ablebase.json` under a supplied site directory. `include_excluded` includes records and bullets marked `exclude_from_portfolio`. Optional resume destinations render existing selections to local files. The consuming website owns publishing and deployment.
 
@@ -106,8 +112,8 @@ Entity JSON uses [schema.md](schema.md) field names in snake_case with friendly 
 | `selection.patch` | `id`, optional `include` (ID list or `{ entities, bullets, skills }` lists), `exclude` / `unhide` (ID lists), `pin_bullets`, `pin_entities`, `bullet_order` / `entity_order` (ID lists; `null` or `[]` restores default order) | updated selection |
 | `selection.evidence` | `id` | evidence picker catalog (`included_ids`, section/group/choice tree with eligibility) |
 | `selection.apply_evidence` | `id`, `include` / `exclude` / `unhide` (same shape as patch) | updated selection (pins newly included bullets/entities) |
-| `score` | `job_id`, optional `accept_matches` (bool), `confirmed_skills` (skill ids) | `ScoreResult` ([scoring.md](scoring.md)) |
-| `pack` | `job_id` (optional with `general: true`), optional `general`, `page_target`, `selection_id`, `density`, `label`, `file_kind`, `enforce_rules` (bool), `accept_matches` (bool), `confirmed_skills` (skill ids) | `PackResult` (includes `trimmed`, `overflow_pages`, `fill_ratio`) |
+| `score` | `job_id`, `accept_matches` (bool) and/or `confirmed_skills` (skill ids); one is required for tailored jobs | `ScoreResult` ([scoring.md](scoring.md)) |
+| `pack` | `job_id` (optional with `general: true`), optional `general`, `page_target`, `selection_id`, `density`, `label`, `file_kind`, `enforce_rules` (bool), `accept_matches` (bool) and/or `confirmed_skills` (skill ids; one is required for tailored jobs) | `PackResult` (includes `trimmed`, `overflow_pages`, `fill_ratio`) |
 | `resume.edit` | `selection_id`, `target`, `scope` (`once` \| `library`), optional `text` / `value`, optional `field`, `confirm_library` (required `true` for `library`) | `{ "selection", "scope", "target", "field" }` |
 | `validate` | `selection_id`, optional `strict` (bool) | `{ "ok", "selection_id", "enforced", "errors", "warnings", "skill_heading_counts" }` |
 | `links.check` | optional `selection_id`, optional `include_excluded` (bool), optional `strict` (bool) | `{ "ok", "checked", "broken", "inconclusive", "items": [...] }` |
@@ -115,7 +121,7 @@ Entity JSON uses [schema.md](schema.md) field names in snake_case with friendly 
 
 Notes:
 - `pack` always re-scores (`scored: true`), defaults `selection_id` to `selection/{job_id}` (`selection/job/general` for `general: true`), preserves existing `presentation` when overwriting, and runs bounded PDF fitting when `file_kind != "docx"`. Evidence / duplicate / course gates always apply. `rules.max_skills_per_heading` (when set) and the umbrella cap (when `umbrella_clouds` is non-empty) also always gate. `general: true` defaults `enforce_rules=false` (advisory validate) unless `--enforce-rules` is passed; `--no-rules` forces the same non-strict packing. Neither relaxes pack gates.
-- Pack/build reports include `warnings` (string[], omitted when empty), e.g. when fewer than `presentation.min_skills` skills could be printed after the `min_skills` top-up.
+- Pack/build reports include `warnings` (string[], omitted when empty), e.g. when fewer than `presentation.min_skills` skills could be printed after the `min_skills` top-up, or when embeddings could not load and evidence was ranked lexical-only ([scoring.md](scoring.md)). Scoring warnings come first.
 - JSON also exposes `embed.preflight` / `embed.status` (model readiness) and `job.load` returns `skipped` / `skipped_count` for empty-JD listings under `--all`.
 - Build/pack reports include `omitted_required_skills` (post-fit in `BuildReport`), plus `embedding_model` and `embedding_checksum` when embeddings ran.
 - `resume.edit` with `scope: "once"` updates `selection.presentation_json` (or `label`); `scope: "library"` requires `confirm_library: true` (`--confirm-library`), logs a `library_revision` entry, updates the evidence row, and clears conflicting one-time text overrides. Valid `field` values: `text`, `name`, `skill_category`, `show_project_type`, `section_order`, `bullet_order` / `entity_order` (`once`; `value` is an ID array or `text` a JSON array, `[]` restores default order; inferred from `target: "bullet_order"` / `"entity_order"`), `hidden`, `unhide` (`once`), `field_override` / `clear_field_override` (`once`; `target` is `education/<id>/graduation`, `text` is the display value), `density` (`once`), `file_kind` (`once`), `label` (`once`). `field_override` accepts only education graduation today; other per-resume field overrides are not supported.
@@ -150,7 +156,7 @@ A tailored build settles the skill set before ranking evidence. Desktop and the 
    - `unmatched_jd_terms`: JD terms from library vocabulary or `common_missing_terms` that no skill claims (candidates to add as skills).
    - General jobs return `mode: "general"` with empty lists.
 2. **Confirm:** pick the skill ids. Accept all (`accept_matches: true`, `--accept-matches`) confirms exactly `matched`. An edited list (`confirmed_skills`, `--skills a,b,c`) may drop matches, include unresolved skills, or hand-add library skills absent from the JD. `--accept-matches --skills x` confirms the matches plus `x`. `--skills=` (or JSON `confirmed_skills: []`) confirms nothing.
-3. **Pack:** `pack` with the same fields. With neither field, pack confirms `matched` (same as Accept all). Unknown or excluded ids fail with `invalid_params`; `confirmed_skills` on a general job fails. The written selection stores the list in `confirmed_skills`.
+3. **Pack:** `pack` with the same fields. Confirmation is required for a tailored job: a `pack` or `score` with neither field fails with `invalid_params`. Unknown or excluded ids fail with `invalid_params`; `confirmed_skills` on a general job fails. The written selection stores the list in `confirmed_skills`.
 
 `score` accepts the same `accept_matches` / `confirmed_skills` fields. Re-running `pack` does not reuse a stored list: to rebuild with the same confirmation, pass `selection.get` → `confirmed_skills` back as `--skills`. How confirmation changes fit is in [scoring.md](scoring.md#confirmation).
 

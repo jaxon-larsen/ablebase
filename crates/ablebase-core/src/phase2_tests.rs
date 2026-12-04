@@ -85,6 +85,14 @@ fn settings_set_requires_wrapper_and_full_object() {
     full["render"]["accent_color"] = json!("#112233");
     let saved = call(&mut app, "settings.set", json!({ "settings": full })).unwrap();
     assert_eq!(saved["render"]["accent_color"], "#112233");
+
+    // render.template may be omitted (defaults to "default"); other values still reject.
+    full["render"].as_object_mut().unwrap().remove("template");
+    let saved = call(&mut app, "settings.set", json!({ "settings": full })).unwrap();
+    assert_eq!(saved["render"]["template"], "default");
+    full["render"]["template"] = json!("fancy");
+    let res = call(&mut app, "settings.set", json!({ "settings": full }));
+    assert!(is_invalid_params(&res), "{res:?}");
 }
 
 #[test]
@@ -168,6 +176,40 @@ fn settings_set_rejects_unknown_fields_but_db_load_stays_tolerant() {
     ] {
         assert!(out[section].get(key).is_none(), "{section}.{key}");
     }
+
+    // The open-time migration bumps the version but never rewrites legacy values: each one the
+    // runtime replaced is reported instead.
+    let warnings = app.db.migrate_stored_settings().unwrap();
+    let raw: Value = serde_json::from_str(
+        &app.db
+            .conn()
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'library_settings'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(raw["settings_version"], LIBRARY_SETTINGS_VERSION);
+    assert_eq!(raw["render"]["template"], "fancy");
+    assert_eq!(raw["presentation"]["min_skills"], 0);
+    assert_eq!(raw["presentation"]["skill_heading_overrides"]["skills/x"], "Gone");
+    assert_eq!(raw["scoring"]["embedding_model"], "some-retired-model");
+    assert_eq!(raw["scoring"]["embedding_checksum"], "not-hex");
+    for needle in [
+        "render.template",
+        "presentation.min_skills is 0",
+        "skill_heading_overrides[skills/x]",
+        "scoring.embedding_model",
+        "scoring.embedding_checksum",
+    ] {
+        assert!(
+            warnings.iter().any(|w| w.contains(needle)),
+            "missing warning for {needle}: {warnings:?}"
+        );
+    }
+    assert_eq!(app.db.get_settings().unwrap(), loaded);
 }
 
 #[test]
@@ -690,33 +732,63 @@ fn migrate_skill_ids_rewrites_refs_and_skips_collisions_with_warning() {
     assert!(db.get_skill("skills/RUST-LANG").is_ok());
 }
 
+/// Skill-id migration snapshots next to `lib.db`, sorted by name.
+fn id_migrate_backups(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("lib.db.bak-id-migrate-"))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn count_skill(path: &std::path::Path, id: &str) -> i64 {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .query_row("SELECT COUNT(1) FROM skill WHERE id = ?1", [id], |r| r.get(0))
+        .unwrap()
+}
+
 #[test]
 fn db_open_runs_skill_id_migration_with_backup() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("lib.db");
-    let backup = dir.path().join("lib.db.bak-id-migrate");
     {
         let db = Db::open(&path).unwrap();
         db.upsert_skill(skill("skills/Legacy", "Legacy")).unwrap();
     }
-    assert!(!backup.exists());
+    assert!(id_migrate_backups(dir.path()).is_empty());
     let db = Db::open(&path).unwrap();
     assert!(db.migration_warnings().is_empty(), "{:?}", db.migration_warnings());
     assert!(db.get_skill("skills/legacy").is_ok());
     assert!(db.get_skill("skills/Legacy").is_err());
+    db.upsert_skill(skill("skills/Second", "Second")).unwrap();
     drop(db);
 
     // The pre-migration snapshot keeps the legacy id.
-    assert!(backup.exists(), "backup written before the rewrite");
-    let conn = rusqlite::Connection::open(&backup).unwrap();
-    let legacy: i64 = conn
-        .query_row("SELECT COUNT(1) FROM skill WHERE id = 'skills/Legacy'", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(legacy, 1);
+    let first = id_migrate_backups(dir.path());
+    assert_eq!(first.len(), 1, "backup written before the rewrite: {first:?}");
+    assert_eq!(count_skill(&first[0], "skills/Legacy"), 1);
+
+    // A later migration writes its own snapshot and keeps the earlier one.
+    let db = Db::open(&path).unwrap();
+    assert!(db.get_skill("skills/second").is_ok());
+    drop(db);
+    let both = id_migrate_backups(dir.path());
+    assert_eq!(both.len(), 2, "{both:?}");
+    assert!(both.contains(&first[0]));
+    let newer = both.iter().find(|p| **p != first[0]).unwrap();
+    assert_eq!(count_skill(newer, "skills/Second"), 1);
+    assert_eq!(count_skill(&first[0], "skills/Legacy"), 1);
 }
 
 #[test]
-fn db_open_with_skill_id_collision_succeeds_with_warning() {
+fn db_open_with_skill_id_collision_succeeds_with_warning_and_repairs() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("lib.db");
     {
@@ -724,12 +796,33 @@ fn db_open_with_skill_id_collision_succeeds_with_warning() {
         db.upsert_skill(skill("skills/python", "Python")).unwrap();
         db.upsert_skill(skill("skills/Python", "Python Again")).unwrap();
     }
-    let db = Db::open(&path).unwrap();
-    assert_eq!(db.migration_warnings().len(), 1, "{:?}", db.migration_warnings());
-    assert!(db.migration_warnings()[0].contains("already exists"));
-    assert_eq!(db.list_skills().unwrap().len(), 2);
+    let mut app = App {
+        db: Db::open(&path).unwrap(),
+    };
+    assert_eq!(app.db.migration_warnings().len(), 1, "{:?}", app.db.migration_warnings());
+    assert!(app.db.migration_warnings()[0].contains("already exists"));
+    assert_eq!(app.db.list_skills().unwrap().len(), 2);
     // No rename ran, so no backup was needed.
-    assert!(!dir.path().join("lib.db.bak-id-migrate").exists());
+    assert!(id_migrate_backups(dir.path()).is_empty());
+
+    // Repair before fixing anything reports the same problem and renames nothing.
+    let report = call(&mut app, "library.repair", json!({})).unwrap();
+    assert_eq!(report["renames"], json!([]));
+    assert_eq!(report["warnings"].as_array().unwrap().len(), 1, "{report}");
+
+    // After the user removes the colliding skill, repair finishes the rename with a backup.
+    call(&mut app, "entity.delete", json!({ "kind": "skill", "id": "skills/python" })).unwrap();
+    let report = call(&mut app, "library.repair", json!({})).unwrap();
+    assert_eq!(
+        report["renames"],
+        json!([{ "from": "skills/Python", "to": "skills/python" }])
+    );
+    assert_eq!(report["warnings"], json!([]));
+    assert!(app.db.migration_warnings().is_empty());
+    assert_eq!(app.db.get_skill("skills/python").unwrap().name, "Python Again");
+    let backups = id_migrate_backups(dir.path());
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    assert_eq!(report["backup_path"], json!(backups[0].display().to_string()));
 }
 
 // ---------------------------------------------------------------------------

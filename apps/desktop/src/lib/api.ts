@@ -35,6 +35,8 @@ export type ResumeSelection = {
   };
   /** Skill ids confirmed for this build; absent for general builds. */
   confirmed_skills?: string[];
+  /** `ScoreResult` captured at pack time; `warnings` notes e.g. a lexical-only fallback. */
+  score_snapshot?: { fit_summary?: string; warnings?: string[] } | null;
   created_at: string;
   updated_at: string;
 };
@@ -287,10 +289,41 @@ export async function buildResume(options: {
   enforceRules?: boolean | null;
   /** Accept all matched skills (same as CLI `pack --accept-matches`). */
   acceptMatches?: boolean | null;
-  /** Exact confirmed skill ids (same as CLI `pack --skills`). */
+  /** Exact confirmed skill ids (same as CLI `pack --skills`). Tailored builds need this or `acceptMatches`. */
   confirmedSkills?: string[] | null;
-}): Promise<{ selection_id: string }> {
+}): Promise<{ selection_id: string; warnings: string[] }> {
   return tauriInvoke("build_resume", options);
+}
+
+const BUILD_WARNINGS_KEY = "ablebase:build-warnings:";
+
+/** Hand pack warnings from the build page to the resume page it navigates to. */
+export function stashBuildWarnings(selectionId: string, warnings: string[]): void {
+  if (warnings.length) sessionStorage.setItem(BUILD_WARNINGS_KEY + selectionId, JSON.stringify(warnings));
+}
+
+export function takeBuildWarnings(selectionId: string): string[] {
+  const key = BUILD_WARNINGS_KEY + selectionId;
+  const raw = sessionStorage.getItem(key);
+  sessionStorage.removeItem(key);
+  try {
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+export type RepairReport = {
+  renames: { from: string; to: string }[];
+  /** Problems that still need a manual fix; also the library's new `migration_warnings`. */
+  warnings: string[];
+  backup_path?: string | null;
+};
+
+/** Re-run skill-id migration (`library.repair`) after fixing collisions. */
+export async function repairLibrary(): Promise<RepairReport> {
+  return api<RepairReport>("library.repair");
 }
 
 export async function renderSelection(selectionId: string): Promise<RenderResult> {

@@ -4,16 +4,37 @@
   import { page } from "$app/stores";
   import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
   import { isTauri } from "@tauri-apps/api/core";
-  import { libraryInfo, openDb, type LibraryInfo } from "$lib/api";
+  import { libraryInfo, openDb, repairLibrary, type LibraryInfo } from "$lib/api";
 
   let { children } = $props();
 
   let info = $state<LibraryInfo | null>(null);
   let error = $state("");
   let busy = $state(false);
+  let repairStatus = $state("");
 
   async function refreshInfo() {
     info = await libraryInfo();
+  }
+
+  async function repair() {
+    error = "";
+    repairStatus = "";
+    busy = true;
+    try {
+      const report = await repairLibrary();
+      await refreshInfo();
+      const renamed = report.renames.length;
+      repairStatus = renamed
+        ? `Renamed ${renamed} skill ${renamed === 1 ? "id" : "ids"}${report.backup_path ? ` (backup: ${report.backup_path})` : ""}.`
+        : report.warnings.length
+          ? "Nothing could be repaired yet. Fix the items below, then check again."
+          : "Library is up to date.";
+    } catch (e) {
+      error = String(e);
+    } finally {
+      busy = false;
+    }
   }
 
   onMount(async () => {
@@ -99,6 +120,22 @@
     <p class="err banner">{error}</p>
   {:else if !info}
     <p class="muted banner-info">Connecting to library…</p>
+  {/if}
+  {#if info?.migration_warnings?.length}
+    <div class="banner-warn" role="alert">
+      <strong>This library needs attention</strong>
+      <p>
+        Some data could not be migrated or is being read with substitutes. Fix each item (for example,
+        rename or delete one of two colliding skills, or save Settings), then check again.
+      </p>
+      <ul>
+        {#each info.migration_warnings as warning (warning)}<li>{warning}</li>{/each}
+      </ul>
+      <button type="button" disabled={busy} onclick={repair}>Check again and repair</button>
+      {#if repairStatus}<span class="muted" role="status">{repairStatus}</span>{/if}
+    </div>
+  {:else if repairStatus}
+    <p class="muted banner-info" role="status">{repairStatus}</p>
   {/if}
 
   <main class="main">
@@ -198,6 +235,25 @@
     margin: 0;
     padding: 0.65rem 1.25rem;
     border-bottom: 1px solid var(--line);
+  }
+
+  .banner-warn {
+    padding: 0.75rem 1.25rem;
+    background: #fbf3dc;
+    border-bottom: 1px solid #e8d29a;
+  }
+
+  .banner-warn p,
+  .banner-warn ul {
+    margin: 0.35rem 0;
+  }
+
+  .banner-warn ul {
+    padding-left: 1.2rem;
+  }
+
+  .banner-warn span {
+    margin-left: 0.75rem;
   }
 
   .main {

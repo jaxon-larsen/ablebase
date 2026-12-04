@@ -28,9 +28,12 @@ UPDATE meta SET value = '6' WHERE key = 'schema_version';
 pub struct Db {
     conn: Connection,
     migration_warnings: Vec<String>,
+    /// Base name for skill-id migration snapshots (`None` for in-memory libraries).
+    skill_id_backup: Option<std::path::PathBuf>,
 }
 
-/// Snapshot written once before the first skill-id rewrite: `<file>.bak-id-migrate`.
+/// Base for snapshots written before a skill-id rewrite: `<file>.bak-id-migrate`, timestamped
+/// per run (`<file>.bak-id-migrate-<utc>`).
 fn skill_id_backup_path(path: &Path) -> std::path::PathBuf {
     let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
     name.push(".bak-id-migrate");
@@ -42,6 +45,7 @@ impl Db {
         Self {
             conn,
             migration_warnings: Vec::new(),
+            skill_id_backup: None,
         }
     }
 
@@ -58,7 +62,9 @@ impl Db {
         // WAL when multi-process; safe default for CLI + desktop access
         let _ = conn.pragma_update(None, "journal_mode", "WAL");
         let mut db = Self::from_conn(conn);
-        db.run_open_migrations(Some(&skill_id_backup_path(path)))?;
+        db.skill_id_backup = Some(skill_id_backup_path(path));
+        db.migrate()?;
+        db.run_data_migrations()?;
         for warning in &db.migration_warnings {
             eprintln!("ablebase: warning: {warning}");
         }
@@ -69,25 +75,37 @@ impl Db {
         let conn = Connection::open_in_memory()?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let mut db = Self::from_conn(conn);
-        db.run_open_migrations(None)?;
+        db.migrate()?;
+        db.run_data_migrations()?;
         Ok(db)
     }
 
-    /// Schema, then skill ids, then stored settings. Data migrations that cannot apply
-    /// (id collisions, settings that no longer validate) become [`Self::migration_warnings`]
-    /// instead of failing the open.
-    fn run_open_migrations(&mut self, backup: Option<&Path>) -> Result<()> {
-        self.migrate()?;
-        let report = self.migrate_skill_ids_with_backup(backup)?;
-        self.migration_warnings.extend(report.warnings);
-        if let Err(e) = self.migrate_stored_settings() {
-            self.migration_warnings
-                .push(format!("library settings migration skipped: {e}"));
+    /// Skill ids, then stored settings. Data migrations that cannot apply (id collisions,
+    /// legacy settings values) become [`Self::migration_warnings`] instead of failing the
+    /// open; this replaces any previous warnings.
+    fn run_data_migrations(&mut self) -> Result<crate::revision::MigrationReport> {
+        let backup = self.skill_id_backup.clone();
+        let report = self.migrate_skill_ids_with_backup(backup.as_deref())?;
+        let mut warnings = report.warnings.clone();
+        match self.migrate_stored_settings() {
+            Ok(settings_warnings) => warnings.extend(settings_warnings),
+            Err(e) => warnings.push(format!("library settings migration skipped: {e}")),
         }
-        Ok(())
+        self.migration_warnings = warnings;
+        Ok(report)
     }
 
-    /// Non-fatal problems found while migrating this library on open.
+    /// Re-run the open-time data migrations (skill-id rewrite, settings version) after the
+    /// user fixed what blocked them, e.g. renamed one of two colliding skills. Returns the
+    /// renames performed; [`Self::migration_warnings`] is refreshed to what still needs fixing.
+    pub fn repair(&mut self) -> Result<crate::revision::MigrationReport> {
+        let mut report = self.run_data_migrations()?;
+        report.warnings = self.migration_warnings.clone();
+        Ok(report)
+    }
+
+    /// Non-fatal problems found while migrating this library on open (or the last
+    /// [`Self::repair`]).
     pub fn migration_warnings(&self) -> &[String] {
         &self.migration_warnings
     }

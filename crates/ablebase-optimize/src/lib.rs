@@ -568,8 +568,9 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
     Ok(out)
 }
 
-/// Convenience: score + pack + persist selection for a job.
-/// Preserves existing `presentation` overrides when overwriting the same selection id.
+/// Convenience: score + pack + persist selection for a job with Accept-all confirmation
+/// (`accept_matches: true`). Preserves existing `presentation` overrides when overwriting the
+/// same selection id.
 pub fn pack_job(
     db: &Db,
     job_id: &str,
@@ -581,7 +582,10 @@ pub fn pack_job(
         job_id,
         page_target,
         selection_id,
-        PackOptions::default(),
+        PackOptions {
+            accept_matches: true,
+            ..PackOptions::default()
+        },
     )
 }
 
@@ -648,7 +652,7 @@ pub fn pack_job_with_options(
     let mut pinned = presentation.pinned_bullets.clone();
     pinned.extend(presentation.pinned_entities.clone());
 
-    let output = pack_greedy(PackInput {
+    let mut output = pack_greedy(PackInput {
         page_target,
         scores: scores.clone(),
         pinned,
@@ -660,6 +664,7 @@ pub fn pack_job_with_options(
         section_order: settings.presentation.section_order.clone(),
         rule_ctx: rule_ctx.clone(),
     })?;
+    output.warnings.splice(0..0, scores.warnings.iter().cloned());
 
     let created_at = existing
         .as_ref()
@@ -726,6 +731,7 @@ mod tests {
                 fit_summary: String::new(),
                 embedding_model: None,
                 embedding_checksum: None,
+                warnings: vec![],
             },
             pinned: vec![],
             bullet_lengths: std::collections::HashMap::new(),
@@ -763,6 +769,7 @@ mod tests {
                 fit_summary: String::new(),
                 embedding_model: None,
                 embedding_checksum: None,
+                warnings: vec![],
             },
             pinned: vec![],
             bullet_lengths: std::collections::HashMap::new(),
@@ -802,6 +809,7 @@ mod tests {
                 fit_summary: String::new(),
                 embedding_model: None,
                 embedding_checksum: None,
+                warnings: vec![],
             },
             pinned: vec![],
             bullet_lengths,
@@ -877,6 +885,7 @@ mod tests {
                 fit_summary: String::new(),
                 embedding_model: None,
                 embedding_checksum: None,
+                warnings: vec![],
             },
             pinned: vec![],
             bullet_lengths: HashMap::new(),
@@ -927,6 +936,7 @@ mod tests {
                 fit_summary: String::new(),
                 embedding_model: None,
                 embedding_checksum: None,
+                warnings: vec![],
             },
             pinned: vec![],
             bullet_lengths: HashMap::new(),
@@ -1144,6 +1154,7 @@ mod tests {
             Some("selection/job/ops-relaxed"),
             PackOptions {
                 enforce_rules: Some(false),
+                accept_matches: true,
                 ..PackOptions::default()
             },
         )

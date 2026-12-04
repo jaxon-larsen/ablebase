@@ -498,6 +498,9 @@ pub struct ScoreResult {
     /// SHA-256 (hex) of the embedding model weights used for tailored scoring.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding_checksum: Option<String>,
+    /// Non-fatal scoring notes (e.g. embeddings unavailable, lexical-only fallback used).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// Stored `library_settings.settings_version`.
@@ -1238,7 +1241,8 @@ pub(crate) const SETTINGS_SECTION_KEYS: &[(&str, &[(&str, bool)])] = &[
     (
         "render",
         &[
-            ("template", false),
+            // Only "default" exists; omitted means "default" (serde default).
+            ("template", true),
             ("paper_size", false),
             ("density", false),
             ("font_preset", false),
@@ -1458,26 +1462,42 @@ impl LibrarySettings {
     }
 
     /// Parse stored settings JSON, applying [`Self::migrate_stored_value`] first.
-    /// Returns `(settings, migrated)`; does not normalize.
-    pub fn from_stored_value(mut value: Value) -> crate::Result<(Self, bool)> {
+    /// Returns the settings plus, when a version upgrade applied, the upgraded JSON value (the
+    /// only thing the open-time migration persists). Does not normalize.
+    pub fn from_stored_value(mut value: Value) -> crate::Result<(Self, Option<Value>)> {
         let migrated = Self::migrate_stored_value(&mut value);
-        let settings = serde_json::from_value(value)
+        let settings = serde_json::from_value(value.clone())
             .map_err(|e| crate::Error::Internal(format!("parse library_settings: {e}")))?;
-        Ok((settings, migrated))
+        Ok((settings, migrated.then_some(value)))
     }
 
-    /// Tolerant normalization for settings already stored in the DB.
+    /// Tolerant normalization for settings already stored in the DB (runtime view only).
     ///
     /// Unlike [`Self::normalize_and_validate`] (the strict write path), legacy values written by
-    /// older versions still load: `skill_link_mode` migrates to `require_evidence`, an
-    /// unsupported `render.template` falls back to `default`, `min_skills: 0` falls back to the
-    /// default, a non-allowlisted embedding model / malformed checksum reset to unset, and
-    /// heading overrides pointing at a removed heading are dropped. Anything else invalid is
-    /// still an error.
-    pub fn normalize_for_load(&mut self) -> crate::Result<()> {
-        self.render.template = "default".into();
+    /// older versions still load. Each value that cannot be used as stored is replaced *for this
+    /// in-memory copy only* and reported in the returned warnings: an unsupported
+    /// `render.template` (uses `default`), `min_skills: 0` (uses the default, capped by
+    /// `max_skills`), a non-allowlisted embedding model (uses the default model), a malformed
+    /// checksum (ignored), heading overrides naming a missing heading and the retired
+    /// `category_map.devops` key (ignored). Callers must not persist the result as a silent
+    /// rewrite. Anything else invalid is still an error.
+    pub fn normalize_for_load(&mut self) -> crate::Result<Vec<String>> {
+        let mut warnings = Vec::new();
+        let template = self.render.template.trim();
+        if !template.is_empty() && template != "default" {
+            warnings.push(format!(
+                "render.template \"{template}\" is not supported; stored value left as-is, using \"default\""
+            ));
+            self.render.template = "default".into();
+        }
         if self.presentation.min_skills == 0 {
-            self.presentation.min_skills = default_min_skills();
+            let runtime = default_min_skills()
+                .min(self.presentation.max_skills.unwrap_or(usize::MAX))
+                .max(1);
+            warnings.push(format!(
+                "presentation.min_skills is 0 (invalid); stored value left as-is, using {runtime}"
+            ));
+            self.presentation.min_skills = runtime;
         }
         let headings: Vec<String> = self
             .presentation
@@ -1485,20 +1505,46 @@ impl LibrarySettings {
             .iter()
             .map(|h| h.trim().to_string())
             .collect();
-        self.presentation
-            .skill_heading_overrides
-            .retain(|_, heading| headings.iter().any(|h| h == heading.trim()));
+        self.presentation.skill_heading_overrides.retain(|skill_id, heading| {
+            let known = headings.iter().any(|h| h == heading.trim());
+            if !known {
+                warnings.push(format!(
+                    "presentation.skill_heading_overrides[{skill_id}] = \"{heading}\" names no skill heading; ignored (stored value left as-is)"
+                ));
+            }
+            known
+        });
+        if self
+            .presentation
+            .category_map
+            .keys()
+            .any(|k| k.trim().eq_ignore_ascii_case("devops"))
+        {
+            warnings.push(
+                "presentation.category_map.devops is no longer supported (use skill_heading_overrides); ignored"
+                    .into(),
+            );
+        }
         let model = self.scoring.embedding_model.trim();
         if !model.is_empty() && !crate::embed::ALLOWLISTED_MODELS.contains(&model) {
+            warnings.push(format!(
+                "scoring.embedding_model \"{model}\" is not allowlisted; stored value left as-is, using {}",
+                crate::embed::DEFAULT_MODEL_ID
+            ));
             self.scoring.embedding_model = default_embedding_model();
         }
         if let Some(sum) = &self.scoring.embedding_checksum {
             let sum = sum.trim();
             if !sum.is_empty() && (sum.len() != 64 || !sum.bytes().all(|b| b.is_ascii_hexdigit())) {
+                warnings.push(
+                    "scoring.embedding_checksum is not a 64-hex SHA-256; ignored (stored value left as-is)"
+                        .into(),
+                );
                 self.scoring.embedding_checksum = None;
             }
         }
-        self.normalize_and_validate()
+        self.normalize_and_validate()?;
+        Ok(warnings)
     }
 }
 

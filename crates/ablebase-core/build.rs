@@ -3,8 +3,9 @@
 //! Fixed install destination (matches `embed.rs`): `<cache>/ablebase/onnxruntime/<ORT_VERSION>/<lib>`
 //! where `<cache>` is `%LOCALAPPDATA%`, else `$XDG_CACHE_HOME`, else `$HOME/.cache`. The runtime is
 //! installed there and nowhere else; it is never copied next to build outputs. After a successful
-//! install the downloaded `.nupkg`, the `.zip` copy, and the `extract/` scratch directory are
-//! deleted, and sibling version directories other than `<ORT_VERSION>` are pruned.
+//! install the downloaded `.nupkg` and the `extract/` scratch directory are deleted, and sibling
+//! version directories other than `<ORT_VERSION>` are pruned. A failed extraction removes
+//! `extract/` but keeps the `.nupkg` for a retry.
 //!
 //! - Windows: downloads `runtimes/win-x64/native/onnxruntime.dll` from the NuGet package.
 //! - Linux:   `runtimes/linux-x64|linux-arm64/native/libonnxruntime.so`.
@@ -159,11 +160,35 @@ fn cleanup_cache(cache: &Path) {
     }
 }
 
-/// Delete the nupkg, the zip copy used for `Expand-Archive`, and the extraction scratch dir.
+/// Delete the nupkg plus the extraction scratch (see [`remove_extract_scratch`]).
 fn remove_download_artifacts(cache: &Path) {
-    let _ = fs::remove_file(cache.join(format!("Microsoft.ML.OnnxRuntime.{ORT_VERSION}.nupkg")));
-    let _ = fs::remove_file(cache.join("ort.zip"));
-    let _ = fs::remove_dir_all(cache.join("extract"));
+    remove_with_retry(&cache.join(format!("Microsoft.ML.OnnxRuntime.{ORT_VERSION}.nupkg")));
+    remove_extract_scratch(cache);
+}
+
+/// Delete the `extract/` scratch dir and the `ort.zip` copy older builds made for
+/// `Expand-Archive`.
+fn remove_extract_scratch(cache: &Path) {
+    remove_with_retry(&cache.join("ort.zip"));
+    remove_with_retry(&cache.join("extract"));
+}
+
+/// Best-effort delete of a file or directory. Windows can hold a just-written file open for a
+/// moment (antivirus scan, a child process handle still closing), so retry briefly.
+fn remove_with_retry(path: &Path) {
+    for attempt in 0..5 {
+        let res = if path.is_dir() {
+            fs::remove_dir_all(path)
+        } else {
+            fs::remove_file(path)
+        };
+        match res {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) if attempt < 4 => std::thread::sleep(std::time::Duration::from_millis(200)),
+            Err(_) => return,
+        }
+    }
 }
 
 /// Copy `src` to `dest` via a temp file + rename so a half-written library is never visible.
@@ -171,12 +196,13 @@ fn install_runtime(src: &Path, dest: &Path) -> Result<(), String> {
     let tmp = dest.with_extension("tmp");
     fs::copy(src, &tmp).map_err(|e| e.to_string())?;
     if let Err(e) = fs::rename(&tmp, dest) {
-        // Windows cannot rename over an existing file in some cases; fall back to replace.
-        let _ = fs::remove_file(dest);
-        if fs::rename(&tmp, dest).is_err() {
-            let _ = fs::remove_file(&tmp);
-            return Err(e.to_string());
+        remove_with_retry(&tmp);
+        // On Windows a running process that loaded the library keeps it locked, so it cannot be
+        // replaced. The path is versioned, so an existing copy is already the right build.
+        if dest.is_file() {
+            return Ok(());
         }
+        return Err(e.to_string());
     }
     Ok(())
 }
@@ -271,42 +297,78 @@ fn download_ort(plat: &Platform, cache: &Path) -> Result<(), String> {
         }
     }
 
-    let entry = format!("runtimes/{}/native/{}", plat.rid, plat.lib);
-    let extract = cache.join("extract");
-    let _ = fs::remove_dir_all(&extract);
-    fs::create_dir_all(&extract).map_err(|e| e.to_string())?;
-
-    if plat.os == TargetOs::Windows {
-        // nupkg is a zip; Expand-Archive requires a .zip extension.
-        let zip_path = cache.join("ort.zip");
-        fs::copy(&nupkg, &zip_path).map_err(|e| e.to_string())?;
-        let status = Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-Command",
-                &format!(
-                    "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
-                    ps_quote(&zip_path),
-                    ps_quote(&extract)
-                ),
-            ])
-            .status()
-            .map_err(|e| format!("powershell: {e}"))?;
-        if !status.success() {
-            return Err("Expand-Archive failed".into());
+    let installed = extract_and_install(plat, &nupkg, &cache.join("extract"), &cache.join(plat.lib));
+    match installed {
+        Ok(()) => {
+            remove_download_artifacts(cache);
+            Ok(())
         }
-    } else {
-        extract_unix(&nupkg, &extract, &entry)?;
+        Err(e) => {
+            // Keep the verified download (curl -f) so a retry or CI can reuse it; never leave a
+            // half-extracted scratch dir behind.
+            remove_extract_scratch(cache);
+            Err(format!(
+                "{e} (package kept at {}; delete it to force a fresh download)",
+                nupkg.display()
+            ))
+        }
     }
+}
 
+fn extract_and_install(
+    plat: &Platform,
+    nupkg: &Path,
+    extract: &Path,
+    dest: &Path,
+) -> Result<(), String> {
+    let entry = format!("runtimes/{}/native/{}", plat.rid, plat.lib);
+    remove_with_retry(extract);
+    fs::create_dir_all(extract).map_err(|e| e.to_string())?;
+    if plat.os == TargetOs::Windows {
+        extract_windows(nupkg, extract, &entry)?;
+    } else {
+        extract_unix(nupkg, extract, &entry)?;
+    }
     let src = extract.join(&entry);
     if !src.is_file() {
         return Err(format!("{} not found in nupkg ({})", plat.lib, src.display()));
     }
-    let installed = install_runtime(&src, &cache.join(plat.lib));
-    // Always drop the nupkg / zip / extract scratch, whether or not the install succeeded.
-    remove_download_artifacts(cache);
-    installed
+    install_runtime(&src, dest)
+}
+
+/// Extract one entry from the nupkg with .NET `ZipFile`.
+///
+/// Not `Expand-Archive`: it insists on a `.zip` extension (forcing a copy of the package), its
+/// errors are non-terminating so `powershell.exe` can exit 0 without extracting anything, and
+/// it unpacks every entry (long paths). Here errors are terminating, only the needed entry is
+/// written, and the archive handle is disposed so the nupkg can be deleted afterwards.
+fn extract_windows(nupkg: &Path, dest: &Path, entry: &str) -> Result<(), String> {
+    let out = dest.join(entry);
+    let out_dir = out.parent().unwrap_or(dest);
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'; \
+         Add-Type -AssemblyName System.IO.Compression; \
+         Add-Type -AssemblyName System.IO.Compression.FileSystem; \
+         $zip = [System.IO.Compression.ZipFile]::OpenRead('{nupkg}'); \
+         try {{ \
+           $e = $zip.GetEntry('{entry}'); \
+           if ($null -eq $e) {{ throw 'entry {entry} not found in package' }}; \
+           [void][System.IO.Directory]::CreateDirectory('{out_dir}'); \
+           [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, '{out}', $true) \
+         }} finally {{ $zip.Dispose() }}",
+        nupkg = ps_quote(nupkg),
+        entry = entry.replace('\'', "''"),
+        out_dir = ps_quote(out_dir),
+        out = ps_quote(&out),
+    );
+    let status = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .status()
+        .map_err(|e| format!("powershell: {e}"))?;
+    if !status.success() || !out.is_file() {
+        return Err(format!("extracting {entry} with powershell failed ({status})"));
+    }
+    Ok(())
 }
 
 /// Extract a single entry from the nupkg (zip) using whichever tool is available.

@@ -103,8 +103,8 @@ jobs:
           mkdir -p "$STAGE"
           cp "target/release/$BIN" "$STAGE/"
           # Prefer a library already copied beside the binary; otherwise the per-user cache
-          # populated by ablebase-core/build.rs. On Windows, Expand-Archive can report
-          # success without extracting, so also unpack the library from the downloaded nupkg.
+          # populated by ablebase-core/build.rs. When build.rs cannot extract the library it
+          # keeps the downloaded nupkg, so also unpack the library from there.
           FOUND="$(find target/release -name "$LIB" -type f 2>/dev/null | head -n 1 || true)"
           if [ -z "$FOUND" ]; then
             for base in "${LOCALAPPDATA:-}" "${XDG_CACHE_HOME:-}" "$HOME/.cache"; do
