@@ -6,6 +6,8 @@ use crate::error::{Error, Result};
 
 const MIGRATION_001: &str = include_str!("../migrations/001_init.sql");
 const MIGRATION_007: &str = include_str!("../migrations/007_portfolio_visibility.sql");
+const MIGRATION_008: &str = include_str!("../migrations/008_skill_match_flags.sql");
+const CURRENT_SCHEMA: &str = "8";
 
 const MIGRATION_006: &str = "
 CREATE TABLE IF NOT EXISTS library_revision (
@@ -108,22 +110,32 @@ impl Db {
     }
 
     fn migrate(&self) -> Result<()> {
-        if self.read_schema_version()?.as_deref() == Some("7") {
+        if self.read_schema_version()?.as_deref() == Some(CURRENT_SCHEMA) {
             return Ok(());
         }
         self.with_immediate_tx(|| {
-            match self.read_schema_version()?.as_deref() {
-                None => self.conn.execute_batch(MIGRATION_001)?,
-                Some("5") => self.conn.execute_batch(MIGRATION_006)?,
-                Some("6") => {}
-                Some("7") => return Ok(()),
+            let needs_007 = match self.read_schema_version()?.as_deref() {
+                None => {
+                    self.conn.execute_batch(MIGRATION_001)?;
+                    true
+                }
+                Some("5") => {
+                    self.conn.execute_batch(MIGRATION_006)?;
+                    true
+                }
+                Some("6") => true,
+                Some("7") => false,
+                Some(CURRENT_SCHEMA) => return Ok(()),
                 Some(other) => {
                     return Err(Error::Internal(format!(
                         "unsupported db schema_version: {other}"
                     )));
                 }
+            };
+            if needs_007 {
+                self.conn.execute_batch(MIGRATION_007)?;
             }
-            self.conn.execute_batch(MIGRATION_007)?;
+            self.conn.execute_batch(MIGRATION_008)?;
             Ok(())
         })
     }
@@ -156,7 +168,7 @@ mod tests {
     #[test]
     fn migrate_fresh_in_memory() {
         let db = Db::open_in_memory().unwrap();
-        assert_eq!(db.schema_version().unwrap(), "7");
+        assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA);
     }
 
     #[test]
@@ -213,10 +225,10 @@ mod tests {
         .unwrap();
         let db = Db::from_conn(conn);
         db.migrate().unwrap();
-        assert_eq!(db.schema_version().unwrap(), "7");
+        assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA);
         assert_eq!(db.get_skill("skills/rust").unwrap().name, "Rust");
         // Idempotent when opened at the current schema.
         db.migrate().unwrap();
-        assert_eq!(db.schema_version().unwrap(), "7");
+        assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA);
     }
 }

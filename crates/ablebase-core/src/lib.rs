@@ -10,6 +10,7 @@ pub mod form_schema;
 pub mod interchange;
 pub mod library;
 pub mod links;
+pub mod matching;
 pub mod models;
 pub mod presentation;
 pub mod revision;

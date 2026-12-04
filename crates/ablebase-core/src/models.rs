@@ -191,6 +191,16 @@ pub struct Skill {
     pub keywords: Vec<String>,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Extra job-description spellings for this skill (in addition to `scoring.aliases`).
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    /// Match the name and `aliases` only with the exact case written (e.g. `Go`, `AI`).
+    #[serde(default)]
+    pub case_sensitive: bool,
+    /// Neighbor terms; a JD hit counts only when one appears within
+    /// [`crate::matching::CONTEXT_WINDOW_CHARS`] of it. Otherwise the hit is `unresolved`.
+    #[serde(default)]
+    pub needs_context: Vec<String>,
     #[serde(default)]
     pub exclude: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -402,6 +412,14 @@ pub struct PresentationOverrides {
     pub enforce_rules: Option<bool>,
     #[serde(default)]
     pub section_order: Option<Vec<String>>,
+    /// Bullet refs printed first within their entry, in this order. Unlisted bullets follow
+    /// in library position order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bullet_order: Vec<String>,
+    /// Entity and skill ids printed first within their section (skills: within their
+    /// heading), in this order. Unlisted ids keep the section's default order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entity_order: Vec<String>,
     /// skill id → resume heading (Languages | Libraries | Tools | Platforms | Other)
     #[serde(default)]
     pub skill_categories: BTreeMap<String, String>,
@@ -452,6 +470,10 @@ pub struct Selection {
     pub score_snapshot: Option<Value>,
     #[serde(default)]
     pub presentation: PresentationOverrides,
+    /// Skill ids confirmed for this build (match → confirm → pack). `None` for general
+    /// builds and selections packed before confirmation existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_skills: Option<Vec<String>>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]
@@ -924,9 +946,10 @@ impl LibrarySettings {
                     vec!["containerization".into(), "docker".into()],
                     vec!["automated testing".into(), "pytest".into()],
                 ];
+                // "go" is ordinary English; the watchlist uses the unambiguous spelling.
                 s.scoring.common_missing_terms = vec![
                     "rust",
-                    "go",
+                    "golang",
                     "python",
                     "java",
                     "typescript",

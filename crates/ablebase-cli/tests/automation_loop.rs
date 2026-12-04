@@ -75,6 +75,248 @@ fn update_library_then_rebuild_resume() {
     assert_eq!(listed["name"], "SQL");
 }
 
+fn call(
+    app: &mut App,
+    command: &str,
+    params: serde_json::Value,
+) -> ablebase_core::Result<serde_json::Value> {
+    ablebase_build::handle_request(
+        app,
+        Request {
+            schema_version: 1,
+            id: None,
+            command: command.into(),
+            params,
+        },
+    )
+}
+
+fn seeded_app() -> App {
+    std::env::set_var("ABLEBASE_LEXICAL_ONLY", "1");
+    let mut app = App {
+        db: Db::open_in_memory().expect("db"),
+    };
+    let seed = fs::read_to_string(workspace_root().join("fixtures/demo/seed.jsonl"))
+        .expect("read demo seed");
+    for line in seed.lines().filter(|line| !line.trim().is_empty()) {
+        handle(&mut app, line);
+    }
+    app
+}
+
+/// The bot path: match → confirm (Accept all, or an edited list) → pack, all over JSON.
+#[test]
+fn match_confirm_pack_persists_confirmed_skills() {
+    let mut app = seeded_app();
+    let job = "job/demo-data-engineer";
+    let proposal = call(&mut app, "match", json!({ "job_id": job })).expect("match");
+    let matched: Vec<String> = proposal["matched"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["skill_id"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        matched.contains(&"skills/languages/python".to_string()),
+        "{proposal}"
+    );
+    assert!(
+        !matched.contains(&"skills/languages/rust".to_string()),
+        "{proposal}"
+    );
+
+    // Accept all stores exactly the matched ids on the selection.
+    let report = call(
+        &mut app,
+        "pack",
+        json!({ "job_id": job, "accept_matches": true }),
+    )
+    .expect("pack accept-all");
+    let sel_id = report["selection_id"].as_str().unwrap().to_string();
+    let sel = app.db.get_selection(&sel_id).unwrap();
+    assert_eq!(sel.confirmed_skills.as_deref(), Some(matched.as_slice()));
+
+    // With neither field, pack confirms the matched skills too.
+    call(&mut app, "pack", json!({ "job_id": job })).expect("pack default");
+    let sel = app.db.get_selection(&sel_id).unwrap();
+    assert_eq!(sel.confirmed_skills.as_deref(), Some(matched.as_slice()));
+
+    // An edited list: drop pytest, hand-add Rust (absent from the JD). Rust counts as a
+    // required-tier direct hit; pytest no longer counts as asked for.
+    let mut edited: Vec<String> = matched
+        .iter()
+        .filter(|id| id.as_str() != "skills/tools/pytest")
+        .cloned()
+        .collect();
+    edited.push("skills/languages/rust".into());
+    call(
+        &mut app,
+        "pack",
+        json!({ "job_id": job, "confirmed_skills": edited }),
+    )
+    .expect("pack edited");
+    let sel = app.db.get_selection(&sel_id).unwrap();
+    assert_eq!(sel.confirmed_skills.as_deref(), Some(edited.as_slice()));
+    let scores: ablebase_core::ScoreResult =
+        serde_json::from_value(sel.score_snapshot.clone().unwrap()).unwrap();
+    assert!(
+        scores.skill_scores["skills/languages/rust"] >= 0.99,
+        "{scores:?}"
+    );
+    assert!(scores
+        .required_skills
+        .contains(&"skills/languages/rust".to_string()));
+    assert!(!scores
+        .required_skills
+        .contains(&"skills/tools/pytest".to_string()));
+
+    // `score` takes the same confirmation fields.
+    let scored = call(
+        &mut app,
+        "score",
+        json!({ "job_id": job, "confirmed_skills": edited }),
+    )
+    .expect("score edited");
+    assert!(
+        scored["skill_scores"]["skills/languages/rust"]
+            .as_f64()
+            .unwrap()
+            >= 0.99
+    );
+
+    // Unknown ids fail loudly instead of being dropped.
+    let err = call(
+        &mut app,
+        "pack",
+        json!({ "job_id": job, "confirmed_skills": ["skills/nope"] }),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("skills/nope"), "{err}");
+}
+
+#[test]
+fn bullet_and_entity_order_overrides_reorder_print() {
+    let mut app = seeded_app();
+    let job = "job/demo-data-engineer";
+    let report = call(
+        &mut app,
+        "pack",
+        json!({ "job_id": job, "accept_matches": true }),
+    )
+    .expect("pack");
+    let sel_id = report["selection_id"].as_str().unwrap().to_string();
+    let mut sel = app.db.get_selection(&sel_id).unwrap();
+    sel.included
+        .entities
+        .retain(|id| !id.starts_with("experience/"));
+    sel.included.bullets = vec![
+        "experience/northwind:0".into(),
+        "experience/northwind:1".into(),
+        "experience/cascade-ta:0".into(),
+    ];
+    app.db.upsert_selection(sel).unwrap();
+
+    let ids_in_order = |app: &App| -> Vec<String> {
+        ablebase_render::preview_docx(&app.db, &sel_id)
+            .unwrap()
+            .document_map
+            .into_iter()
+            .map(|b| b.id)
+            .filter(|id| id.starts_with("experience/"))
+            .collect()
+    };
+    // Default: current role (cascade-ta, present) before the ended internship; bullets by position.
+    assert_eq!(
+        ids_in_order(&app),
+        [
+            "experience/cascade-ta",
+            "experience/cascade-ta:0",
+            "experience/northwind",
+            "experience/northwind:0",
+            "experience/northwind:1",
+        ]
+    );
+
+    call(
+        &mut app,
+        "selection.patch",
+        json!({ "id": sel_id, "entity_order": ["experience/northwind"] }),
+    )
+    .expect("patch entity_order");
+    call(
+        &mut app,
+        "resume.edit",
+        json!({
+            "selection_id": sel_id,
+            "target": "bullet_order",
+            "scope": "once",
+            "value": ["experience/northwind:1"]
+        }),
+    )
+    .expect("edit bullet_order");
+    assert_eq!(
+        ids_in_order(&app),
+        [
+            "experience/northwind",
+            "experience/northwind:1",
+            "experience/northwind:0",
+            "experience/cascade-ta",
+            "experience/cascade-ta:0",
+        ]
+    );
+
+    // Re-packing keeps the overrides; `null` clears them.
+    call(
+        &mut app,
+        "pack",
+        json!({ "job_id": job, "accept_matches": true }),
+    )
+    .expect("repack");
+    let sel = app.db.get_selection(&sel_id).unwrap();
+    assert_eq!(sel.presentation.entity_order, ["experience/northwind"]);
+    call(
+        &mut app,
+        "selection.patch",
+        json!({ "id": sel_id, "entity_order": null, "bullet_order": [] }),
+    )
+    .expect("clear orders");
+    let sel = app.db.get_selection(&sel_id).unwrap();
+    assert!(sel.presentation.entity_order.is_empty() && sel.presentation.bullet_order.is_empty());
+}
+
+#[test]
+fn job_load_accepts_field_aliases() {
+    let mut app = seeded_app();
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("queue.json");
+    fs::write(
+        &path,
+        serde_json::to_string(&json!([{
+            "id": "alias-co",
+            "title": "Engineer",
+            "employer": "Alias Co",
+            "link": "https://example.com/jobs/1",
+            "jd_text": "  ",
+            "jd": "Requirements: Python."
+        }]))
+        .unwrap(),
+    )
+    .unwrap();
+    call(
+        &mut app,
+        "job.load",
+        json!({ "path": path.display().to_string() }),
+    )
+    .expect("load");
+    let job = app.db.get_job("job/alias-co").unwrap();
+    assert_eq!(job.company.as_deref(), Some("Alias Co"));
+    assert_eq!(
+        job.source_url.as_deref(),
+        Some("https://example.com/jobs/1")
+    );
+    assert_eq!(job.jd_text, "Requirements: Python.");
+}
+
 #[test]
 fn manually_added_bullet_survives_reopen_and_page_trimming() {
     std::env::set_var("ABLEBASE_LEXICAL_ONLY", "1");

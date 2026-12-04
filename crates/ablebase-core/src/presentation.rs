@@ -125,6 +125,20 @@ pub fn is_hidden(overrides: &PresentationOverrides, id: &str) -> bool {
     overrides.hidden.iter().any(|h| h == id)
 }
 
+/// Stable-sort `items` so ids listed in `order` come first, in that order; unlisted items
+/// keep their existing relative order after them.
+pub fn apply_manual_order<T>(items: &mut [T], order: &[String], id: impl Fn(&T) -> &str) {
+    if order.is_empty() {
+        return;
+    }
+    items.sort_by_key(|item| {
+        order
+            .iter()
+            .position(|o| o == id(item))
+            .unwrap_or(order.len())
+    });
+}
+
 /// Resume skill row heading for a skill.
 /// Precedence:
 /// 1. Per-selection override (`overrides.skill_categories`)
@@ -239,6 +253,9 @@ mod tests {
             notes: None,
             keywords: vec![],
             tags: vec![],
+            aliases: vec![],
+            case_sensitive: false,
+            needs_context: vec![],
             exclude: false,
             exclude_from_portfolio: None,
             sort_hint: 0,

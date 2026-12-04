@@ -73,6 +73,7 @@ fn certification_appears_on_pdf_document_map() {
         presentation: PresentationOverrides::default(),
         created_at: String::new(),
         updated_at: String::new(),
+        confirmed_skills: None,
     })
     .unwrap();
 

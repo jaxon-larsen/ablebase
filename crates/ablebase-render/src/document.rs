@@ -9,7 +9,7 @@ use ablebase_core::models::{
     Profile,
 };
 use ablebase_core::presentation::{
-    is_hidden, resolve_field, resolve_section_order, resolve_section_title, resolve_show_project_type,
+    apply_manual_order, is_hidden, resolve_field, resolve_section_order, resolve_section_title, resolve_show_project_type,
     resolve_skill_heading, resolve_text, SKILL_HEADINGS,
 };
 use ablebase_core::timeutil::now_iso;
@@ -307,6 +307,7 @@ fn bullets_for(
             .map(|r| r.position)
             .unwrap_or(0)
     });
+    apply_manual_order(&mut refs, &presentation.bullet_order, String::as_str);
     let Ok(all) = db.list_bullets(Some(entity_id)) else {
         return vec![];
     };
@@ -512,13 +513,14 @@ fn build_education_section(
     prefs: &PresentationSettings,
     map: &mut Vec<DocumentBlock>,
 ) -> Option<ResumeSection> {
-    let edu: Vec<Education> = included
+    let mut edu: Vec<Education> = included
         .entities
         .iter()
         .filter(|id| ablebase_core::EntityKind::Education.id_matches(id))
         .filter(|id| !is_hidden(presentation, id))
         .filter_map(|id| db.get_education(id).ok())
         .collect();
+    apply_manual_order(&mut edu, &presentation.entity_order, |e| &e.id);
     if edu.is_empty() {
         return None;
     }
@@ -564,7 +566,9 @@ fn build_skills_section(
 
     let mut by_cat: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     let mut skill_blocks: Vec<DocumentBlock> = Vec::new();
-    for sid in &included.skills {
+    let mut skill_ids: Vec<&String> = included.skills.iter().collect();
+    apply_manual_order(&mut skill_ids, &presentation.entity_order, |s| s.as_str());
+    for sid in skill_ids {
         if is_hidden(presentation, sid) {
             continue;
         }
@@ -630,6 +634,7 @@ fn build_experience_section(
         })
         .collect();
     experiences.sort_by(|a, b| compare_experience_recency_desc(&a.0, &b.0));
+    apply_manual_order(&mut experiences, &presentation.entity_order, |e| &e.0.id);
 
     if experiences.is_empty() {
         return None;
@@ -673,6 +678,7 @@ fn build_projects_section(
         })
         .collect();
     projects.sort_by(|a, b| b.0.date.cmp(&a.0.date));
+    apply_manual_order(&mut projects, &presentation.entity_order, |p| &p.0.id);
 
     if projects.is_empty() {
         return None;
@@ -733,13 +739,14 @@ fn build_certs_section(
     prefs: &PresentationSettings,
     map: &mut Vec<DocumentBlock>,
 ) -> Option<ResumeSection> {
-    let certs: Vec<Certification> = included
+    let mut certs: Vec<Certification> = included
         .entities
         .iter()
         .filter(|id| ablebase_core::EntityKind::Certification.id_matches(id))
         .filter(|id| !is_hidden(presentation, id))
         .filter_map(|id| db.get_certification(id).ok())
         .collect();
+    apply_manual_order(&mut certs, &presentation.entity_order, |c| &c.id);
     if certs.is_empty() {
         return None;
     }
@@ -781,6 +788,7 @@ fn build_publications_section(
         })
         .collect();
     pubs.sort_by(|a, b| b.0.date.cmp(&a.0.date));
+    apply_manual_order(&mut pubs, &presentation.entity_order, |p| &p.0.id);
 
     if pubs.is_empty() {
         return None;
@@ -837,6 +845,7 @@ fn build_classes_section(
         .filter_map(|id| db.get_class(id).ok())
         .collect();
     classes.sort_by(|a, b| a.code.cmp(&b.code));
+    apply_manual_order(&mut classes, &presentation.entity_order, |c| &c.id);
     if classes.is_empty() {
         return None;
     }
@@ -861,13 +870,14 @@ fn build_awards_section(
     prefs: &PresentationSettings,
     map: &mut Vec<DocumentBlock>,
 ) -> Option<ResumeSection> {
-    let awards: Vec<Award> = included
+    let mut awards: Vec<Award> = included
         .entities
         .iter()
         .filter(|id| ablebase_core::EntityKind::Award.id_matches(id))
         .filter(|id| !is_hidden(presentation, id))
         .filter_map(|id| db.get_award(id).ok())
         .collect();
+    apply_manual_order(&mut awards, &presentation.entity_order, |a| &a.id);
     if awards.is_empty() {
         return None;
     }

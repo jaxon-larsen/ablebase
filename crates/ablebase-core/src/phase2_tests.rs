@@ -42,6 +42,9 @@ fn skill(id: &str, name: &str) -> Skill {
         notes: None,
         keywords: vec![],
         tags: vec![],
+        aliases: vec![],
+        case_sensitive: false,
+        needs_context: vec![],
         exclude: false,
         exclude_from_portfolio: None,
         sort_hint: 0,
@@ -612,6 +615,7 @@ fn migrate_skill_ids_rewrites_refs_and_skips_collisions_with_warning() {
         presentation,
         created_at: String::new(),
         updated_at: String::new(),
+        confirmed_skills: None,
     })
     .unwrap();
     let mut settings = LibrarySettings::preset("tech-starter").unwrap();

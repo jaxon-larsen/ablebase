@@ -275,6 +275,26 @@ impl Db {
                         s.skill_kind
                     )));
                 }
+                for (field, terms) in [
+                    ("aliases", &mut s.aliases),
+                    ("needs_context", &mut s.needs_context),
+                ] {
+                    let mut seen = std::collections::HashSet::new();
+                    let mut cleaned = Vec::with_capacity(terms.len());
+                    for term in terms.iter() {
+                        let term = term.trim();
+                        if term.is_empty() {
+                            return Err(Error::InvalidParams(format!(
+                                "{field} entries must not be blank"
+                            )));
+                        }
+                        require_name(term, field)?;
+                        if seen.insert(term.to_lowercase()) {
+                            cleaned.push(term.to_string());
+                        }
+                    }
+                    *terms = cleaned;
+                }
                 Ok(())
             }
             crate::Entity::Award(a) => require_name(&a.name, "name"),

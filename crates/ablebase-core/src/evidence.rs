@@ -330,6 +330,20 @@ pub(crate) fn apply_selection_patch_fields(
                 .any(|value| value.as_str() == Some(id.as_str()))
         });
     }
+    for (key, slot) in [
+        ("bullet_order", &mut sel.presentation.bullet_order),
+        ("entity_order", &mut sel.presentation.entity_order),
+    ] {
+        match patch.get(key) {
+            None => {}
+            Some(Value::Null) => slot.clear(),
+            Some(v) => {
+                *slot = serde_json::from_value(v.clone()).map_err(|_| {
+                    Error::InvalidParams(format!("{key} must be an array of ids"))
+                })?;
+            }
+        }
+    }
 
     Ok((added_bullets, added_entities))
 }

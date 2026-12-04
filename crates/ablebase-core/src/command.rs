@@ -32,6 +32,13 @@ pub struct PackParams {
     pub file_kind: Option<ResumeFileKind>,
     #[serde(default)]
     pub enforce_rules: Option<bool>,
+    /// Accept-all: confirm every `matched` skill from `match` (plus any `confirmed_skills`).
+    #[serde(default)]
+    pub accept_matches: bool,
+    /// Exact confirmed skill ids (may include unresolved or hand-added skills). With neither
+    /// field set, pack confirms the matched skills, same as `accept_matches`.
+    #[serde(default)]
+    pub confirmed_skills: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,6 +114,7 @@ pub enum Command {
     JobLoad(JobLoadParams),
     JobGet(Value),
     JobList,
+    Match(Value),
     Score(Value),
     SelectionGet(Value),
     SelectionList,
@@ -147,6 +155,7 @@ impl Command {
             "job.load" => Self::JobLoad(parse_params(params)?),
             "job.get" => Self::JobGet(params.clone()),
             "job.list" => Self::JobList,
+            "match" | "job.match" => Self::Match(params.clone()),
             "score" => Self::Score(params.clone()),
             "selection.get" => Self::SelectionGet(params.clone()),
             "selection.list" => Self::SelectionList,

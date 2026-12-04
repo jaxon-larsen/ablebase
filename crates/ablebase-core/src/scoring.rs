@@ -5,242 +5,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::db::Db;
 use crate::entity::Entity;
 use crate::error::Result;
+use crate::matching::{contains_term, matched_terms, JdMatch, WEIGHT_REQUIRED};
 use crate::models::{ScoreResult, ScoringSettings};
+#[cfg(test)]
+use crate::matching::{is_noise, passage_priority, stop_set};
 
-const SHORT_ALLOW: &[&str] = &["c", "go", "r", "ai", "ml", "ui", "ux"];
-/// Ambiguous short tokens that must not match common English / compound forms.
-const AMBIGUOUS_SHORT: &[&str] = &["go", "ai"];
-
-const WEIGHT_REQUIRED: i32 = 4;
-const WEIGHT_PREFERRED: i32 = 2;
-const WEIGHT_CONTEXT: i32 = 1;
 /// Reference raw weight so a lone weak hit cannot rescale to 1.0.
 const SCORE_REFERENCE: f32 = WEIGHT_REQUIRED as f32;
-
-fn canonicalize(term: &str, aliases: &BTreeMap<String, String>) -> String {
-    let t = term.to_lowercase();
-    aliases.get(&t).cloned().unwrap_or(t)
-}
-
-/// Case-insensitive stop-term set from settings.
-fn stop_set(scoring: &ScoringSettings) -> HashSet<String> {
-    scoring
-        .stop_terms
-        .iter()
-        .map(|t| t.trim().to_lowercase())
-        .filter(|t| !t.is_empty())
-        .collect()
-}
-
-fn is_noise(t: &str, stop: &HashSet<String>) -> bool {
-    let low = t.to_lowercase();
-    stop.contains(&low) || (low.len() <= 1 && !SHORT_ALLOW.contains(&low.as_str()))
-}
-
-fn contains_term(hay: &str, term: &str) -> bool {
-    if term.is_empty() {
-        return false;
-    }
-    let hay_orig = hay;
-    let hay = hay.to_lowercase();
-    let term = term.to_lowercase();
-    // word-boundary-ish: not alphanumeric on either side. Advance by char
-    // boundaries so multi-byte punctuation (e.g. en-dash) never panics.
-    let bytes = hay.as_bytes();
-    let term_ends_alnum = term
-        .as_bytes()
-        .last()
-        .is_some_and(u8::is_ascii_alphanumeric);
-    // 1-char and other SHORT_ALLOW tokens reject hyphen/compound neighbors (AI-FOO, go-to).
-    let short_guard = term.len() == 1 || SHORT_ALLOW.contains(&term.as_str());
-    let ambiguous = AMBIGUOUS_SHORT.contains(&term.as_str());
-    for (i, _) in hay.char_indices() {
-        if !hay[i..].starts_with(term.as_str()) {
-            continue;
-        }
-        let before_ok = i == 0 || {
-            let prev = bytes[i - 1];
-            !prev.is_ascii_alphanumeric()
-                && !(prev == b'&' && i >= 2 && bytes[i - 2].is_ascii_alphanumeric())
-                && !(short_guard
-                    && matches!(prev, b'-' | b'.' | b'\'')
-                    && i >= 2
-                    && bytes[i - 2].is_ascii_alphanumeric())
-        };
-        let after = i + term.len();
-        let after_ok = after >= bytes.len() || {
-            let next = bytes[after];
-            !next.is_ascii_alphanumeric()
-                && !(term_ends_alnum && matches!(next, b'+' | b'#'))
-                && !(next == b'&'
-                    && bytes.get(after + 1).is_some_and(u8::is_ascii_alphanumeric))
-                && !(short_guard
-                    && matches!(next, b'-' | b'.')
-                    && bytes.get(after + 1).is_some_and(u8::is_ascii_alphanumeric))
-        };
-        if !(before_ok && after_ok) {
-            continue;
-        }
-        if ambiguous {
-            // "go" / "ai" need tech-looking case so "ready to go" and soft prose stay out.
-            let Some(orig) = hay_orig.get(i..after) else {
-                continue;
-            };
-            let ok = match term.as_str() {
-                "go" => orig == "Go",
-                "ai" => orig.eq_ignore_ascii_case("AI") && orig.chars().all(|c| c.is_ascii_uppercase()),
-                _ => true,
-            };
-            if !ok {
-                continue;
-            }
-        }
-        return true;
-    }
-    false
-}
-
-fn matched_terms(
-    text: &str,
-    terms: &HashSet<String>,
-    aliases: &BTreeMap<String, String>,
-) -> HashSet<String> {
-    let mut out = HashSet::new();
-    for t in terms {
-        let alias_hits = aliases
-            .iter()
-            .filter(|(_, c)| *c == t)
-            .map(|(a, _)| a.as_str())
-            .chain(std::iter::once(t.as_str()));
-        for a in alias_hits {
-            if contains_term(text, a) {
-                out.insert(t.clone());
-                break;
-            }
-        }
-    }
-    out
-}
-
-fn build_vocabulary(
-    db: &Db,
-    aliases: &BTreeMap<String, String>,
-    stop: &HashSet<String>,
-) -> Result<HashSet<String>> {
-    let mut terms = HashSet::new();
-    let mut add = |t: &str| {
-        let c = canonicalize(t, aliases);
-        if !is_noise(&c, stop) {
-            terms.insert(c);
-        }
-    };
-    for e in db.list_experience()? {
-        e.keywords.iter().for_each(|k| add(k));
-    }
-    for e in db.list_education()? {
-        e.keywords.iter().for_each(|k| add(k));
-    }
-    for p in db.list_projects()? {
-        p.keywords.iter().for_each(|k| add(k));
-    }
-    for s in db.list_skills()? {
-        add(&s.name);
-        s.keywords.iter().for_each(|k| add(k));
-    }
-    for a in db.list_awards()? {
-        a.keywords.iter().for_each(|k| add(k));
-    }
-    for c in db.list_certifications()? {
-        add(&c.name);
-        c.keywords.iter().for_each(|k| add(k));
-    }
-    for c in db.list_classes()? {
-        c.keywords.iter().for_each(|k| add(k));
-    }
-    for p in db.list_publications()? {
-        p.keywords.iter().for_each(|k| add(k));
-    }
-    Ok(terms)
-}
-
-fn passage_priority(part: &str, current: &str) -> String {
-    let low = part.trim().to_lowercase();
-    let short = low.len() < 90;
-    if short
-        && (low.contains("preferred qualifications")
-            || low.contains("desired qualifications")
-            || low.contains("nice to have")
-            || low.contains("nice-to-have"))
-    {
-        return "preferred".into();
-    }
-    if short
-        && (low.contains("requirements")
-            || low.contains("required qualifications")
-            || low.contains("must-have")
-            || low.contains("minimum qualifications"))
-    {
-        return "required".into();
-    }
-    if low.len() < 60
-        && (low.contains("responsibilities")
-            || low.contains("what you")
-            || low.contains("about")
-            || low.contains("benefits"))
-    {
-        return "context".into();
-    }
-    // Prefix labels count even on long lines ("Requirements: Python, …").
-    // Do not use body substring scans like contains("must"|"required").
-    if low.starts_with("preferred")
-        || low.starts_with("bonus")
-        || low.starts_with("nice to have")
-        || low.starts_with("nice-to-have")
-        || low.starts_with("desired")
-    {
-        return "preferred".into();
-    }
-    if low.starts_with("requirements")
-        || low.starts_with("required")
-        || low.starts_with("must-have")
-        || low.starts_with("must have")
-    {
-        return "required".into();
-    }
-    current.to_string()
-}
-
-/// JD vocabulary terms with their strongest passage weight (required / preferred / other).
-fn wanted_terms(
-    jd: &str,
-    vocab: &HashSet<String>,
-    scoring: &ScoringSettings,
-) -> HashMap<String, i32> {
-    let mut wanted: HashMap<String, i32> = HashMap::new();
-    let mut priority = String::from("context");
-    let parts = jd
-        .split(['\n', ';'])
-        .flat_map(|p| p.split(". "))
-        .map(str::trim)
-        .filter(|p| !p.is_empty());
-
-    for part in parts {
-        priority = passage_priority(part, &priority);
-        let w = match priority.as_str() {
-            "required" => WEIGHT_REQUIRED,
-            "preferred" => WEIGHT_PREFERRED,
-            _ => WEIGHT_CONTEXT,
-        };
-        for t in matched_terms(part, vocab, &scoring.aliases) {
-            let cur = wanted.entry(t).or_insert(0);
-            *cur = (*cur).max(w);
-        }
-    }
-
-    let stop = stop_set(scoring);
-    wanted.retain(|t, _| !stop.contains(t));
-    wanted
-}
 
 fn normalize_map(raw: HashMap<String, f32>) -> BTreeMap<String, f32> {
     normalize_map_with_reference(raw, SCORE_REFERENCE)
@@ -267,13 +38,24 @@ fn raw_similarity_map(raw: HashMap<String, f32>) -> BTreeMap<String, f32> {
         .collect()
 }
 
-/// Score library against a job description.
+/// Score library against a job description, treating every matched skill as confirmed.
 pub fn score_job(db: &Db, job_id: &str) -> Result<ScoreResult> {
+    score_job_confirmed(db, job_id, None)
+}
+
+/// Score with an explicit confirmed skill set (see [`crate::matching::resolve_confirmed_skills`]).
+/// `None` confirms exactly the matcher's `matched` skills.
+pub fn score_job_confirmed(
+    db: &Db,
+    job_id: &str,
+    confirmed: Option<&[String]>,
+) -> Result<ScoreResult> {
     let job = db.get_job(job_id)?;
     if job.mode == "general" || job.jd_text.trim().is_empty() {
         return score_general(db);
     }
-    score_text(db, &job.jd_text)
+    let confirmed: Option<HashSet<String>> = confirmed.map(|c| c.iter().cloned().collect());
+    score_text(db, &job.jd_text, confirmed.as_ref())
 }
 
 fn recency_rank_key(primary: Option<&str>, secondary: Option<&str>) -> (u8, String, String) {
@@ -603,13 +385,25 @@ fn score_entity_bullets(
     Ok(())
 }
 
-fn score_text(db: &Db, jd: &str) -> Result<ScoreResult> {
+fn score_text(db: &Db, jd: &str, confirmed: Option<&HashSet<String>>) -> Result<ScoreResult> {
     let settings = db.get_settings()?;
     let scoring = &settings.scoring;
-    let aliases = &scoring.aliases;
-    let stop = stop_set(scoring);
-    let vocab = build_vocabulary(db, aliases, &stop)?;
-    let wanted = wanted_terms(jd, &vocab, scoring);
+    let mut jd_match = JdMatch::compute(db, scoring, jd)?;
+    // Direct skill hits = the confirmed set; lexical fit is computed on it below.
+    let skill_weights = jd_match.skill_weights(confirmed);
+    if let Some(set) = confirmed {
+        jd_match.apply_confirmation(set, &skill_weights);
+    }
+    // Watchlist terms a skill owns are decided by that skill's flags, not re-scanned here.
+    let skill_canons: HashSet<String> =
+        jd_match.matchers.iter().map(|m| m.canonical.clone()).collect();
+    let JdMatch {
+        aliases,
+        stop,
+        wanted,
+        ..
+    } = jd_match;
+    let aliases = &aliases;
     let wanted_set: HashSet<String> = wanted.keys().cloned().collect();
 
     let mut all_matched: BTreeSet<String> = BTreeSet::new();
@@ -640,10 +434,10 @@ fn score_text(db: &Db, jd: &str) -> Result<ScoreResult> {
         }
     }
 
-    // Skills: a direct name match scores its tier weight; keyword / notes hits add a
-    // small fraction of their own weights (and are the only signal for unnamed skills).
-    // Aliases are already applied via `wanted` / `canonicalize`, so bare product names
-    // (e.g. IAM → aws iam) count before the lexical-fit gate below.
+    // Skills: a confirmed (direct) skill scores its tier weight; keyword / notes hits add a
+    // small fraction of their own weights (and are the only signal for unconfirmed skills).
+    // Aliases are already applied via the matcher, so bare product names (e.g. IAM → aws iam)
+    // count before the lexical-fit gate below.
     let mut direct_skill_ids: HashSet<String> = HashSet::new();
     let mut required_skills: Vec<String> = Vec::new();
     let mut lexical_fit: i32 = 0;
@@ -651,8 +445,8 @@ fn score_text(db: &Db, jd: &str) -> Result<ScoreResult> {
         if s.exclude {
             continue;
         }
-        let canon_name = canonicalize(&s.name, aliases);
-        let name_weight = wanted.get(&canon_name).copied().unwrap_or(0);
+        let canon_name = crate::matching::canonicalize(&s.name, aliases);
+        let name_weight = skill_weights.get(&s.id).copied().unwrap_or(0);
         let mut kw_hits = matched_terms(&s.keywords.join(" "), &wanted_set, aliases);
         let mut note_hits = matched_terms(s.notes.as_deref().unwrap_or(""), &wanted_set, aliases);
         kw_hits.remove(&canon_name);
@@ -674,50 +468,32 @@ fn score_text(db: &Db, jd: &str) -> Result<ScoreResult> {
         skill_raw.insert(s.id, name_weight as f32 + AUX_SCALE * (kw_sum + 0.25 * note_sum));
     }
 
-    let fit_threshold = i32::from(scoring.lexical_fit_threshold);
-    if fit_threshold > 0 && lexical_fit < fit_threshold {
-        let matched: Vec<String> = all_matched.iter().cloned().collect();
-        let mut missing: BTreeSet<String> = wanted
-            .iter()
-            .filter(|(t, w)| **w >= 3 && !all_matched.contains(*t) && !stop.contains(t.as_str()))
-            .map(|(t, _)| t.clone())
-            .collect();
-        let low = jd.to_lowercase();
-        for term in &scoring.common_missing_terms {
-            let term_low = term.trim().to_lowercase();
-            if !term_low.is_empty()
-                && !stop.contains(&term_low)
-                && contains_term(&low, &term_low)
-                && !all_matched.contains(&term_low)
-            {
-                missing.insert(term_low);
-            }
-        }
-        let mut general = score_general(db)?;
-        general.matched_terms = matched;
-        general.missing_critical_terms = missing.into_iter().collect();
-        general.fit_summary = format!(
-            "Low lexical fit ({lexical_fit} < {fit_threshold}); using general-mode ranking."
-        );
-        return Ok(general);
-    }
-
     let mut missing: BTreeSet<String> = wanted
         .iter()
         .filter(|(t, w)| **w >= 3 && !all_matched.contains(*t) && !stop.contains(t.as_str()))
         .map(|(t, _)| t.clone())
         .collect();
-
-    let low = jd.to_lowercase();
     for term in &scoring.common_missing_terms {
         let term_low = term.trim().to_lowercase();
         if !term_low.is_empty()
             && !stop.contains(&term_low)
-            && contains_term(&low, &term_low)
+            && !skill_canons.contains(&term_low)
+            && contains_term(jd, &term_low)
             && !all_matched.contains(&term_low)
         {
             missing.insert(term_low);
         }
+    }
+
+    let fit_threshold = i32::from(scoring.lexical_fit_threshold);
+    if fit_threshold > 0 && lexical_fit < fit_threshold {
+        let mut general = score_general(db)?;
+        general.matched_terms = all_matched.into_iter().collect();
+        general.missing_critical_terms = missing.into_iter().collect();
+        general.fit_summary = format!(
+            "Low lexical fit ({lexical_fit} < {fit_threshold}); using general-mode ranking."
+        );
+        return Ok(general);
     }
 
     let matched: Vec<String> = all_matched.into_iter().collect();
@@ -1137,6 +913,9 @@ mod tests {
             notes: None,
             keywords: vec![],
             tags: vec![],
+            aliases: vec![],
+            case_sensitive: false,
+            needs_context: vec![],
             exclude: false,
             exclude_from_portfolio: None,
             sort_hint: 0,
@@ -1154,6 +933,9 @@ mod tests {
             notes: None,
             keywords: vec!["communication".into()],
             tags: vec![],
+            aliases: vec![],
+            case_sensitive: false,
+            needs_context: vec![],
             exclude: false,
             exclude_from_portfolio: None,
             sort_hint: 0,
@@ -1184,15 +966,109 @@ mod tests {
         );
     }
 
+    fn flagged_skill(id: &str, name: &str, case_sensitive: bool, needs_context: &[&str]) -> Skill {
+        Skill {
+            id: id.into(),
+            name: name.into(),
+            category: Some("languages".into()),
+            skill_kind: "skill".into(),
+            years: None,
+            started: None,
+            notes: None,
+            keywords: vec![],
+            tags: vec![],
+            aliases: vec![],
+            case_sensitive,
+            needs_context: needs_context.iter().map(|s| (*s).to_string()).collect(),
+            exclude: false,
+            exclude_from_portfolio: None,
+            sort_hint: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    fn job(db: &Db, id: &str, jd: &str) {
+        db.upsert_job(Job {
+            id: id.into(),
+            title: None,
+            company: None,
+            source_url: None,
+            jd_text: jd.into(),
+            mode: "job".into(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+    }
+
     #[test]
-    fn ambiguous_short_terms_need_tech_case_and_reject_hyphen_compounds() {
-        assert!(!contains_term("ready to go tomorrow", "go"));
-        assert!(contains_term("Experience with Go and Rust", "go"));
-        assert!(!contains_term("Built AI-FOO tooling", "ai"));
-        assert!(contains_term("Requirements: AI and ML", "ai"));
-        assert!(!contains_term("R&D lab", "r"));
-        assert!(contains_term("knows R and Python", "r"));
-        assert!(!contains_term("go-to-market", "go"));
+    fn ambiguous_short_skills_use_skill_flags_not_engine_rules() {
+        let _env = crate::test_env::lexical_only_guard();
+        let db = Db::open_in_memory().unwrap();
+        let mut settings = LibrarySettings::default();
+        settings.scoring.sparse_blend_pct = 0;
+        settings.scoring.lexical_fit_threshold = 0;
+        db.upsert_settings(&settings).unwrap();
+        db.upsert_skill(flagged_skill("skills/go", "Go", true, &[])).unwrap();
+        db.upsert_skill(flagged_skill("skills/ai", "AI", true, &[])).unwrap();
+        db.upsert_skill(flagged_skill("skills/r", "R", true, &["statistics", "statistical"]))
+            .unwrap();
+
+        job(&db, "job/prose", "Requirements: ready to go tomorrow; ai-ish vibes; R&D team; r stats.");
+        let s = score_job(&db, "job/prose").unwrap();
+        for id in ["skills/go", "skills/ai", "skills/r"] {
+            assert_eq!(s.skill_scores.get(id).copied().unwrap_or(0.0), 0.0, "{id}: {s:?}");
+        }
+        let proposal = crate::matching::match_job(&db, "job/prose").unwrap();
+        assert!(proposal.matched.is_empty(), "{proposal:?}");
+        let unresolved: Vec<&str> = proposal.unresolved.iter().map(|i| i.skill_id.as_str()).collect();
+        assert!(unresolved.contains(&"skills/go") && unresolved.contains(&"skills/r"), "{proposal:?}");
+
+        job(
+            &db,
+            "job/tech",
+            "Requirements: Go services, AI tooling, and R for statistical modeling.",
+        );
+        let s = score_job(&db, "job/tech").unwrap();
+        for id in ["skills/go", "skills/ai", "skills/r"] {
+            assert!(s.skill_scores[id] >= 0.99, "{id} should be a required hit: {s:?}");
+        }
+    }
+
+    #[test]
+    fn confirmed_set_drives_direct_hits_and_lexical_fit() {
+        let _env = crate::test_env::lexical_only_guard();
+        let db = Db::open_in_memory().unwrap();
+        let mut settings = LibrarySettings::default();
+        settings.scoring.sparse_blend_pct = 0;
+        settings.scoring.lexical_fit_threshold = 2;
+        db.upsert_settings(&settings).unwrap();
+        db.upsert_skill(flagged_skill("skills/go", "Go", true, &[])).unwrap();
+        db.upsert_skill(flagged_skill("skills/python", "Python", false, &[])).unwrap();
+        db.upsert_skill(flagged_skill("skills/rust", "Rust", false, &[])).unwrap();
+        job(&db, "job/x", "Requirements: Python. You will go far.");
+
+        // Accept-all: Python matched, Go unresolved (lowercase prose).
+        let auto = score_job(&db, "job/x").unwrap();
+        assert!(!auto.fit_summary.contains("Low lexical fit"), "{}", auto.fit_summary);
+        assert_eq!(auto.skill_scores.get("skills/go").copied().unwrap_or(0.0), 0.0);
+
+        // Rejecting Python leaves no direct hits: general fallback.
+        let none = score_job_confirmed(&db, "job/x", Some(&[])).unwrap();
+        assert!(none.fit_summary.contains("Low lexical fit"), "{}", none.fit_summary);
+
+        // A hand-added skill absent from the JD counts as required and flips back to tailored.
+        let rust: Vec<String> = vec!["skills/rust".into()];
+        let added = score_job_confirmed(&db, "job/x", Some(&rust)).unwrap();
+        assert!(!added.fit_summary.contains("Low lexical fit"), "{}", added.fit_summary);
+        assert!(added.skill_scores["skills/rust"] >= 0.99, "{added:?}");
+        assert_eq!(added.required_skills, rust);
+
+        // Explicitly confirming the unresolved Go counts it at its passage weight.
+        let go: Vec<String> = vec!["skills/go".into(), "skills/python".into()];
+        let both = score_job_confirmed(&db, "job/x", Some(&go)).unwrap();
+        assert!(both.skill_scores["skills/go"] > 0.0, "{both:?}");
     }
 
     /// The fit gate in `score_text` runs on lexical direct-hit weights and returns before any
@@ -1216,6 +1092,9 @@ mod tests {
             notes: None,
             keywords: vec![],
             tags: vec![],
+            aliases: vec![],
+            case_sensitive: false,
+            needs_context: vec![],
             exclude: false,
             exclude_from_portfolio: None,
             sort_hint: 0,
@@ -1233,6 +1112,9 @@ mod tests {
             notes: None,
             keywords: vec!["communication".into()],
             tags: vec![],
+            aliases: vec![],
+            case_sensitive: false,
+            needs_context: vec![],
             exclude: false,
             exclude_from_portfolio: None,
             sort_hint: 5,
@@ -1283,6 +1165,9 @@ mod tests {
             notes: None,
             keywords: vec![],
             tags: vec![],
+            aliases: vec![],
+            case_sensitive: false,
+            needs_context: vec![],
             exclude: false,
             exclude_from_portfolio: None,
             sort_hint: 0,
@@ -1564,6 +1449,9 @@ mod tests {
                 notes: None,
                 keywords: vec![],
                 tags: vec![],
+                aliases: vec![],
+                case_sensitive: false,
+                needs_context: vec![],
                 exclude: false,
                 exclude_from_portfolio: None,
                 sort_hint: 0,
@@ -1627,6 +1515,9 @@ mod tests {
                 notes: notes.map(str::to_string),
                 keywords: kws.iter().map(|s| (*s).to_string()).collect(),
                 tags: vec![],
+                aliases: vec![],
+                case_sensitive: false,
+                needs_context: vec![],
                 exclude: false,
                 exclude_from_portfolio: None,
                 sort_hint: 0,
@@ -1733,6 +1624,9 @@ mod tests {
                 notes: None,
                 keywords: vec![],
                 tags: vec![],
+                aliases: vec![],
+                case_sensitive: false,
+                needs_context: vec![],
                 exclude: false,
                 exclude_from_portfolio: None,
                 sort_hint: 0,
@@ -1805,6 +1699,9 @@ mod tests {
                 notes: notes.map(str::to_string),
                 keywords: keywords.into_iter().map(str::to_string).collect(),
                 tags: vec![],
+                aliases: vec![],
+                case_sensitive: false,
+                needs_context: vec![],
                 exclude: false,
                 exclude_from_portfolio: None,
                 sort_hint: 0,
@@ -1911,6 +1808,9 @@ mod tests {
             notes: None,
             keywords: vec![],
             tags: vec![],
+            aliases: vec![],
+            case_sensitive: false,
+            needs_context: vec![],
             exclude: false,
             exclude_from_portfolio: None,
             sort_hint: 0,
@@ -1937,6 +1837,9 @@ mod tests {
             notes: None,
             keywords: vec![],
             tags: vec![],
+            aliases: vec![],
+            case_sensitive: false,
+            needs_context: vec![],
             exclude: false,
             exclude_from_portfolio: None,
             sort_hint: 0,
@@ -2070,6 +1973,9 @@ mod tests {
                 notes: None,
                 keywords: vec![],
                 tags: vec![],
+                aliases: vec![],
+                case_sensitive: false,
+                needs_context: vec![],
                 exclude: false,
                 exclude_from_portfolio: None,
                 sort_hint: 0,

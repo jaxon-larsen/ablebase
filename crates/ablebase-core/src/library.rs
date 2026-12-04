@@ -63,8 +63,40 @@ fn row_to_selection(r: &rusqlite::Row<'_>) -> rusqlite::Result<Selection> {
         included: serde_json::from_str(&included_s).unwrap_or_default(),
         score_snapshot: score_s.and_then(|s| serde_json::from_str(&s).ok()),
         presentation: serde_json::from_str(&presentation_s).unwrap_or_default(),
+        confirmed_skills: r
+            .get::<_, Option<String>>(9)?
+            .and_then(|s| serde_json::from_str(&s).ok()),
         created_at: r.get(7)?,
         updated_at: r.get(8)?,
+    })
+}
+
+const SELECTION_COLUMNS: &str = "id, job_id, label, page_target, included_json, score_snapshot,
+     presentation_json, created_at, updated_at, confirmed_skills_json";
+
+const SKILL_COLUMNS: &str = "id, name, category, skill_kind, years, started, notes,
+     keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio,
+     aliases_json, case_sensitive, needs_context_json";
+
+fn row_to_skill(r: &rusqlite::Row<'_>) -> rusqlite::Result<Skill> {
+    Ok(Skill {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        category: r.get(2)?,
+        skill_kind: r.get(3)?,
+        years: r.get(4)?,
+        started: r.get(5)?,
+        notes: r.get(6)?,
+        keywords: parse_list(&r.get::<_, String>(7)?),
+        tags: parse_list(&r.get::<_, String>(8)?),
+        aliases: parse_list(&r.get::<_, String>("aliases_json")?),
+        case_sensitive: r.get::<_, i64>("case_sensitive")? != 0,
+        needs_context: parse_list(&r.get::<_, String>("needs_context_json")?),
+        exclude: r.get::<_, i64>(9)? != 0,
+        exclude_from_portfolio: Some(r.get("exclude_from_portfolio")?),
+        sort_hint: r.get(10)?,
+        created_at: r.get(11)?,
+        updated_at: r.get(12)?,
     })
 }
 
@@ -424,14 +456,17 @@ impl Db {
         }
         self.conn().execute(
             "INSERT INTO skill (id, name, category, skill_kind, years, started, notes,
-             keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13, COALESCE(?14, ?10))
+             keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio,
+             aliases_json, case_sensitive, needs_context_json)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13, COALESCE(?14, ?10), ?15, ?16, ?17)
              ON CONFLICT(id) DO UPDATE SET
                name=excluded.name, category=excluded.category, skill_kind=excluded.skill_kind,
                years=excluded.years, started=excluded.started, notes=excluded.notes,
                keywords_json=excluded.keywords_json, tags_json=excluded.tags_json,
                exclude=excluded.exclude,
-               exclude_from_portfolio=COALESCE(?14, skill.exclude_from_portfolio), sort_hint=excluded.sort_hint, updated_at=excluded.updated_at",
+               exclude_from_portfolio=COALESCE(?14, skill.exclude_from_portfolio), sort_hint=excluded.sort_hint, updated_at=excluded.updated_at,
+               aliases_json=excluded.aliases_json, case_sensitive=excluded.case_sensitive,
+               needs_context_json=excluded.needs_context_json",
             params![
                 s.id,
                 s.name,
@@ -446,7 +481,10 @@ impl Db {
                 s.sort_hint,
                 s.created_at,
                 s.updated_at,
-                s.exclude_from_portfolio
+                s.exclude_from_portfolio,
+                json_list(&s.aliases),
+                s.case_sensitive as i64,
+                json_list(&s.needs_context),
             ],
         )?;
         Ok(s.id)
@@ -455,57 +493,19 @@ impl Db {
     pub fn get_skill(&self, id: &str) -> Result<Skill> {
         self.conn()
             .query_row(
-                "SELECT id, name, category, skill_kind, years, started, notes,
-                 keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio
-                 FROM skill WHERE id=?1",
+                &format!("SELECT {SKILL_COLUMNS} FROM skill WHERE id=?1"),
                 params![id],
-                |r| {
-                    Ok(Skill {
-                        id: r.get(0)?,
-                        name: r.get(1)?,
-                        category: r.get(2)?,
-                        skill_kind: r.get(3)?,
-                        years: r.get(4)?,
-                        started: r.get(5)?,
-                        notes: r.get(6)?,
-                        keywords: parse_list(&r.get::<_, String>(7)?),
-                        tags: parse_list(&r.get::<_, String>(8)?),
-                        exclude: r.get::<_, i64>(9)? != 0,
-                        exclude_from_portfolio: Some(r.get("exclude_from_portfolio")?),
-                        sort_hint: r.get(10)?,
-                        created_at: r.get(11)?,
-                        updated_at: r.get(12)?,
-                    })
-                },
+                row_to_skill,
             )
             .optional()?
             .ok_or_else(|| Error::NotFound(format!("skill:{id}")))
     }
 
     pub fn list_skills(&self) -> Result<Vec<Skill>> {
-        let mut stmt = self.conn().prepare(
-            "SELECT id, name, category, skill_kind, years, started, notes,
-             keywords_json, tags_json, exclude, sort_hint, created_at, updated_at, exclude_from_portfolio
-             FROM skill ORDER BY sort_hint, id",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(Skill {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                category: r.get(2)?,
-                skill_kind: r.get(3)?,
-                years: r.get(4)?,
-                started: r.get(5)?,
-                notes: r.get(6)?,
-                keywords: parse_list(&r.get::<_, String>(7)?),
-                tags: parse_list(&r.get::<_, String>(8)?),
-                exclude: r.get::<_, i64>(9)? != 0,
-                exclude_from_portfolio: Some(r.get("exclude_from_portfolio")?),
-                sort_hint: r.get(10)?,
-                created_at: r.get(11)?,
-                updated_at: r.get(12)?,
-            })
-        })?;
+        let mut stmt = self
+            .conn()
+            .prepare(&format!("SELECT {SKILL_COLUMNS} FROM skill ORDER BY sort_hint, id"))?;
+        let rows = stmt.query_map([], row_to_skill)?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(Error::from)
     }
@@ -1097,13 +1097,15 @@ impl Db {
             .as_ref()
             .map(|v| serde_json::to_string(v).unwrap_or_else(|_| "null".into()));
         let presentation = serde_json::to_string(&s.presentation).unwrap_or_else(|_| "{}".into());
+        let confirmed = s.confirmed_skills.as_ref().map(|c| json_list(c));
         self.conn().execute(
-            "INSERT INTO selection (id, job_id, label, page_target, included_json, score_snapshot, presentation_json, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+            "INSERT INTO selection (id, job_id, label, page_target, included_json, score_snapshot, presentation_json, created_at, updated_at, confirmed_skills_json)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
              ON CONFLICT(id) DO UPDATE SET
                job_id=excluded.job_id, label=excluded.label, page_target=excluded.page_target,
                included_json=excluded.included_json, score_snapshot=excluded.score_snapshot,
                presentation_json=excluded.presentation_json,
+               confirmed_skills_json=excluded.confirmed_skills_json,
                updated_at=excluded.updated_at",
             params![
                 s.id,
@@ -1114,7 +1116,8 @@ impl Db {
                 score,
                 presentation,
                 s.created_at,
-                s.updated_at
+                s.updated_at,
+                confirmed
             ],
         )?;
         Ok(s.id)
@@ -1123,8 +1126,7 @@ impl Db {
     pub fn get_selection(&self, id: &str) -> Result<Selection> {
         self.conn()
             .query_row(
-                "SELECT id, job_id, label, page_target, included_json, score_snapshot, presentation_json, created_at, updated_at
-                 FROM selection WHERE id=?1",
+                &format!("SELECT {SELECTION_COLUMNS} FROM selection WHERE id=?1"),
                 params![id],
                 row_to_selection,
             )
@@ -1133,10 +1135,9 @@ impl Db {
     }
 
     pub fn list_selections(&self) -> Result<Vec<Selection>> {
-        let mut stmt = self.conn().prepare(
-            "SELECT id, job_id, label, page_target, included_json, score_snapshot, presentation_json, created_at, updated_at
-             FROM selection ORDER BY id",
-        )?;
+        let mut stmt = self
+            .conn()
+            .prepare(&format!("SELECT {SELECTION_COLUMNS} FROM selection ORDER BY id"))?;
         let rows = stmt.query_map([], row_to_selection)?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(Error::from)

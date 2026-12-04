@@ -122,6 +122,7 @@ fn api(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn build_resume(
     state: tauri::State<'_, Arc<AppState>>,
     job: Job,
@@ -130,12 +131,16 @@ fn build_resume(
     label: Option<String>,
     file_kind: ResumeFileKind,
     enforce_rules: Option<bool>,
+    accept_matches: Option<bool>,
+    confirmed_skills: Option<Vec<String>>,
 ) -> Result<Value, String> {
     let options = ablebase_optimize::PackOptions {
         density: Some(density),
         label,
         file_kind: Some(file_kind),
         enforce_rules,
+        accept_matches: accept_matches.unwrap_or(false),
+        confirmed_skills,
     };
     let guard = state.inner.lock();
     let selection_id = build_resume_draft(&guard.app.db, job, page_target, options)?;
@@ -312,6 +317,9 @@ mod tests {
                     notes: None,
                     keywords: vec![],
                     tags: vec![],
+                    aliases: vec![],
+                    case_sensitive: false,
+                    needs_context: vec![],
                     exclude: false,
                     exclude_from_portfolio: None,
                     sort_hint: 0,
@@ -336,6 +344,7 @@ mod tests {
                 file_kind: Some(ResumeFileKind::Pdf),
                 label: Some("Comprehensive resume".into()),
                 enforce_rules: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -407,6 +416,7 @@ mod tests {
                 },
                 created_at: String::new(),
                 updated_at: String::new(),
+                confirmed_skills: None,
             })
             .unwrap();
         handle

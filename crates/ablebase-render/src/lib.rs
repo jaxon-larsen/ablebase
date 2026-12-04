@@ -101,6 +101,7 @@ mod tests {
             presentation: Default::default(),
             created_at: String::new(),
             updated_at: String::new(),
+            confirmed_skills: None,
         })
         .unwrap();
 
@@ -199,6 +200,7 @@ mod tests {
             presentation: Default::default(),
             created_at: String::new(),
             updated_at: String::new(),
+            confirmed_skills: None,
         })
         .unwrap();
 
@@ -327,6 +329,7 @@ mod tests {
             presentation: pres,
             created_at: String::new(),
             updated_at: String::new(),
+            confirmed_skills: None,
         })
         .unwrap();
 
@@ -392,6 +395,7 @@ mod tests {
             presentation: Default::default(),
             created_at: String::new(),
             updated_at: String::new(),
+            confirmed_skills: None,
         })
         .unwrap();
 
@@ -498,6 +502,7 @@ mod tests {
             presentation: Default::default(),
             created_at: String::new(),
             updated_at: String::new(),
+            confirmed_skills: None,
         })
         .unwrap();
 
@@ -612,6 +617,9 @@ mod tests {
                 notes: None,
                 keywords: vec![],
                 tags: vec![],
+                aliases: vec![],
+                case_sensitive: false,
+                needs_context: vec![],
                 exclude: false,
                 exclude_from_portfolio: None,
                 sort_hint: 0,
@@ -658,6 +666,7 @@ mod tests {
             presentation: Default::default(),
             created_at: String::new(),
             updated_at: String::new(),
+            confirmed_skills: None,
         })
         .unwrap();
 
@@ -834,6 +843,7 @@ mod tests {
             presentation: Default::default(),
             created_at: String::new(),
             updated_at: String::new(),
+            confirmed_skills: None,
         })
         .unwrap();
 
@@ -896,6 +906,9 @@ mod tests {
             notes: None,
             keywords: vec![],
             tags: vec![],
+            aliases: vec![],
+            case_sensitive: false,
+            needs_context: vec![],
             exclude: false,
             exclude_from_portfolio: None,
             sort_hint: 0,

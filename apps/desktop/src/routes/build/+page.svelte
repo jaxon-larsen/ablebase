@@ -8,11 +8,16 @@
     ensureEmbedPreflight,
     FILE_KIND_LABELS,
     libraryInfo,
+    matchJob,
     resumeTitle,
+    upsertJob,
     type Density,
     type Job,
+    type MatchItem,
+    type MatchProposal,
     type ResumeFileKind,
     type ResumeSelection,
+    type SkillSummary,
   } from "$lib/api";
   import { newEntityId } from "$lib/slug";
 
@@ -40,6 +45,28 @@
   let loadingSaved = $state(true);
   let savedError = $state("");
   const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+  // Match → confirm → pack. The job row is saved before `match`, and the build reuses its id.
+  let jobId = $state<string | null>(null);
+  let proposal = $state<MatchProposal | null>(null);
+  let proposalJd = $state("");
+  let checked = $state<Record<string, boolean>>({});
+  let added = $state<SkillSummary[]>([]);
+  let librarySkills = $state<SkillSummary[]>([]);
+  const reviewing = $derived(mode === "job" && proposal !== null);
+  const stale = $derived(reviewing && proposalJd !== jd.trim());
+  const confirmedIds = $derived([
+    ...Object.keys(checked).filter((id) => checked[id]),
+    ...added.map((s) => s.id),
+  ]);
+  const addable = $derived.by(() => {
+    const listed = new Set([
+      ...(proposal?.matched ?? []).map((m) => m.skill_id),
+      ...(proposal?.unresolved ?? []).map((m) => m.skill_id),
+      ...added.map((s) => s.id),
+    ]);
+    return librarySkills.filter((s) => !s.exclude && !listed.has(s.id));
+  });
 
   onMount(() => {
     void loadSaved();
@@ -79,8 +106,83 @@
     return Number.isNaN(date.getTime()) ? "" : dateFormat.format(date);
   }
 
-  async function build(event: SubmitEvent) {
+  function currentLabel() {
+    return name.trim() || (mode === "general" ? "Comprehensive resume" : null);
+  }
+
+  function currentJob(id: string) {
+    return {
+      id,
+      title: mode === "job" ? title.trim() || null : null,
+      company: mode === "job" ? company.trim() || null : null,
+      jd_text: mode === "job" ? jd : "",
+      mode,
+    };
+  }
+
+  function ensureJobId() {
+    const label = currentLabel();
+    jobId ??= newEntityId("job", label || [company.trim(), title.trim()].filter(Boolean).join("-") || "resume");
+    return jobId;
+  }
+
+  function submit(event: SubmitEvent) {
     event.preventDefault();
+    if (mode === "job" && (!proposal || stale)) void review();
+    else void build(false);
+  }
+
+  async function review() {
+    if (busy) return;
+    error = "";
+    status = "";
+    if (!jd.trim()) {
+      error = "Paste a job description first.";
+      return;
+    }
+    busy = true;
+    status = "Matching your skills to the job description…";
+    try {
+      const id = ensureJobId();
+      await upsertJob(currentJob(id));
+      const [next, skills] = await Promise.all([
+        matchJob(id),
+        librarySkills.length
+          ? Promise.resolve(librarySkills)
+          : api<{ items: SkillSummary[] }>("entity.list", { kind: "skill" }).then((r) => r.items),
+      ]);
+      librarySkills = skills;
+      proposal = next;
+      proposalJd = jd.trim();
+      checked = Object.fromEntries([
+        ...next.matched.map((m) => [m.skill_id, true] as const),
+        ...next.unresolved.map((m) => [m.skill_id, false] as const),
+      ]);
+      added = [];
+      status = "";
+    } catch (e) {
+      error = String(e);
+      status = "";
+    } finally {
+      busy = false;
+    }
+  }
+
+  function addSkill(event: Event & { currentTarget: HTMLSelectElement }) {
+    const skill = addable.find((s) => s.id === event.currentTarget.value);
+    if (skill) added = [...added, skill];
+    event.currentTarget.value = "";
+  }
+
+  function removeAdded(id: string) {
+    added = added.filter((s) => s.id !== id);
+  }
+
+  function hitDetail(item: MatchItem) {
+    return `${item.priority} · “${item.term}”`;
+  }
+
+  async function build(acceptAll: boolean) {
     if (busy) return;
     error = "";
     status = "";
@@ -105,8 +207,8 @@
       status = preflightWarning
         ? `${preflightWarning} Selecting evidence for your resume…`
         : "Selecting evidence for your resume…";
-      const label = name.trim() || (mode === "general" ? "Comprehensive resume" : null);
-      const id = newEntityId("job", label || [company.trim(), title.trim()].filter(Boolean).join("-") || "resume");
+      const label = currentLabel();
+      const id = ensureJobId();
       const enforceOverride = !hasLibraryRules
         ? null
         : !enforceRules[mode]
@@ -114,19 +216,16 @@
           : mode === "general" && libraryEnforceRules
             ? true
             : null;
+      const tailored = mode === "job";
       const built = await buildResume({
-        job: {
-          id,
-          title: mode === "job" ? title.trim() || null : null,
-          company: mode === "job" ? company.trim() || null : null,
-          jd_text: mode === "job" ? jd : "",
-          mode,
-        },
+        job: currentJob(id),
         density: layout,
         pageTarget: pageTargets[mode],
         label,
         fileKind,
         enforceRules: enforceOverride,
+        acceptMatches: tailored && acceptAll,
+        confirmedSkills: tailored && !acceptAll ? confirmedIds : null,
       });
       await goto(`/resume/${encodeSelectionId(built.selection_id)}`);
     } catch (e) {
@@ -145,7 +244,7 @@
   </header>
 
   <div class="build-grid">
-    <form class="form" onsubmit={build}>
+    <form class="form" onsubmit={submit}>
       <label>
         <span>Resume type</span>
         <select bind:value={mode} disabled={busy}>
@@ -158,6 +257,83 @@
           <span>Job description</span>
           <textarea bind:value={jd} placeholder="Paste the job description" required></textarea>
         </label>
+      {/if}
+
+      {#if reviewing && proposal}
+        <fieldset class="review" disabled={busy}>
+          <legend>Skills for this job</legend>
+          {#if stale}
+            <p class="muted">The job description changed. Review skills again before building.</p>
+          {:else}
+            <p class="muted">
+              Checked skills count as asked for by this job. Uncheck wrong matches; add skills the matcher missed.
+            </p>
+          {/if}
+
+          {#if proposal.matched.length}
+            <ul class="checklist">
+              {#each proposal.matched as item (item.skill_id)}
+                <li>
+                  <label class="check">
+                    <input type="checkbox" bind:checked={checked[item.skill_id]} />
+                    <span class="skill">{item.name}</span>
+                    <small class="muted">{hitDetail(item)}</small>
+                  </label>
+                </li>
+              {/each}
+            </ul>
+          {:else}
+            <p class="muted">No library skill matched this job description.</p>
+          {/if}
+
+          {#if proposal.unresolved.length}
+            <h3>Needs your call</h3>
+            <ul class="checklist">
+              {#each proposal.unresolved as item (item.skill_id)}
+                <li>
+                  <label class="check">
+                    <input type="checkbox" bind:checked={checked[item.skill_id]} />
+                    <span class="skill">{item.name}</span>
+                    <small class="muted">“{item.term}” · {item.reason}</small>
+                  </label>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+
+          {#if added.length}
+            <h3>Added by you</h3>
+            <ul class="checklist">
+              {#each added as skill (skill.id)}
+                <li class="added">
+                  <span class="skill">{skill.name}</span>
+                  <button type="button" class="link" onclick={() => removeAdded(skill.id)}>Remove</button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+
+          {#if addable.length}
+            <label>
+              <span>Add a skill</span>
+              <select onchange={addSkill}>
+                <option value="">Choose a library skill…</option>
+                {#each addable as skill (skill.id)}
+                  <option value={skill.id}>{skill.name}</option>
+                {/each}
+              </select>
+            </label>
+          {/if}
+
+          {#if proposal.unmatched_jd_terms.length}
+            <p class="muted terms">
+              Job terms no skill claims: {proposal.unmatched_jd_terms.join(", ")}
+            </p>
+          {/if}
+          {#if !stale && confirmedIds.length === 0}
+            <p class="muted">With no skills confirmed, the resume uses general ranking.</p>
+          {/if}
+        </fieldset>
       {/if}
 
       <div class="layout-options">
@@ -213,8 +389,23 @@
 
       <div class="actions">
         <button class="primary" type="submit" disabled={busy || loadingDefaults}>
-          {busy ? "Building…" : "Build resume"}
+          {#if busy}
+            Working…
+          {:else if mode === "general"}
+            Build resume
+          {:else if !reviewing}
+            Review skills
+          {:else if stale}
+            Review skills again
+          {:else}
+            Build with {confirmedIds.length} {confirmedIds.length === 1 ? "skill" : "skills"}
+          {/if}
         </button>
+        {#if mode === "job"}
+          <button type="button" disabled={busy || loadingDefaults} onclick={() => build(true)}>
+            Accept all matches and build
+          </button>
+        {/if}
       </div>
     </form>
     <aside class="saved" aria-labelledby="saved-resumes">
@@ -340,6 +531,77 @@
     width: auto;
     margin: 0;
     accent-color: var(--accent);
+  }
+
+  .review {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    margin: 0;
+    padding: 0.75rem 0.9rem 0.9rem;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+  }
+
+  .review legend {
+    padding: 0 0.3rem;
+    font-weight: 600;
+  }
+
+  .review p,
+  .review h3 {
+    margin: 0;
+  }
+
+  .review h3 {
+    font-size: 0.88rem;
+    color: var(--ink-muted);
+  }
+
+  .checklist {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.3rem;
+  }
+
+  .check {
+    flex-direction: row;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    font-weight: 500;
+  }
+
+  .check input {
+    width: auto;
+    margin: 0;
+    accent-color: var(--accent);
+  }
+
+  .check .skill,
+  .added .skill {
+    color: inherit;
+  }
+
+  .added {
+    display: flex;
+    align-items: baseline;
+    gap: 0.75rem;
+  }
+
+  .link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--accent);
+    cursor: pointer;
+  }
+
+  .review small,
+  .terms {
+    font-size: 0.85rem;
   }
 
   .actions {

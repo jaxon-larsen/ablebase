@@ -99,6 +99,9 @@
         skill_kind: String(e.skill_kind ?? "skill"),
         years: e.years != null ? String(e.years) : "",
         started: String(e.started ?? ""),
+        aliases: listToCsv(e.aliases),
+        needs_context: listToCsv(e.needs_context),
+        case_sensitive: e.case_sensitive ? "true" : "false",
         notes: String(e.notes ?? ""),
       });
     } else if (kind === "award") {
@@ -295,6 +298,9 @@
         skill_kind: form.skill_kind.trim() || "skill",
         years: Number.isFinite(parsedYears) ? parsedYears : null,
         started: opt(form.started),
+        aliases: csvToList(form.aliases ?? ""),
+        needs_context: csvToList(form.needs_context ?? ""),
+        case_sensitive: form.case_sensitive === "true",
         notes: opt(form.notes),
       };
     }
@@ -428,6 +434,18 @@
               <option value={headingOverride}>{headingOverride}</option>
             {/if}
           </select>
+        </label>
+      {/if}
+      {#if kind === "skill"}
+        <label class="check">
+          <input
+            type="checkbox"
+            checked={form.case_sensitive === "true"}
+            onchange={(e) => {
+              form.case_sensitive = e.currentTarget.checked ? "true" : "false";
+            }}
+          />
+          <span>Match the name and spellings only with this exact case (e.g. Go, AI)</span>
         </label>
       {/if}
       {#if kind !== "profile"}

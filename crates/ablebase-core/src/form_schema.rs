@@ -133,6 +133,11 @@ impl EntityKind {
                 FormField::detail("skill_kind", "Kind"),
                 FormField::detail("years", "Years"),
                 FormField::detail("started", "Started"),
+                FormField::detail("aliases", "Job-description spellings (comma-separated)"),
+                FormField::detail(
+                    "needs_context",
+                    "Match only near these words (comma-separated)",
+                ),
                 FormField::detail_multi("notes", "Notes"),
             ],
             Self::Award => vec![

@@ -44,6 +44,8 @@ pub fn pack(app: &mut App, params: PackParams) -> Result<Value> {
         label: params.label,
         file_kind: params.file_kind,
         enforce_rules: params.enforce_rules,
+        accept_matches: params.accept_matches,
+        confirmed_skills: params.confirmed_skills,
     };
     let report = build_resume(
         &app.db,

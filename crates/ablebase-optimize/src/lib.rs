@@ -591,6 +591,9 @@ pub struct PackOptions {
     pub label: Option<String>,
     pub file_kind: Option<ResumeFileKind>,
     pub enforce_rules: Option<bool>,
+    /// See [`ablebase_core::matching::resolve_confirmed_skills`].
+    pub accept_matches: bool,
+    pub confirmed_skills: Option<Vec<String>>,
 }
 
 pub fn pack_job_with_options(
@@ -602,7 +605,14 @@ pub fn pack_job_with_options(
 ) -> Result<PackOutput> {
     let settings = db.get_settings()?;
     let job = db.get_job(job_id)?;
-    let scores = ablebase_core::scoring::score_job(db, job_id)?;
+    let confirmed_skills = ablebase_core::matching::resolve_confirmed_skills(
+        db,
+        job_id,
+        options.accept_matches,
+        options.confirmed_skills.as_deref(),
+    )?;
+    let scores =
+        ablebase_core::scoring::score_job_confirmed(db, job_id, confirmed_skills.as_deref())?;
     let mut bullet_lengths = std::collections::HashMap::new();
     if let Ok(all_bullets) = db.list_bullets(None) {
         for b in all_bullets {
@@ -666,6 +676,7 @@ pub fn pack_job_with_options(
         included: output.included.clone(),
         score_snapshot: Some(serde_json::to_value(&scores).unwrap_or_default()),
         presentation,
+        confirmed_skills,
         created_at,
         updated_at: now,
     };
@@ -1072,6 +1083,9 @@ mod tests {
                 notes: None,
                 keywords: vec![name.to_lowercase()],
                 tags: vec![],
+                aliases: vec![],
+                case_sensitive: false,
+                needs_context: vec![],
                 exclude: false,
                 exclude_from_portfolio: None,
                 sort_hint: 0,

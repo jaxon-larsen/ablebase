@@ -114,6 +114,7 @@ impl App {
             Command::JobLoad(p) => self.job_load(&p),
             Command::JobGet(p) => self.job_get(&p),
             Command::JobList => self.job_list(),
+            Command::Match(p) => self.match_job(&p),
             Command::Score(p) => self.score(&p),
             Command::SelectionGet(p) => self.selection_get(&p),
             Command::SelectionList => self.selection_list(),
@@ -592,13 +593,15 @@ impl App {
                         "{ctx}: listing id '{raw_id}' has an empty job slug"
                     )));
                 }
-                let jd_text = item
-                    .get("jd_text")
-                    .or_else(|| item.get("jd"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
+                // First non-blank of each alias list (docs/cli.md#job-load-field-aliases).
+                let opt_str = |keys: &[&str]| -> Option<String> {
+                    keys.iter()
+                        .filter_map(|k| item.get(*k).and_then(Value::as_str))
+                        .map(str::trim)
+                        .find(|s| !s.is_empty())
+                        .map(str::to_string)
+                };
+                let jd_text = opt_str(&["jd_text", "jd"]).unwrap_or_default();
                 let mode = item
                     .get("mode")
                     .and_then(Value::as_str)
@@ -620,17 +623,9 @@ impl App {
                         "{ctx}: listing '{raw_id}' has empty jd/jd_text"
                     )));
                 }
-                let opt_str = |keys: &[&str]| -> Option<String> {
-                    keys.iter()
-                        .find_map(|k| item.get(*k))
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                };
                 let title = opt_str(&["title"]);
-                let company = opt_str(&["company"]);
-                let source_url = opt_str(&["source_url", "url"]);
+                let company = opt_str(&["company", "employer"]);
+                let source_url = opt_str(&["source_url", "url", "link"]);
                 let saved_id = self
                     .db
                     .upsert_job(Job {
@@ -666,9 +661,21 @@ impl App {
         Ok(serde_json::to_value(self.db.get_job(id)?)?)
     }
 
+    fn match_job(&self, params: &Value) -> Result<Value> {
+        let job_id = param_str(params, "job_id")?;
+        Ok(serde_json::to_value(crate::matching::match_job(&self.db, job_id)?)?)
+    }
+
     fn score(&self, params: &Value) -> Result<Value> {
         let job_id = param_str(params, "job_id")?;
-        let result = scoring::score_job(&self.db, job_id)?;
+        let (accept_matches, confirmed) = confirmation_params(params)?;
+        let confirmed = crate::matching::resolve_confirmed_skills(
+            &self.db,
+            job_id,
+            accept_matches,
+            confirmed.as_deref(),
+        )?;
+        let result = scoring::score_job_confirmed(&self.db, job_id, confirmed.as_deref())?;
         Ok(serde_json::to_value(result)?)
     }
 
@@ -785,9 +792,29 @@ impl App {
     }
 }
 
+/// `accept_matches` / `confirmed_skills` from score params (same fields as `pack`).
+fn confirmation_params(params: &Value) -> Result<(bool, Option<Vec<String>>)> {
+    let accept = match params.get("accept_matches") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(Error::InvalidParams("accept_matches must be a boolean".into())),
+    };
+    let confirmed = match params.get("confirmed_skills") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(serde_json::from_value::<Vec<String>>(v.clone()).map_err(|_| {
+            Error::InvalidParams("confirmed_skills must be an array of skill ids".into())
+        })?),
+    };
+    Ok((accept, confirmed))
+}
+
 fn infer_edit_field(target: &str) -> &'static str {
     if target == "section_order" || target.starts_with("section_order") {
         "section_order"
+    } else if target == "bullet_order" {
+        "bullet_order"
+    } else if target == "entity_order" {
+        "entity_order"
     } else if target == "labels.show_project_type" || target == "show_project_type" {
         "show_project_type"
     } else if target == "density" || target == "file_kind" || target == "label" {
@@ -890,17 +917,14 @@ fn apply_once_edit(
             sel.presentation.labels.show_project_type = Some(v);
         }
         "section_order" => {
-            let order: Vec<String> =
-                if let Some(arr) = params.get("value").and_then(|v| v.as_array()) {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                        .collect()
-                } else if let Some(t) = text {
-                    serde_json::from_str(t).map_err(|e| Error::InvalidParams(e.to_string()))?
-                } else {
-                    return Err(Error::InvalidParams("missing section_order value".into()));
-                };
-            sel.presentation.section_order = Some(order);
+            sel.presentation.section_order = Some(id_list_value(params, text, field)?);
+        }
+        // Manual print order within a section; `[]` restores the default order.
+        "bullet_order" => {
+            sel.presentation.bullet_order = id_list_value(params, text, field)?;
+        }
+        "entity_order" => {
+            sel.presentation.entity_order = id_list_value(params, text, field)?;
         }
         "hidden" => {
             if !sel.presentation.hidden.iter().any(|h| h == target) {
@@ -942,6 +966,18 @@ fn apply_once_edit(
         }
     }
     Ok(())
+}
+
+/// An id list from `value` (JSON array) or `text` (JSON array string).
+fn id_list_value(params: &Value, text: Option<&str>, field: &str) -> Result<Vec<String>> {
+    if let Some(arr) = params.get("value").and_then(|v| v.as_array()) {
+        return Ok(arr
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+            .collect());
+    }
+    let t = text.ok_or_else(|| Error::InvalidParams(format!("missing {field} value")))?;
+    serde_json::from_str(t).map_err(|e| Error::InvalidParams(format!("{field}: {e}")))
 }
 
 fn apply_library_edit(db: &crate::Db, target: &str, field: &str, new_text: &str) -> Result<()> {
@@ -1152,6 +1188,7 @@ mod tests {
                 presentation: PresentationOverrides::default(),
                 created_at: String::new(),
                 updated_at: String::new(),
+                confirmed_skills: None,
             })
             .unwrap();
 
@@ -1217,6 +1254,7 @@ mod tests {
                 presentation: PresentationOverrides::default(),
                 created_at: String::new(),
                 updated_at: String::new(),
+                confirmed_skills: None,
             })
             .unwrap();
 

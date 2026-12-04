@@ -353,6 +353,7 @@ mod tests {
             presentation: PresentationOverrides::default(),
             created_at: String::new(),
             updated_at: String::new(),
+            confirmed_skills: None,
         })
         .unwrap();
 

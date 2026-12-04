@@ -40,6 +40,9 @@ fn skill(id: &str, name: &str, category: Option<&str>, kind: &str) -> Skill {
         notes: None,
         keywords: vec![],
         tags: vec![],
+        aliases: vec![],
+        case_sensitive: false,
+        needs_context: vec![],
         exclude: false,
         exclude_from_portfolio: None,
         sort_hint: 0,
@@ -271,6 +274,7 @@ fn resume_edit_sets_and_clears_field_overrides() {
             presentation: PresentationOverrides::default(),
             created_at: String::new(),
             updated_at: String::new(),
+            confirmed_skills: None,
         })
         .unwrap();
     let mut edit = |target: &str, field: &str, text: Option<&str>| {

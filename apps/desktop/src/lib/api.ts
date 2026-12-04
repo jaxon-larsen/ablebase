@@ -26,10 +26,43 @@ export type ResumeSelection = {
   job_id: string;
   label: string | null;
   included: IncludedEvidence;
-  presentation: { hidden: string[]; text: Record<string, string>; file_kind?: ResumeFileKind };
+  presentation: {
+    hidden: string[];
+    text: Record<string, string>;
+    file_kind?: ResumeFileKind;
+    bullet_order?: string[];
+    entity_order?: string[];
+  };
+  /** Skill ids confirmed for this build; absent for general builds. */
+  confirmed_skills?: string[];
   created_at: string;
   updated_at: string;
 };
+
+export type MatchPriority = "required" | "preferred" | "context";
+
+export type MatchItem = {
+  skill_id: string;
+  name: string;
+  /** Text found in the job description. */
+  term: string;
+  priority: MatchPriority;
+  reason: string;
+};
+
+/** `match` result: the proposal both Desktop and CLI confirm before `pack`. */
+export type MatchProposal = {
+  job_id: string;
+  mode: "job" | "general";
+  /** Accepted by the matcher; Accept all confirms exactly these. */
+  matched: MatchItem[];
+  /** Spelled in the job description but rejected by the skill's flags; confirm to count. */
+  unresolved: MatchItem[];
+  /** Job terms no library skill claims (candidates to add as skills). */
+  unmatched_jd_terms: string[];
+};
+
+export type SkillSummary = { id: string; name: string; exclude?: boolean };
 
 export type EvidencePatch = {
   include: IncludedEvidence;
@@ -237,6 +270,14 @@ export async function embedStatus(): Promise<EmbedderInfo> {
   return api<EmbedderInfo>("embed.status");
 }
 
+export async function upsertJob(job: Job & { jd_text: string }): Promise<{ id: string }> {
+  return api<{ id: string }>("job.upsert", { job });
+}
+
+export async function matchJob(jobId: string): Promise<MatchProposal> {
+  return api<MatchProposal>("match", { job_id: jobId });
+}
+
 export async function buildResume(options: {
   job: Job & { jd_text: string };
   pageTarget: number;
@@ -244,6 +285,10 @@ export async function buildResume(options: {
   label: string | null;
   fileKind: ResumeFileKind;
   enforceRules?: boolean | null;
+  /** Accept all matched skills (same as CLI `pack --accept-matches`). */
+  acceptMatches?: boolean | null;
+  /** Exact confirmed skill ids (same as CLI `pack --skills`). */
+  confirmedSkills?: string[] | null;
 }): Promise<{ selection_id: string }> {
   return tauriInvoke("build_resume", options);
 }

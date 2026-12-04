@@ -59,6 +59,17 @@ enum Commands {
     Score {
         #[arg(long)]
         job: String,
+        /// Accept all: confirm every matched skill (plus any --skills)
+        #[arg(long)]
+        accept_matches: bool,
+        /// Confirmed skill ids, comma-separated
+        #[arg(long, value_delimiter = ',')]
+        skills: Option<Vec<String>>,
+    },
+    /// Propose skills for a job: matched, unresolved (flagged), and unmatched JD terms
+    Match {
+        #[arg(long)]
+        job: String,
     },
     Pack {
         #[arg(long, required_unless_present = "general")]
@@ -82,6 +93,12 @@ enum Commands {
         /// Fail on any rule violation for this build (overrides general-mode default)
         #[arg(long, conflicts_with = "no_rules")]
         enforce_rules: bool,
+        /// Accept all: confirm every matched skill from `match` (plus any --skills)
+        #[arg(long)]
+        accept_matches: bool,
+        /// Confirmed skill ids, comma-separated (unresolved and hand-added skills allowed)
+        #[arg(long, value_delimiter = ',')]
+        skills: Option<Vec<String>>,
     },
     Render {
         #[arg(long)]
@@ -186,11 +203,30 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             io::stdout().write_all(out.as_bytes())?;
             Ok(ExitCode::from(exit as u8))
         }
-        Commands::Score { job } => {
+        Commands::Score {
+            job,
+            accept_matches,
+            skills,
+        } => {
             let req = Request {
                 schema_version: SCHEMA_VERSION,
                 id: None,
                 command: "score".into(),
+                params: json!({
+                    "job_id": job,
+                    "accept_matches": accept_matches,
+                    "confirmed_skills": skill_list(skills),
+                }),
+            };
+            let (resp, exit) = ablebase_build::dispatch(&mut app, req);
+            println!("{}", serde_json::to_string_pretty(&resp)?);
+            Ok(ExitCode::from(exit as u8))
+        }
+        Commands::Match { job } => {
+            let req = Request {
+                schema_version: SCHEMA_VERSION,
+                id: None,
+                command: "match".into(),
                 params: json!({ "job_id": job }),
             };
             let (resp, exit) = ablebase_build::dispatch(&mut app, req);
@@ -207,6 +243,8 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             format,
             no_rules,
             enforce_rules,
+            accept_matches,
+            skills,
         } => {
             let rule_override = if no_rules {
                 Some(false)
@@ -232,6 +270,8 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     .transpose()
                     .map_err(|e| Error::InvalidParams(e.to_string()))?,
                 enforce_rules: rule_override,
+                accept_matches,
+                confirmed_skills: skill_list(skills),
             };
             print_result(ablebase_build::pack(&mut app, params))
         }
@@ -479,6 +519,16 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
     }
 }
 
+/// `--skills a,b` → trimmed ids; `--skills=` → an explicit empty confirmation.
+fn skill_list(skills: Option<Vec<String>>) -> Option<Vec<String>> {
+    skills.map(|v| {
+        v.into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    })
+}
+
 fn print_result(res: Result<Value, Error>) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let (resp, code) = Response::from_result(None, res);
     println!("{}", serde_json::to_string_pretty(&resp)?);
@@ -560,6 +610,9 @@ mod tests {
                 notes: None,
                 keywords: vec!["rust".into()],
                 tags: vec![],
+                aliases: vec![],
+                case_sensitive: false,
+                needs_context: vec![],
                 exclude: false,
                 exclude_from_portfolio: None,
                 sort_hint: 0,
@@ -759,6 +812,9 @@ mod tests {
                     notes: None,
                     keywords: vec![],
                     tags: vec![],
+                    aliases: vec![],
+                    case_sensitive: false,
+                    needs_context: vec![],
                     exclude: false,
                     exclude_from_portfolio: None,
                     sort_hint: 0,
@@ -786,6 +842,9 @@ mod tests {
                     notes: Some("Automated Python engineering tool".into()),
                     keywords: kws.into_iter().map(str::to_string).collect(),
                     tags: vec![],
+                    aliases: vec![],
+                    case_sensitive: false,
+                    needs_context: vec![],
                     exclude: false,
                     exclude_from_portfolio: None,
                     sort_hint: 0,
@@ -914,6 +973,9 @@ mod tests {
                     notes: None,
                     keywords: vec![],
                     tags: vec![],
+                    aliases: vec![],
+                    case_sensitive: false,
+                    needs_context: vec![],
                     exclude: false,
                     exclude_from_portfolio: None,
                     sort_hint: 0,
@@ -1018,6 +1080,9 @@ mod tests {
                 notes: None,
                 keywords: vec![],
                 tags: vec![],
+                aliases: vec![],
+                case_sensitive: false,
+                needs_context: vec![],
                 exclude: false,
                 exclude_from_portfolio: None,
                 sort_hint: 0,
