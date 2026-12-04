@@ -362,14 +362,14 @@ pub fn fit_selection_pdf(db: &Db, selection_id: &str, scores: &ScoreResult) -> R
                 .then_with(|| a.0.cmp(&b.0))
         });
 
-        let (_, max_skills) =
-            ablebase_core::presentation::skill_section_bounds_from_prefs(
-                &settings.presentation,
-                sel.page_target,
-            );
+        let (_, max_skills) = ablebase_core::presentation::skill_section_bounds_from_prefs(
+            &settings.presentation,
+            sel.page_target,
+        );
         let mut eligible_skills = Vec::new();
         for (sid, _) in extra_skills {
-            if max_skills.is_some_and(|cap| sel.included.skills.len() + eligible_skills.len() >= cap)
+            if max_skills
+                .is_some_and(|cap| sel.included.skills.len() + eligible_skills.len() >= cap)
             {
                 break;
             }
@@ -382,13 +382,7 @@ pub fn fit_selection_pdf(db: &Db, selection_id: &str, scores: &ScoreResult) -> R
             let h = resolve_skill_heading(&sk, &sel.presentation, &settings.presentation);
             let heading_count = skill_heading_counts.get(&h).copied().unwrap_or(0);
             let refs: Vec<&Skill> = existing_skill_objs.iter().collect();
-            match rule_ctx.gate_skill(
-                &sid,
-                &refs,
-                heading_count,
-                &scores.matched_terms,
-                false,
-            ) {
+            match rule_ctx.gate_skill(&sid, &refs, heading_count, &scores.matched_terms, false) {
                 ablebase_core::validate::SkillGate::Allow => {}
                 _ => continue,
             }

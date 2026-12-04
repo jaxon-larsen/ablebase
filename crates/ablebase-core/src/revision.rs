@@ -308,9 +308,7 @@ impl Db {
                 require_non_blank(&b.entity_id, "entity_id")?;
                 require_non_blank(&b.text, "text")?;
                 if b.position < 0 {
-                    return Err(Error::InvalidParams(
-                        "bullet position must be >= 0".into(),
-                    ));
+                    return Err(Error::InvalidParams("bullet position must be >= 0".into()));
                 }
                 // Scoring/packing key bullets as `entity_id:position`.
                 let expected_id = format!("{}:{}", b.entity_id, b.position);
@@ -450,7 +448,9 @@ pub fn check_skill_slug(id: &str) -> std::result::Result<(), String> {
         return Err(format!("skill id '{id}' has an empty path segment"));
     }
     if id.split('/').any(|seg| seg == "." || seg == "..") {
-        return Err(format!("skill id '{id}' must not contain '.' or '..' segments"));
+        return Err(format!(
+            "skill id '{id}' must not contain '.' or '..' segments"
+        ));
     }
     Ok(())
 }
@@ -626,7 +626,9 @@ fn canonical_skill_id(id: &str) -> Result<Option<String>> {
         .iter()
         .find(|p| id.starts_with(**p))
         .copied()
-        .ok_or_else(|| Error::InvalidParams(format!("skill id '{id}' has no skills/ or tools/ prefix")))?;
+        .ok_or_else(|| {
+            Error::InvalidParams(format!("skill id '{id}' has no skills/ or tools/ prefix"))
+        })?;
     let folded = crate::validate::fold_name(&id[prefix.len()..]);
     let mut slug = String::new();
     for ch in folded.chars() {
@@ -747,7 +749,10 @@ pub struct MigrationReport {
 /// migration run keeps its own snapshot and older ones are never overwritten.
 fn timestamped_backup_path(base: &std::path::Path) -> std::path::PathBuf {
     let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
-    let mut name = base.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    let mut name = base
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
     name.push(format!("-{stamp}"));
     let first = base.with_file_name(&name);
     let mut candidate = first.clone();

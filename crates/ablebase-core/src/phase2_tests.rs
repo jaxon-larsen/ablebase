@@ -28,7 +28,11 @@ fn is_invalid_params(res: &crate::Result<Value>) -> bool {
 }
 
 fn upsert(app: &mut App, kind: &str, entity: Value) -> crate::Result<Value> {
-    call(app, "entity.upsert", json!({ "kind": kind, "entity": entity }))
+    call(
+        app,
+        "entity.upsert",
+        json!({ "kind": kind, "entity": entity }),
+    )
 }
 
 fn skill(id: &str, name: &str) -> Skill {
@@ -66,14 +70,21 @@ fn settings_set_requires_wrapper_and_full_object() {
     assert!(res.unwrap_err().to_string().contains("params.settings"));
 
     // Wrapper present but partial.
-    let res = call(&mut app, "settings.set", json!({ "settings": { "rules": {} } }));
+    let res = call(
+        &mut app,
+        "settings.set",
+        json!({ "settings": { "rules": {} } }),
+    );
     assert!(is_invalid_params(&res), "{res:?}");
     let res = call(&mut app, "settings.set", json!({ "settings": {} }));
     assert!(is_invalid_params(&res), "{res:?}");
 
     // A section that omits non-optional fields is partial too.
     let mut full = serde_json::to_value(LibrarySettings::default()).unwrap();
-    full["rules"].as_object_mut().unwrap().remove("enforce_rules");
+    full["rules"]
+        .as_object_mut()
+        .unwrap()
+        .remove("enforce_rules");
     let res = call(&mut app, "settings.set", json!({ "settings": full }));
     assert!(is_invalid_params(&res), "{res:?}");
 
@@ -124,12 +135,19 @@ fn settings_set_rejects_unknown_fields_but_db_load_stays_tolerant() {
         ("rules", "skill_link_mode", json!("off")),
     ] {
         let mut full = serde_json::to_value(LibrarySettings::default()).unwrap();
-        assert!(full[section].get(key).is_none(), "{section}.{key} must not serialize");
+        assert!(
+            full[section].get(key).is_none(),
+            "{section}.{key} must not serialize"
+        );
         full[section][key] = value.clone();
         let res = call(&mut app, "settings.set", json!({ "settings": full }));
         let msg = res.unwrap_err().to_string();
         assert!(msg.contains("no longer accepted"), "{section}.{key}: {msg}");
-        let res = call(&mut app, "settings.patch", json!({ section: { key: value } }));
+        let res = call(
+            &mut app,
+            "settings.patch",
+            json!({ section: { key: value } }),
+        );
         assert!(is_invalid_params(&res), "{section}.{key}: {res:?}");
     }
     assert!(!app.db.has_settings().unwrap());
@@ -160,7 +178,10 @@ fn settings_set_rejects_unknown_fields_but_db_load_stays_tolerant() {
         .unwrap();
     let loaded = app.db.get_settings().unwrap();
     assert_eq!(loaded.render.template, "default");
-    assert_eq!(loaded.scoring.embedding_model, crate::embed::DEFAULT_MODEL_ID);
+    assert_eq!(
+        loaded.scoring.embedding_model,
+        crate::embed::DEFAULT_MODEL_ID
+    );
     assert_eq!(loaded.scoring.embedding_checksum, None);
     assert!(loaded.rules.require_evidence);
     assert_eq!(loaded.rules.skill_link_mode, SkillLinkMode::Off);
@@ -194,7 +215,10 @@ fn settings_set_rejects_unknown_fields_but_db_load_stays_tolerant() {
     assert_eq!(raw["settings_version"], LIBRARY_SETTINGS_VERSION);
     assert_eq!(raw["render"]["template"], "fancy");
     assert_eq!(raw["presentation"]["min_skills"], 0);
-    assert_eq!(raw["presentation"]["skill_heading_overrides"]["skills/x"], "Gone");
+    assert_eq!(
+        raw["presentation"]["skill_heading_overrides"]["skills/x"],
+        "Gone"
+    );
     assert_eq!(raw["scoring"]["embedding_model"], "some-retired-model");
     assert_eq!(raw["scoring"]["embedding_checksum"], "not-hex");
     for needle in [
@@ -249,7 +273,12 @@ fn settings_key_tables_match_serialized_fields() {
 #[test]
 fn settings_patch_deep_merges_maps_and_null_deletes_entries() {
     let mut app = app();
-    call(&mut app, "settings.preset", json!({ "preset": "tech-starter" })).unwrap();
+    call(
+        &mut app,
+        "settings.preset",
+        json!({ "preset": "tech-starter" }),
+    )
+    .unwrap();
 
     // Adding an alias preserves the others.
     let patched = call(
@@ -274,7 +303,10 @@ fn settings_patch_deep_merges_maps_and_null_deletes_entries() {
     assert!(!aliases.contains_key("py"));
     assert_eq!(aliases["rs"], "rust");
     assert_eq!(aliases["k8s"], "kubernetes");
-    assert_eq!(app.db.get_settings().unwrap().scoring.aliases.len(), aliases.len());
+    assert_eq!(
+        app.db.get_settings().unwrap().scoring.aliases.len(),
+        aliases.len()
+    );
 
     // Other map fields merge the same way.
     let patched = call(
@@ -287,9 +319,18 @@ fn settings_patch_deep_merges_maps_and_null_deletes_entries() {
         } }),
     )
     .unwrap();
-    assert_eq!(patched["presentation"]["category_map"]["languages"], "Languages");
-    assert_eq!(patched["presentation"]["category_map"]["cloud"], "Platforms");
-    assert_eq!(patched["presentation"]["section_titles"]["experience"], "Work");
+    assert_eq!(
+        patched["presentation"]["category_map"]["languages"],
+        "Languages"
+    );
+    assert_eq!(
+        patched["presentation"]["category_map"]["cloud"],
+        "Platforms"
+    );
+    assert_eq!(
+        patched["presentation"]["section_titles"]["experience"],
+        "Work"
+    );
     let patched = call(
         &mut app,
         "settings.patch",
@@ -299,8 +340,13 @@ fn settings_patch_deep_merges_maps_and_null_deletes_entries() {
         } }),
     )
     .unwrap();
-    assert!(patched["presentation"]["category_map"].get("cloud").is_none());
-    assert_eq!(patched["presentation"]["category_map"]["languages"], "Languages");
+    assert!(patched["presentation"]["category_map"]
+        .get("cloud")
+        .is_none());
+    assert_eq!(
+        patched["presentation"]["category_map"]["languages"],
+        "Languages"
+    );
     assert!(patched["presentation"]["skill_heading_overrides"]
         .as_object()
         .unwrap()
@@ -320,7 +366,10 @@ fn settings_patch_deep_merges_maps_and_null_deletes_entries() {
 #[test]
 fn settings_patch_scalar_null_keeps_meaning() {
     let mut app = app();
-    assert_eq!(app.db.get_settings().unwrap().presentation.max_skills, Some(16));
+    assert_eq!(
+        app.db.get_settings().unwrap().presentation.max_skills,
+        Some(16)
+    );
     let patched = call(
         &mut app,
         "settings.patch",
@@ -354,7 +403,10 @@ fn settings_patch_scalar_null_keeps_meaning() {
         json!({ "rules": { "max_skills_per_heading": null } }),
     )
     .unwrap();
-    assert_eq!(app.db.get_settings().unwrap().rules.max_skills_per_heading, None);
+    assert_eq!(
+        app.db.get_settings().unwrap().rules.max_skills_per_heading,
+        None
+    );
 
     // Non-nullable scalars reject null rather than silently dropping.
     let res = call(
@@ -382,10 +434,18 @@ fn settings_patch_rejects_unknown_keys_and_bad_shapes() {
         let res = call(&mut app, "settings.patch", patch.clone());
         assert!(is_invalid_params(&res), "{patch}: {res:?}");
     }
-    assert!(!app.db.has_settings().unwrap(), "rejected patches must not write");
+    assert!(
+        !app.db.has_settings().unwrap(),
+        "rejected patches must not write"
+    );
 
     // Both the bare and wrapped forms are accepted.
-    call(&mut app, "settings.patch", json!({ "rules": { "enforce_rules": true } })).unwrap();
+    call(
+        &mut app,
+        "settings.patch",
+        json!({ "rules": { "enforce_rules": true } }),
+    )
+    .unwrap();
     call(
         &mut app,
         "settings.patch",
@@ -405,7 +465,10 @@ fn settings_validation_rules() {
 
     let mut s = ok.clone();
     s.presentation.min_skills = 0;
-    assert!(s.normalize_and_validate().is_err(), "min_skills 0 must reject");
+    assert!(
+        s.normalize_and_validate().is_err(),
+        "min_skills 0 must reject"
+    );
 
     let mut s = ok.clone();
     s.scoring.embedding_model = "gpt-embed-9".into();
@@ -448,7 +511,10 @@ fn settings_validation_rules() {
     assert!(s.normalize_and_validate().is_err(), "floor < ceiling");
     let mut s = ok.clone();
     s.scoring.sparse_fade_pcts = [50, 60, 10];
-    assert!(s.normalize_and_validate().is_err(), "fade must be non-increasing");
+    assert!(
+        s.normalize_and_validate().is_err(),
+        "fade must be non-increasing"
+    );
 
     // Empty stop_terms / umbrella_clouds are intentional and never reset.
     let mut s = LibrarySettings::preset("tech-starter").unwrap();
@@ -472,36 +538,70 @@ fn settings_validation_rules() {
 #[test]
 fn skill_upsert_duplicate_guard_follows_flag_and_ignores_subsets() {
     let mut app = app();
-    upsert(&mut app, "skill", json!({ "id": "skills/aws", "name": "AWS" })).unwrap();
-    upsert(&mut app, "skill", json!({ "id": "skills/react", "name": "React" })).unwrap();
+    upsert(
+        &mut app,
+        "skill",
+        json!({ "id": "skills/aws", "name": "AWS" }),
+    )
+    .unwrap();
+    upsert(
+        &mut app,
+        "skill",
+        json!({ "id": "skills/react", "name": "React" }),
+    )
+    .unwrap();
 
     // Flag off (default): even exact near-copies are accepted on upsert.
-    upsert(&mut app, "skill", json!({ "id": "skills/aws-2", "name": "aws" })).unwrap();
-    app.db.delete_entity(EntityKind::Skill, "skills/aws-2").unwrap();
+    upsert(
+        &mut app,
+        "skill",
+        json!({ "id": "skills/aws-2", "name": "aws" }),
+    )
+    .unwrap();
+    app.db
+        .delete_entity(EntityKind::Skill, "skills/aws-2")
+        .unwrap();
 
     let mut s = LibrarySettings::default();
     s.rules.detect_duplicate_skills = true;
     s.rules.duplicate_skill_groups = vec![vec!["containerization".into(), "docker".into()]];
-    s.scoring.aliases.insert("amazon web services".into(), "aws".into());
+    s.scoring
+        .aliases
+        .insert("amazon web services".into(), "aws".into());
     app.db.upsert_settings(&s).unwrap();
 
     // Token subsets are distinct skills.
-    upsert(&mut app, "skill", json!({ "id": "skills/aws-amplify", "name": "AWS Amplify" })).unwrap();
-    upsert(&mut app, "skill", json!({ "id": "skills/react-native", "name": "React Native" })).unwrap();
+    upsert(
+        &mut app,
+        "skill",
+        json!({ "id": "skills/aws-amplify", "name": "AWS Amplify" }),
+    )
+    .unwrap();
+    upsert(
+        &mut app,
+        "skill",
+        json!({ "id": "skills/react-native", "name": "React Native" }),
+    )
+    .unwrap();
 
     // Equal normalized tokens, alias equivalence, groups, case-only and lookalikes conflict.
     for (id, name) in [
         ("skills/aws-upper", "AWS"),
         ("skills/aws-lower", "aws"),
         ("skills/aws-long", "Amazon Web Services"),
-        ("skills/react-cyr", "R\u{0435}act"),          // Cyrillic e
-        ("skills/react-wide", "\u{FF32}eact"),          // full-width R
+        ("skills/react-cyr", "R\u{0435}act"),  // Cyrillic e
+        ("skills/react-wide", "\u{FF32}eact"), // full-width R
         ("skills/react-punct", "React."),
     ] {
         let res = upsert(&mut app, "skill", json!({ "id": id, "name": name }));
         assert!(matches!(res, Err(Error::Conflict(_))), "{name}: {res:?}");
     }
-    upsert(&mut app, "skill", json!({ "id": "skills/docker", "name": "Docker" })).unwrap();
+    upsert(
+        &mut app,
+        "skill",
+        json!({ "id": "skills/docker", "name": "Docker" }),
+    )
+    .unwrap();
     let res = upsert(
         &mut app,
         "skill",
@@ -510,7 +610,12 @@ fn skill_upsert_duplicate_guard_follows_flag_and_ignores_subsets() {
     assert!(matches!(res, Err(Error::Conflict(_))), "{res:?}");
 
     // Re-saving an existing skill under the same (folded) name is not a self-conflict.
-    upsert(&mut app, "skill", json!({ "id": "skills/aws", "name": "AWS", "notes": "n" })).unwrap();
+    upsert(
+        &mut app,
+        "skill",
+        json!({ "id": "skills/aws", "name": "AWS", "notes": "n" }),
+    )
+    .unwrap();
 }
 
 // ---------------------------------------------------------------------------
@@ -538,11 +643,21 @@ fn new_skill_ids_must_be_ascii_lowercase_slugs() {
         let res = upsert(&mut app, "skill", json!({ "id": id, "name": "Thing" }));
         assert!(is_invalid_params(&res), "{id:?} -> {res:?}");
     }
-    for id in ["skills/rust", "skills/lang/c-sharp", "tools/git", "skills/node.js", "skills/a_b-1"] {
+    for id in [
+        "skills/rust",
+        "skills/lang/c-sharp",
+        "tools/git",
+        "skills/node.js",
+        "skills/a_b-1",
+    ] {
         upsert(&mut app, "skill", json!({ "id": id, "name": id })).unwrap();
     }
     // `//` is rejected for every kind.
-    let res = upsert(&mut app, "project", json!({ "id": "projects//x", "name": "X" }));
+    let res = upsert(
+        &mut app,
+        "project",
+        json!({ "id": "projects//x", "name": "X" }),
+    );
     assert!(is_invalid_params(&res), "{res:?}");
 }
 
@@ -552,20 +667,42 @@ fn entity_validation_rejects_bad_names_years_and_skill_links() {
     let long = "x".repeat(501);
     for (kind, entity) in [
         ("skill", json!({ "id": "skills/a", "name": "Line\nBreak" })),
-        ("skill", json!({ "id": "skills/a", "name": "Carriage\rReturn" })),
+        (
+            "skill",
+            json!({ "id": "skills/a", "name": "Carriage\rReturn" }),
+        ),
         ("skill", json!({ "id": "skills/a", "name": long })),
-        ("skill", json!({ "id": "skills/a", "name": "A", "years": -1.0 })),
-        ("project", json!({ "id": "projects/a", "name": "Multi\nLine" })),
-        ("experience", json!({ "id": "experience/a", "title": "T\n", "organization": "O" })),
+        (
+            "skill",
+            json!({ "id": "skills/a", "name": "A", "years": -1.0 }),
+        ),
+        (
+            "project",
+            json!({ "id": "projects/a", "name": "Multi\nLine" }),
+        ),
+        (
+            "experience",
+            json!({ "id": "experience/a", "title": "T\n", "organization": "O" }),
+        ),
     ] {
         let res = upsert(&mut app, kind, entity.clone());
         assert!(is_invalid_params(&res), "{entity}: {res:?}");
     }
-    upsert(&mut app, "skill", json!({ "id": "skills/ok", "name": "x".repeat(500), "years": 0 })).unwrap();
+    upsert(
+        &mut app,
+        "skill",
+        json!({ "id": "skills/ok", "name": "x".repeat(500), "years": 0 }),
+    )
+    .unwrap();
 
     upsert(&mut app, "skill", json!({ "id": "skills/a", "name": "A" })).unwrap();
     upsert(&mut app, "skill", json!({ "id": "skills/b", "name": "B" })).unwrap();
-    upsert(&mut app, "project", json!({ "id": "projects/p", "name": "P" })).unwrap();
+    upsert(
+        &mut app,
+        "project",
+        json!({ "id": "projects/p", "name": "P" }),
+    )
+    .unwrap();
     let res = call(
         &mut app,
         "link.upsert",
@@ -590,7 +727,8 @@ fn entity_validation_rejects_bad_names_years_and_skill_links() {
 fn migrate_skill_ids_rewrites_refs_and_skips_collisions_with_warning() {
     let db = Db::open_in_memory().unwrap();
     // Legacy rows bypass API validation (as they would have in an older DB).
-    db.upsert_skill(skill("skills/Languages/Rust", "Rust")).unwrap();
+    db.upsert_skill(skill("skills/Languages/Rust", "Rust"))
+        .unwrap();
     db.upsert_skill(skill("tools/G\u{ef}t", "Git")).unwrap();
     db.upsert_skill(skill("skills/python", "Python")).unwrap();
     db.upsert_project(Project {
@@ -638,9 +776,10 @@ fn migrate_skill_ids_rewrites_refs_and_skips_collisions_with_warning() {
     presentation
         .skill_categories
         .insert("skills/Languages/Rust".into(), "Languages".into());
-    presentation
-        .text
-        .insert("skills/Languages/Rust".into(), "skills/Languages/Rust".into());
+    presentation.text.insert(
+        "skills/Languages/Rust".into(),
+        "skills/Languages/Rust".into(),
+    );
     presentation.hidden.push("tools/G\u{ef}t".into());
     db.upsert_selection(Selection {
         id: "selection/s".into(),
@@ -672,7 +811,10 @@ fn migrate_skill_ids_rewrites_refs_and_skips_collisions_with_warning() {
     assert_eq!(
         report.renames,
         vec![
-            ("skills/Languages/Rust".to_string(), "skills/languages/rust".to_string()),
+            (
+                "skills/Languages/Rust".to_string(),
+                "skills/languages/rust".to_string()
+            ),
             ("tools/G\u{ef}t".to_string(), "tools/git".to_string()),
         ]
     );
@@ -681,18 +823,31 @@ fn migrate_skill_ids_rewrites_refs_and_skips_collisions_with_warning() {
     assert_eq!(db.get_skill("tools/git").unwrap().name, "Git");
 
     let links = db.list_entity_links(None).unwrap();
-    assert!(links.iter().any(|l| l.from_id == "skills/languages/rust" && l.to_id == "projects/demo"));
-    assert!(links.iter().any(|l| l.from_id == "projects/demo" && l.to_id == "tools/git"));
+    assert!(links
+        .iter()
+        .any(|l| l.from_id == "skills/languages/rust" && l.to_id == "projects/demo"));
+    assert!(links
+        .iter()
+        .any(|l| l.from_id == "projects/demo" && l.to_id == "tools/git"));
 
     let sel = db.get_selection("selection/s").unwrap();
-    assert_eq!(sel.included.skills, vec!["skills/languages/rust", "tools/git"]);
     assert_eq!(
-        sel.presentation.skill_categories.get("skills/languages/rust").map(String::as_str),
+        sel.included.skills,
+        vec!["skills/languages/rust", "tools/git"]
+    );
+    assert_eq!(
+        sel.presentation
+            .skill_categories
+            .get("skills/languages/rust")
+            .map(String::as_str),
         Some("Languages")
     );
     // Display-text *values* are user prose and are not rewritten; keys (ids) are.
     assert_eq!(
-        sel.presentation.text.get("skills/languages/rust").map(String::as_str),
+        sel.presentation
+            .text
+            .get("skills/languages/rust")
+            .map(String::as_str),
         Some("skills/Languages/Rust")
     );
     assert_eq!(sel.presentation.hidden, vec!["tools/git"]);
@@ -711,7 +866,8 @@ fn migrate_skill_ids_rewrites_refs_and_skips_collisions_with_warning() {
 
     // Collision: never merged silently, but the library stays usable. Unrelated legacy ids
     // in the same pass still migrate.
-    db.upsert_skill(skill("skills/Python", "Python Again")).unwrap();
+    db.upsert_skill(skill("skills/Python", "Python Again"))
+        .unwrap();
     db.upsert_skill(skill("skills/Go", "Go")).unwrap();
     let report = db.migrate_skill_ids().unwrap();
     assert_eq!(
@@ -719,15 +875,28 @@ fn migrate_skill_ids_rewrites_refs_and_skips_collisions_with_warning() {
         vec![("skills/Go".to_string(), "skills/go".to_string())]
     );
     assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
-    assert!(report.warnings[0].contains("skills/Python"), "{:?}", report.warnings);
+    assert!(
+        report.warnings[0].contains("skills/Python"),
+        "{:?}",
+        report.warnings
+    );
     assert_eq!(db.get_skill("skills/Python").unwrap().name, "Python Again");
     assert_eq!(db.get_skill("skills/python").unwrap().name, "Python");
 
     // Two legacy ids mapping to one new id: both skipped.
-    db.upsert_skill(skill("skills/Rust-Lang", "Rust A")).unwrap();
-    db.upsert_skill(skill("skills/RUST-LANG", "Rust B")).unwrap();
+    db.upsert_skill(skill("skills/Rust-Lang", "Rust A"))
+        .unwrap();
+    db.upsert_skill(skill("skills/RUST-LANG", "Rust B"))
+        .unwrap();
     let report = db.migrate_skill_ids().unwrap();
-    assert!(report.warnings.iter().any(|w| w.contains("skills/rust-lang")), "{:?}", report.warnings);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("skills/rust-lang")),
+        "{:?}",
+        report.warnings
+    );
     assert!(db.get_skill("skills/Rust-Lang").is_ok());
     assert!(db.get_skill("skills/RUST-LANG").is_ok());
 }
@@ -750,7 +919,9 @@ fn id_migrate_backups(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 fn count_skill(path: &std::path::Path, id: &str) -> i64 {
     rusqlite::Connection::open(path)
         .unwrap()
-        .query_row("SELECT COUNT(1) FROM skill WHERE id = ?1", [id], |r| r.get(0))
+        .query_row("SELECT COUNT(1) FROM skill WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
         .unwrap()
 }
 
@@ -764,7 +935,11 @@ fn db_open_runs_skill_id_migration_with_backup() {
     }
     assert!(id_migrate_backups(dir.path()).is_empty());
     let db = Db::open(&path).unwrap();
-    assert!(db.migration_warnings().is_empty(), "{:?}", db.migration_warnings());
+    assert!(
+        db.migration_warnings().is_empty(),
+        "{:?}",
+        db.migration_warnings()
+    );
     assert!(db.get_skill("skills/legacy").is_ok());
     assert!(db.get_skill("skills/Legacy").is_err());
     db.upsert_skill(skill("skills/Second", "Second")).unwrap();
@@ -772,7 +947,11 @@ fn db_open_runs_skill_id_migration_with_backup() {
 
     // The pre-migration snapshot keeps the legacy id.
     let first = id_migrate_backups(dir.path());
-    assert_eq!(first.len(), 1, "backup written before the rewrite: {first:?}");
+    assert_eq!(
+        first.len(),
+        1,
+        "backup written before the rewrite: {first:?}"
+    );
     assert_eq!(count_skill(&first[0], "skills/Legacy"), 1);
 
     // A later migration writes its own snapshot and keeps the earlier one.
@@ -794,12 +973,18 @@ fn db_open_with_skill_id_collision_succeeds_with_warning_and_repairs() {
     {
         let db = Db::open(&path).unwrap();
         db.upsert_skill(skill("skills/python", "Python")).unwrap();
-        db.upsert_skill(skill("skills/Python", "Python Again")).unwrap();
+        db.upsert_skill(skill("skills/Python", "Python Again"))
+            .unwrap();
     }
     let mut app = App {
         db: Db::open(&path).unwrap(),
     };
-    assert_eq!(app.db.migration_warnings().len(), 1, "{:?}", app.db.migration_warnings());
+    assert_eq!(
+        app.db.migration_warnings().len(),
+        1,
+        "{:?}",
+        app.db.migration_warnings()
+    );
     assert!(app.db.migration_warnings()[0].contains("already exists"));
     assert_eq!(app.db.list_skills().unwrap().len(), 2);
     // No rename ran, so no backup was needed.
@@ -811,7 +996,12 @@ fn db_open_with_skill_id_collision_succeeds_with_warning_and_repairs() {
     assert_eq!(report["warnings"].as_array().unwrap().len(), 1, "{report}");
 
     // After the user removes the colliding skill, repair finishes the rename with a backup.
-    call(&mut app, "entity.delete", json!({ "kind": "skill", "id": "skills/python" })).unwrap();
+    call(
+        &mut app,
+        "entity.delete",
+        json!({ "kind": "skill", "id": "skills/python" }),
+    )
+    .unwrap();
     let report = call(&mut app, "library.repair", json!({})).unwrap();
     assert_eq!(
         report["renames"],
@@ -819,10 +1009,16 @@ fn db_open_with_skill_id_collision_succeeds_with_warning_and_repairs() {
     );
     assert_eq!(report["warnings"], json!([]));
     assert!(app.db.migration_warnings().is_empty());
-    assert_eq!(app.db.get_skill("skills/python").unwrap().name, "Python Again");
+    assert_eq!(
+        app.db.get_skill("skills/python").unwrap().name,
+        "Python Again"
+    );
     let backups = id_migrate_backups(dir.path());
     assert_eq!(backups.len(), 1, "{backups:?}");
-    assert_eq!(report["backup_path"], json!(backups[0].display().to_string()));
+    assert_eq!(
+        report["backup_path"],
+        json!(backups[0].display().to_string())
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -837,7 +1033,9 @@ fn library_edits_never_invent_names() {
     assert!(is_invalid_params(&res), "{res:?}");
 
     // resume.edit at library scope cannot conjure a "Candidate" profile or blank a name.
-    let res = app.db.apply_entity_primary_edit("profile.summary", "text", "Hello");
+    let res = app
+        .db
+        .apply_entity_primary_edit("profile.summary", "text", "Hello");
     assert!(matches!(res, Err(Error::InvalidParams(_))), "{res:?}");
     assert!(app.db.get_profile().is_err());
     let res = app.db.apply_entity_primary_edit("profile", "text", "   ");
@@ -902,10 +1100,16 @@ fn job_load_reports_listing_index_and_rejects_duplicates() {
             assert!(matches!(err, Error::InvalidParams(_)), "{err:?}");
             let msg = err.to_string();
             assert!(msg.contains("duplicate"), "{msg}");
-            assert!(msg.contains("listings[1]") && msg.contains("listings[0]"), "{msg}");
+            assert!(
+                msg.contains("listings[1]") && msg.contains("listings[0]"),
+                "{msg}"
+            );
         }
     }
-    assert!(app.db.list_jobs().unwrap().is_empty(), "failed loads must not write");
+    assert!(
+        app.db.list_jobs().unwrap().is_empty(),
+        "failed loads must not write"
+    );
 
     // Empty JD skipped under --all keeps its index-free `skipped` contract.
     let ok = job_load(

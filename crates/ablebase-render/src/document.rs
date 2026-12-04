@@ -9,8 +9,8 @@ use ablebase_core::models::{
     Profile,
 };
 use ablebase_core::presentation::{
-    apply_manual_order, is_hidden, resolve_field, resolve_section_order, resolve_section_title, resolve_show_project_type,
-    resolve_skill_heading, resolve_text, SKILL_HEADINGS,
+    apply_manual_order, is_hidden, resolve_field, resolve_section_order, resolve_section_title,
+    resolve_show_project_type, resolve_skill_heading, resolve_text, SKILL_HEADINGS,
 };
 use ablebase_core::timeutil::now_iso;
 use ablebase_core::Db;
@@ -203,13 +203,11 @@ pub(crate) fn format_education_graduation(
     if grad.is_empty() {
         return String::new();
     }
-    let is_expected = status
-        .map(str::trim)
-        .is_some_and(|s| {
-            s.eq_ignore_ascii_case("in-progress")
-                || s.eq_ignore_ascii_case("in_progress")
-                || s.eq_ignore_ascii_case("expected")
-        });
+    let is_expected = status.map(str::trim).is_some_and(|s| {
+        s.eq_ignore_ascii_case("in-progress")
+            || s.eq_ignore_ascii_case("in_progress")
+            || s.eq_ignore_ascii_case("expected")
+    });
     if is_expected && !grad.to_lowercase().starts_with("expected") {
         format!("Expected {grad}")
     } else {
@@ -219,7 +217,10 @@ pub(crate) fn format_education_graduation(
 
 /// Pass through stored GPA text. Scale formatting belongs in presentation/content, not render.
 pub(crate) fn format_education_gpa(gpa: Option<&str>) -> String {
-    gpa.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("").to_string()
+    gpa.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_string()
 }
 
 pub(crate) fn join_parts(parts: &[Option<&str>]) -> String {

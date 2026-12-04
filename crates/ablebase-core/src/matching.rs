@@ -516,12 +516,17 @@ impl JdMatch {
                 SkillOutcome::Matched(h) => Some(h.weight),
                 _ => None,
             };
-            let cur = skill_canon_weight.entry(m.canonical.as_str()).or_insert(None);
+            let cur = skill_canon_weight
+                .entry(m.canonical.as_str())
+                .or_insert(None);
             *cur = (*cur).max(w);
         }
         let mut by_canon: HashMap<&str, Vec<&str>> = HashMap::new();
         for (alias, canon) in &aliases {
-            by_canon.entry(canon.as_str()).or_default().push(alias.as_str());
+            by_canon
+                .entry(canon.as_str())
+                .or_default()
+                .push(alias.as_str());
         }
         let mut wanted = HashMap::new();
         for term in &vocab {
@@ -549,7 +554,10 @@ impl JdMatch {
 
     /// Direct skill weights for scoring: confirmed ids (or, when `confirmed` is `None`, every
     /// matched skill). Confirmed skills absent from the JD count as required-tier.
-    pub(crate) fn skill_weights(&self, confirmed: Option<&HashSet<String>>) -> HashMap<String, i32> {
+    pub(crate) fn skill_weights(
+        &self,
+        confirmed: Option<&HashSet<String>>,
+    ) -> HashMap<String, i32> {
         let mut out = HashMap::new();
         for (m, o) in self.matchers.iter().zip(&self.outcomes) {
             if m.exclude {
@@ -727,8 +735,7 @@ pub fn resolve_confirmed_skills(
     if general {
         if confirmed.is_some_and(|c| !c.is_empty()) {
             return Err(Error::InvalidParams(
-                "confirmed_skills applies to tailored jobs; this job has no job description"
-                    .into(),
+                "confirmed_skills applies to tailored jobs; this job has no job description".into(),
             ));
         }
         return Ok(None);
@@ -818,7 +825,10 @@ mod tests {
     fn case_sensitive_skill_is_unresolved_on_wrong_case() {
         let mut go = skill("Go");
         go.case_sensitive = true;
-        assert!(matches!(outcome(&go, "Experience with Go and Rust"), SkillOutcome::Matched(_)));
+        assert!(matches!(
+            outcome(&go, "Experience with Go and Rust"),
+            SkillOutcome::Matched(_)
+        ));
         match outcome(&go, "Ready to go tomorrow") {
             SkillOutcome::Unresolved(h) => {
                 assert_eq!(h.term, "go");
@@ -828,8 +838,14 @@ mod tests {
         }
         let mut ai = skill("AI");
         ai.case_sensitive = true;
-        assert!(matches!(outcome(&ai, "Requirements: AI and ML"), SkillOutcome::Matched(_)));
-        assert!(matches!(outcome(&ai, "said ai casually"), SkillOutcome::Unresolved(_)));
+        assert!(matches!(
+            outcome(&ai, "Requirements: AI and ML"),
+            SkillOutcome::Matched(_)
+        ));
+        assert!(matches!(
+            outcome(&ai, "said ai casually"),
+            SkillOutcome::Unresolved(_)
+        ));
     }
 
     #[test]

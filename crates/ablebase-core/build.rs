@@ -297,7 +297,8 @@ fn download_ort(plat: &Platform, cache: &Path) -> Result<(), String> {
         }
     }
 
-    let installed = extract_and_install(plat, &nupkg, &cache.join("extract"), &cache.join(plat.lib));
+    let installed =
+        extract_and_install(plat, &nupkg, &cache.join("extract"), &cache.join(plat.lib));
     match installed {
         Ok(()) => {
             remove_download_artifacts(cache);
@@ -331,7 +332,11 @@ fn extract_and_install(
     }
     let src = extract.join(&entry);
     if !src.is_file() {
-        return Err(format!("{} not found in nupkg ({})", plat.lib, src.display()));
+        return Err(format!(
+            "{} not found in nupkg ({})",
+            plat.lib,
+            src.display()
+        ));
     }
     install_runtime(&src, dest)
 }
@@ -366,7 +371,9 @@ fn extract_windows(nupkg: &Path, dest: &Path, entry: &str) -> Result<(), String>
         .status()
         .map_err(|e| format!("powershell: {e}"))?;
     if !status.success() || !out.is_file() {
-        return Err(format!("extracting {entry} with powershell failed ({status})"));
+        return Err(format!(
+            "extracting {entry} with powershell failed ({status})"
+        ));
     }
     Ok(())
 }

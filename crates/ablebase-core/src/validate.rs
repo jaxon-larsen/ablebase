@@ -165,9 +165,7 @@ pub fn skill_umbrella<'a>(skill: &Skill, clouds: &'a [String]) -> Option<&'a str
                         || has_kw("gcp")
                         || has_kw("google cloud"))
             }
-            other => {
-                name != other && (name.starts_with(&format!("{other} ")) || has_kw(other))
-            }
+            other => name != other && (name.starts_with(&format!("{other} ")) || has_kw(other)),
         };
         if matches {
             return Some(cloud.as_str());
@@ -488,7 +486,9 @@ impl RuleContext {
                     if count > max {
                         issues.push(ValidationIssue {
                             code: "max_skills_per_heading".into(),
-                            message: format!("Heading '{heading}' has {count} skills (limit is {max})"),
+                            message: format!(
+                                "Heading '{heading}' has {count} skills (limit is {max})"
+                            ),
                             target: Some(heading),
                         });
                     }
@@ -926,16 +926,10 @@ mod tests {
             .rules
             .duplicate_skill_groups;
         assert!(skills_conflict_with_groups(
-            &docker,
-            &container,
-            &aliases,
-            &seeded
+            &docker, &container, &aliases, &seeded
         ));
         assert!(skills_conflict_with_groups(
-            &pytest,
-            &auto_test,
-            &aliases,
-            &seeded
+            &pytest, &auto_test, &aliases, &seeded
         ));
 
         let mut custom = base_skill("skills/k8s", "Kubernetes", Some("platforms"));
@@ -978,24 +972,12 @@ mod tests {
         let matched_only_aws = vec!["aws".to_string()];
         let refs3: Vec<&Skill> = aws_skills[..3].iter().collect();
         assert_eq!(
-            ctx.gate_skill(
-                "tools/cognito",
-                &refs3,
-                3,
-                &matched_only_aws,
-                false
-            ),
+            ctx.gate_skill("tools/cognito", &refs3, 3, &matched_only_aws, false),
             SkillGate::Reject("rule_umbrella_cap")
         );
         let matched_direct_cognito = vec!["aws".to_string(), "amazon cognito".to_string()];
         assert_eq!(
-            ctx.gate_skill(
-                "tools/cognito",
-                &refs3,
-                3,
-                &matched_direct_cognito,
-                false
-            ),
+            ctx.gate_skill("tools/cognito", &refs3, 3, &matched_direct_cognito, false),
             SkillGate::Allow
         );
 
@@ -1030,10 +1012,19 @@ mod tests {
             ctx.gate_skill("tools/a", &[], 2, &[], false),
             SkillGate::Reject("rule_max_skills_per_heading")
         );
-        assert_eq!(ctx.gate_skill("tools/a", &[], 1, &[], false), SkillGate::Allow);
-        assert_eq!(ctx.gate_skill("tools/a", &[], 2, &[], true), SkillGate::Allow);
+        assert_eq!(
+            ctx.gate_skill("tools/a", &[], 1, &[], false),
+            SkillGate::Allow
+        );
+        assert_eq!(
+            ctx.gate_skill("tools/a", &[], 2, &[], true),
+            SkillGate::Allow
+        );
         ctx.rules.max_skills_per_heading = None;
-        assert_eq!(ctx.gate_skill("tools/a", &[], 99, &[], false), SkillGate::Allow);
+        assert_eq!(
+            ctx.gate_skill("tools/a", &[], 99, &[], false),
+            SkillGate::Allow
+        );
     }
 
     #[test]

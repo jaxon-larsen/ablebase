@@ -502,9 +502,9 @@ impl Db {
     }
 
     pub fn list_skills(&self) -> Result<Vec<Skill>> {
-        let mut stmt = self
-            .conn()
-            .prepare(&format!("SELECT {SKILL_COLUMNS} FROM skill ORDER BY sort_hint, id"))?;
+        let mut stmt = self.conn().prepare(&format!(
+            "SELECT {SKILL_COLUMNS} FROM skill ORDER BY sort_hint, id"
+        ))?;
         let rows = stmt.query_map([], row_to_skill)?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(Error::from)
@@ -1135,9 +1135,9 @@ impl Db {
     }
 
     pub fn list_selections(&self) -> Result<Vec<Selection>> {
-        let mut stmt = self
-            .conn()
-            .prepare(&format!("SELECT {SELECTION_COLUMNS} FROM selection ORDER BY id"))?;
+        let mut stmt = self.conn().prepare(&format!(
+            "SELECT {SELECTION_COLUMNS} FROM selection ORDER BY id"
+        ))?;
         let rows = stmt.query_map([], row_to_selection)?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(Error::from)

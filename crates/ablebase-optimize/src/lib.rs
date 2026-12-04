@@ -664,7 +664,9 @@ pub fn pack_job_with_options(
         section_order: settings.presentation.section_order.clone(),
         rule_ctx: rule_ctx.clone(),
     })?;
-    output.warnings.splice(0..0, scores.warnings.iter().cloned());
+    output
+        .warnings
+        .splice(0..0, scores.warnings.iter().cloned());
 
     let created_at = existing
         .as_ref()
@@ -963,8 +965,8 @@ mod tests {
             rule_ctx.skill_headings.insert(id, "Languages".into());
         }
         for page_target in [1.0, 4.0] {
-            let out = pack_greedy(skills_input(scores.clone(), page_target, rule_ctx.clone()))
-                .unwrap();
+            let out =
+                pack_greedy(skills_input(scores.clone(), page_target, rule_ctx.clone())).unwrap();
             assert_eq!(out.included.skills.len(), 2, "page_target {page_target}");
             assert!(out
                 .dropped
@@ -1020,7 +1022,9 @@ mod tests {
         let mut scores = BTreeMap::new();
         for id in ["skills/a", "skills/b", "skills/c"] {
             scores.insert(id.to_string(), 0.0);
-            capped.skill_headings.insert(id.to_string(), "Skills".into());
+            capped
+                .skill_headings
+                .insert(id.to_string(), "Skills".into());
         }
         scores.insert("skills/a".to_string(), 0.5);
         let out = pack_greedy(skills_input(scores, 1.0, capped)).unwrap();

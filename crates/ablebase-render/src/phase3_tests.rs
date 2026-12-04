@@ -96,7 +96,10 @@ fn graduation_override_reaches_pdf_source_and_docx_without_touching_library() {
 
     // Library row is unchanged.
     assert_eq!(
-        db.get_education("education/bs").unwrap().graduation.as_deref(),
+        db.get_education("education/bs")
+            .unwrap()
+            .graduation
+            .as_deref(),
         Some("2027-05")
     );
 
@@ -107,7 +110,8 @@ fn graduation_override_reaches_pdf_source_and_docx_without_touching_library() {
     assert!(docx_text(&expected).contains("Expected Dec 2028"));
 
     // An empty override blanks the field for this resume only.
-    pres.fields.insert("education/bs/graduation".into(), String::new());
+    pres.fields
+        .insert("education/bs/graduation".into(), String::new());
     let blank = build(&db, &included, &pres);
     assert!(!emit_typst(&blank).contains("2027"));
     assert!(!docx_text(&blank).contains("2027"));
@@ -227,7 +231,10 @@ fn awards_and_certifications_render_selected_bullets_but_never_private_notes() {
     let word = docx_text(&doc);
 
     for text in [&typst, &word] {
-        assert!(text.contains("Selected from 400 synthetic entrants"), "{text}");
+        assert!(
+            text.contains("Selected from 400 synthetic entrants"),
+            "{text}"
+        );
         assert!(text.contains("Plain Award"), "{text}");
         assert!(text.contains("Synthetic Cert"), "{text}");
         assert!(text.contains("Bare Award"), "{text}");
@@ -240,7 +247,10 @@ fn awards_and_certifications_render_selected_bullets_but_never_private_notes() {
             assert!(!text.contains(private), "{private} leaked: {text}");
         }
     }
-    assert!(typst.contains("#list("), "award bullets render as a Typst list");
+    assert!(
+        typst.contains("#list("),
+        "award bullets render as a Typst list"
+    );
     assert!(doc
         .document_map
         .iter()

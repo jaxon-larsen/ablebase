@@ -338,9 +338,8 @@ pub(crate) fn apply_selection_patch_fields(
             None => {}
             Some(Value::Null) => slot.clear(),
             Some(v) => {
-                *slot = serde_json::from_value(v.clone()).map_err(|_| {
-                    Error::InvalidParams(format!("{key} must be an array of ids"))
-                })?;
+                *slot = serde_json::from_value(v.clone())
+                    .map_err(|_| Error::InvalidParams(format!("{key} must be an array of ids")))?;
             }
         }
     }

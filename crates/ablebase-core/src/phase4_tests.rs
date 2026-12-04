@@ -67,7 +67,10 @@ fn fresh_libraries_get_neutral_defaults() {
     let db = Db::open_in_memory().unwrap();
     let fresh = db.get_settings().unwrap();
     assert_eq!(fresh.settings_version, LIBRARY_SETTINGS_VERSION);
-    assert_eq!(fresh.presentation.skill_headings, vec!["Skills".to_string()]);
+    assert_eq!(
+        fresh.presentation.skill_headings,
+        vec!["Skills".to_string()]
+    );
     assert!(fresh.rules.umbrella_clouds.is_empty());
     assert!(!fresh.scoring.stop_terms.is_empty());
     for tech in ["data", "software", "engineer", "experience"] {
@@ -78,7 +81,10 @@ fn fresh_libraries_get_neutral_defaults() {
     }
     // Deserializing partial JSON directly (no stored library) also stays neutral.
     let partial: LibrarySettings = serde_json::from_str("{}").unwrap();
-    assert_eq!(partial.presentation.skill_headings, vec!["Skills".to_string()]);
+    assert_eq!(
+        partial.presentation.skill_headings,
+        vec!["Skills".to_string()]
+    );
     assert!(partial.rules.umbrella_clouds.is_empty());
 }
 
@@ -91,7 +97,10 @@ fn old_version_settings_materialize_previous_tech_defaults() {
     assert_eq!(migrated.settings_version, LIBRARY_SETTINGS_VERSION);
     assert_eq!(
         migrated.presentation.skill_headings,
-        SKILL_HEADINGS.iter().map(|s| s.to_string()).collect::<Vec<_>>()
+        SKILL_HEADINGS
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>()
     );
     assert_eq!(
         migrated.rules.umbrella_clouds,
@@ -114,7 +123,10 @@ fn old_version_settings_materialize_previous_tech_defaults() {
     assert_eq!(raw["settings_version"], LIBRARY_SETTINGS_VERSION);
     assert!(raw["presentation"]["skill_headings"].is_array());
     assert!(raw["scoring"]["stop_terms"].is_array());
-    assert_eq!(raw["rules"]["umbrella_clouds"], json!(["aws", "azure", "gcp"]));
+    assert_eq!(
+        raw["rules"]["umbrella_clouds"],
+        json!(["aws", "azure", "gcp"])
+    );
     assert_eq!(db.get_settings().unwrap(), migrated);
 }
 
@@ -127,8 +139,15 @@ fn db_open_persists_settings_migration() {
         put_raw_settings(&db, v1_fixture());
     }
     let db = Db::open(&path).unwrap();
-    assert!(db.migration_warnings().is_empty(), "{:?}", db.migration_warnings());
-    assert_eq!(stored_raw(&db)["settings_version"], LIBRARY_SETTINGS_VERSION);
+    assert!(
+        db.migration_warnings().is_empty(),
+        "{:?}",
+        db.migration_warnings()
+    );
+    assert_eq!(
+        stored_raw(&db)["settings_version"],
+        LIBRARY_SETTINGS_VERSION
+    );
 }
 
 #[test]
@@ -148,7 +167,12 @@ fn migrated_settings_build_same_headings_before_and_after() {
         skill("skills/lang/rust", "Rust", Some("languages"), "skill"),
         skill("tools/git", "Git", Some("developer-tools"), "tool"),
         skill("skills/lib/react", "React", Some("frameworks"), "skill"),
-        skill("skills/db/postgres", "PostgreSQL", Some("databases"), "skill"),
+        skill(
+            "skills/db/postgres",
+            "PostgreSQL",
+            Some("databases"),
+            "skill",
+        ),
         skill("skills/misc/ml", "Machine Learning", Some("ai-ml"), "skill"),
         skill("skills/plain", "Plain", None, "skill"),
     ];
@@ -167,10 +191,20 @@ fn migrated_settings_build_same_headings_before_and_after() {
         resolve_skill_heading(&skills[0], &overrides, &after),
         "Languages"
     );
-    assert_eq!(resolve_skill_heading(&skills[4], &overrides, &after), "Other");
+    assert_eq!(
+        resolve_skill_heading(&skills[4], &overrides, &after),
+        "Other"
+    );
     // A brand-new library flattens everything onto "Skills".
-    let fresh = Db::open_in_memory().unwrap().get_settings().unwrap().presentation;
-    assert_eq!(resolve_skill_heading(&skills[0], &overrides, &fresh), "Skills");
+    let fresh = Db::open_in_memory()
+        .unwrap()
+        .get_settings()
+        .unwrap()
+        .presentation;
+    assert_eq!(
+        resolve_skill_heading(&skills[0], &overrides, &fresh),
+        "Skills"
+    );
 }
 
 #[test]
@@ -295,7 +329,12 @@ fn resume_edit_sets_and_clears_field_overrides() {
         })
     };
 
-    let out = edit("education/bs/graduation", "field_override", Some(" Dec 2028 ")).unwrap();
+    let out = edit(
+        "education/bs/graduation",
+        "field_override",
+        Some(" Dec 2028 "),
+    )
+    .unwrap();
     assert_eq!(
         out["selection"]["presentation"]["fields"]["education/bs/graduation"],
         "Dec 2028"

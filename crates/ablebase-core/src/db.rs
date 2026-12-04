@@ -35,7 +35,10 @@ pub struct Db {
 /// Base for snapshots written before a skill-id rewrite: `<file>.bak-id-migrate`, timestamped
 /// per run (`<file>.bak-id-migrate-<utc>`).
 fn skill_id_backup_path(path: &Path) -> std::path::PathBuf {
-    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    let mut name = path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
     name.push(".bak-id-migrate");
     path.with_file_name(name)
 }

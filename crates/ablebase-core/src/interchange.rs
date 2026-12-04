@@ -327,9 +327,9 @@ pub fn import_zip(
         .by_name(MANIFEST)
         .map_err(|e| Error::InvalidParams(format!("zip missing {MANIFEST}: {e}")))?;
     let mut buf = String::new();
-    entry.read_to_string(&mut buf).map_err(|e| {
-        Error::InvalidParams(format!("corrupt library zip entry {MANIFEST}: {e}"))
-    })?;
+    entry
+        .read_to_string(&mut buf)
+        .map_err(|e| Error::InvalidParams(format!("corrupt library zip entry {MANIFEST}: {e}")))?;
     let bundle: LibraryBundle =
         serde_json::from_str(&buf).map_err(|e| Error::InvalidParams(e.to_string()))?;
     db.import_library_bundle(&bundle, mode, include_settings)

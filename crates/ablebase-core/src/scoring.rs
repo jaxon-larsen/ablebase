@@ -6,9 +6,9 @@ use crate::db::Db;
 use crate::entity::Entity;
 use crate::error::Result;
 use crate::matching::{contains_term, matched_terms, JdMatch, WEIGHT_REQUIRED};
-use crate::models::{ScoreResult, ScoringSettings};
 #[cfg(test)]
 use crate::matching::{is_noise, passage_priority, stop_set};
+use crate::models::{ScoreResult, ScoringSettings};
 
 /// Reference raw weight so a lone weak hit cannot rescale to 1.0.
 const SCORE_REFERENCE: f32 = WEIGHT_REQUIRED as f32;
@@ -18,7 +18,10 @@ fn normalize_map(raw: HashMap<String, f32>) -> BTreeMap<String, f32> {
 }
 
 /// Divide by `max(observed_max, reference)` so weak absolute evidence cannot become 1.0.
-fn normalize_map_with_reference(raw: HashMap<String, f32>, reference: f32) -> BTreeMap<String, f32> {
+fn normalize_map_with_reference(
+    raw: HashMap<String, f32>,
+    reference: f32,
+) -> BTreeMap<String, f32> {
     let max = raw.values().cloned().fold(0.0_f32, f32::max);
     let denom = max.max(reference).max(1e-6);
     raw.into_iter()
@@ -270,8 +273,10 @@ fn score_general(db: &Db) -> Result<ScoreResult> {
     };
     let entity_scores = assign_ranked_scores(&entities, cmp_entity);
     let skill_scores = assign_ranked_scores(&skills, cmp_skill);
-    let bullet_scores =
-        assign_interleaved_ranked_scores(&[exp_bullets, project_bullets, other_bullets], cmp_bullet);
+    let bullet_scores = assign_interleaved_ranked_scores(
+        &[exp_bullets, project_bullets, other_bullets],
+        cmp_bullet,
+    );
 
     Ok(ScoreResult {
         engine: "local-heuristic".into(),
@@ -396,8 +401,11 @@ fn score_text(db: &Db, jd: &str, confirmed: Option<&HashSet<String>>) -> Result<
         jd_match.apply_confirmation(set, &skill_weights);
     }
     // Watchlist terms a skill owns are decided by that skill's flags, not re-scanned here.
-    let skill_canons: HashSet<String> =
-        jd_match.matchers.iter().map(|m| m.canonical.clone()).collect();
+    let skill_canons: HashSet<String> = jd_match
+        .matchers
+        .iter()
+        .map(|m| m.canonical.clone())
+        .collect();
     let JdMatch {
         aliases,
         stop,
@@ -466,7 +474,10 @@ fn score_text(db: &Db, jd: &str, confirmed: Option<&HashSet<String>>) -> Result<
         }
         ctx.all_matched.extend(kw_hits);
         ctx.all_matched.extend(note_hits);
-        skill_raw.insert(s.id, name_weight as f32 + AUX_SCALE * (kw_sum + 0.25 * note_sum));
+        skill_raw.insert(
+            s.id,
+            name_weight as f32 + AUX_SCALE * (kw_sum + 0.25 * note_sum),
+        );
     }
 
     let mut missing: BTreeSet<String> = wanted
@@ -505,8 +516,7 @@ fn score_text(db: &Db, jd: &str, confirmed: Option<&HashSet<String>>) -> Result<
     let mut skill_scores = normalize_map(skill_raw);
 
     let mut warnings: Vec<String> = Vec::new();
-    let (engine, embedding_model, embedding_checksum, fit_extra) = if crate::embed::lexical_only()
-    {
+    let (engine, embedding_model, embedding_checksum, fit_extra) = if crate::embed::lexical_only() {
         (
             "local-heuristic".to_string(),
             None,
@@ -515,7 +525,11 @@ fn score_text(db: &Db, jd: &str, confirmed: Option<&HashSet<String>>) -> Result<
         )
     } else {
         // Blend into copies so a mid-run failure cannot leave half-blended scores behind.
-        let mut blended = (bullet_scores.clone(), entity_scores.clone(), skill_scores.clone());
+        let mut blended = (
+            bullet_scores.clone(),
+            entity_scores.clone(),
+            skill_scores.clone(),
+        );
         match embed_and_blend(
             db,
             jd,
@@ -533,7 +547,12 @@ fn score_text(db: &Db, jd: &str, confirmed: Option<&HashSet<String>>) -> Result<
             Err(reason) => {
                 let note = lexical_fallback_note(&reason);
                 warnings.push(note.clone());
-                ("local-heuristic".to_string(), None, None, format!(" {note}"))
+                (
+                    "local-heuristic".to_string(),
+                    None,
+                    None,
+                    format!(" {note}"),
+                )
             }
         }
     };
@@ -788,8 +807,24 @@ fn blend_with_embeddings(
         floor,
         ceiling,
     );
-    blend_ranked(skill_scores, &emb_skill, None, lex_w, embed_w, floor, ceiling);
-    blend_ranked(entity_scores, &emb_entity, None, lex_w, embed_w, floor, ceiling);
+    blend_ranked(
+        skill_scores,
+        &emb_skill,
+        None,
+        lex_w,
+        embed_w,
+        floor,
+        ceiling,
+    );
+    blend_ranked(
+        entity_scores,
+        &emb_entity,
+        None,
+        lex_w,
+        embed_w,
+        floor,
+        ceiling,
+    );
 
     Ok(())
 }
@@ -1056,20 +1091,42 @@ mod tests {
         settings.scoring.sparse_blend_pct = 0;
         settings.scoring.lexical_fit_threshold = 0;
         db.upsert_settings(&settings).unwrap();
-        db.upsert_skill(flagged_skill("skills/go", "Go", true, &[])).unwrap();
-        db.upsert_skill(flagged_skill("skills/ai", "AI", true, &[])).unwrap();
-        db.upsert_skill(flagged_skill("skills/r", "R", true, &["statistics", "statistical"]))
+        db.upsert_skill(flagged_skill("skills/go", "Go", true, &[]))
             .unwrap();
+        db.upsert_skill(flagged_skill("skills/ai", "AI", true, &[]))
+            .unwrap();
+        db.upsert_skill(flagged_skill(
+            "skills/r",
+            "R",
+            true,
+            &["statistics", "statistical"],
+        ))
+        .unwrap();
 
-        job(&db, "job/prose", "Requirements: ready to go tomorrow; ai-ish vibes; R&D team; r stats.");
+        job(
+            &db,
+            "job/prose",
+            "Requirements: ready to go tomorrow; ai-ish vibes; R&D team; r stats.",
+        );
         let s = score_job(&db, "job/prose").unwrap();
         for id in ["skills/go", "skills/ai", "skills/r"] {
-            assert_eq!(s.skill_scores.get(id).copied().unwrap_or(0.0), 0.0, "{id}: {s:?}");
+            assert_eq!(
+                s.skill_scores.get(id).copied().unwrap_or(0.0),
+                0.0,
+                "{id}: {s:?}"
+            );
         }
         let proposal = crate::matching::match_job(&db, "job/prose").unwrap();
         assert!(proposal.matched.is_empty(), "{proposal:?}");
-        let unresolved: Vec<&str> = proposal.unresolved.iter().map(|i| i.skill_id.as_str()).collect();
-        assert!(unresolved.contains(&"skills/go") && unresolved.contains(&"skills/r"), "{proposal:?}");
+        let unresolved: Vec<&str> = proposal
+            .unresolved
+            .iter()
+            .map(|i| i.skill_id.as_str())
+            .collect();
+        assert!(
+            unresolved.contains(&"skills/go") && unresolved.contains(&"skills/r"),
+            "{proposal:?}"
+        );
 
         job(
             &db,
@@ -1078,7 +1135,10 @@ mod tests {
         );
         let s = score_job(&db, "job/tech").unwrap();
         for id in ["skills/go", "skills/ai", "skills/r"] {
-            assert!(s.skill_scores[id] >= 0.99, "{id} should be a required hit: {s:?}");
+            assert!(
+                s.skill_scores[id] >= 0.99,
+                "{id} should be a required hit: {s:?}"
+            );
         }
     }
 
@@ -1090,24 +1150,42 @@ mod tests {
         settings.scoring.sparse_blend_pct = 0;
         settings.scoring.lexical_fit_threshold = 2;
         db.upsert_settings(&settings).unwrap();
-        db.upsert_skill(flagged_skill("skills/go", "Go", true, &[])).unwrap();
-        db.upsert_skill(flagged_skill("skills/python", "Python", false, &[])).unwrap();
-        db.upsert_skill(flagged_skill("skills/rust", "Rust", false, &[])).unwrap();
+        db.upsert_skill(flagged_skill("skills/go", "Go", true, &[]))
+            .unwrap();
+        db.upsert_skill(flagged_skill("skills/python", "Python", false, &[]))
+            .unwrap();
+        db.upsert_skill(flagged_skill("skills/rust", "Rust", false, &[]))
+            .unwrap();
         job(&db, "job/x", "Requirements: Python. You will go far.");
 
         // Accept-all: Python matched, Go unresolved (lowercase prose).
         let auto = score_job(&db, "job/x").unwrap();
-        assert!(!auto.fit_summary.contains("Low lexical fit"), "{}", auto.fit_summary);
-        assert_eq!(auto.skill_scores.get("skills/go").copied().unwrap_or(0.0), 0.0);
+        assert!(
+            !auto.fit_summary.contains("Low lexical fit"),
+            "{}",
+            auto.fit_summary
+        );
+        assert_eq!(
+            auto.skill_scores.get("skills/go").copied().unwrap_or(0.0),
+            0.0
+        );
 
         // Rejecting Python leaves no direct hits: general fallback.
         let none = score_job_confirmed(&db, "job/x", Some(&[])).unwrap();
-        assert!(none.fit_summary.contains("Low lexical fit"), "{}", none.fit_summary);
+        assert!(
+            none.fit_summary.contains("Low lexical fit"),
+            "{}",
+            none.fit_summary
+        );
 
         // A hand-added skill absent from the JD counts as required and flips back to tailored.
         let rust: Vec<String> = vec!["skills/rust".into()];
         let added = score_job_confirmed(&db, "job/x", Some(&rust)).unwrap();
-        assert!(!added.fit_summary.contains("Low lexical fit"), "{}", added.fit_summary);
+        assert!(
+            !added.fit_summary.contains("Low lexical fit"),
+            "{}",
+            added.fit_summary
+        );
         assert!(added.skill_scores["skills/rust"] >= 0.99, "{added:?}");
         assert_eq!(added.required_skills, rust);
 
@@ -1278,10 +1356,7 @@ mod tests {
             })
             .unwrap();
         }
-        for (id, name) in [
-            ("projects/alpha", "Alpha"),
-            ("projects/beta", "Beta"),
-        ] {
+        for (id, name) in [("projects/alpha", "Alpha"), ("projects/beta", "Beta")] {
             db.upsert_project(crate::models::Project {
                 id: id.into(),
                 name: name.into(),
@@ -1596,7 +1671,10 @@ mod tests {
             .iter()
             .map(|(id, _, _)| {
                 *s.skill_scores.get(*id).unwrap_or_else(|| {
-                    panic!("direct skill {id} missing from scores: {:?}", s.skill_scores)
+                    panic!(
+                        "direct skill {id} missing from scores: {:?}",
+                        s.skill_scores
+                    )
                 })
             })
             .fold(f32::INFINITY, f32::min);
@@ -1990,7 +2068,10 @@ mod tests {
         let floor = semantic_only_floor(&scoring);
         let ceiling = semantic_only_ceiling(&scoring);
         // Weak semantic-only must not enter via uncapped blend.
-        assert_eq!(blend_lex_emb(0.0, 0.34, lex_w, embed_w, floor, ceiling), None);
+        assert_eq!(
+            blend_lex_emb(0.0, 0.34, lex_w, embed_w, floor, ceiling),
+            None
+        );
         // Strong semantic-only is capped.
         let promoted = blend_lex_emb(0.0, 0.9, lex_w, embed_w, floor, ceiling).unwrap();
         assert!(promoted <= ceiling + 1e-6);
@@ -2074,8 +2155,10 @@ mod tests {
     fn lexical_fit_threshold_boundary_is_inclusive() {
         let _env = crate::test_env::lexical_only_guard();
         let db = Db::open_in_memory().unwrap();
-        db.upsert_skill(flagged_skill("skills/python", "Python", false, &[])).unwrap();
-        db.upsert_skill(flagged_skill("skills/sql", "SQL", false, &[])).unwrap();
+        db.upsert_skill(flagged_skill("skills/python", "Python", false, &[]))
+            .unwrap();
+        db.upsert_skill(flagged_skill("skills/sql", "SQL", false, &[]))
+            .unwrap();
         job(&db, "job/fit", "Requirements: Python and SQL.");
         let fit = 2 * WEIGHT_REQUIRED;
         let tailored = |s: &ScoreResult| !s.fit_summary.contains("Low lexical fit");
@@ -2085,7 +2168,12 @@ mod tests {
             settings.scoring.lexical_fit_threshold = u8::try_from(threshold).unwrap();
             db.upsert_settings(&settings).unwrap();
             let s = score_job(&db, "job/fit").unwrap();
-            assert_eq!(tailored(&s), want_tailored, "threshold {threshold}: {}", s.fit_summary);
+            assert_eq!(
+                tailored(&s),
+                want_tailored,
+                "threshold {threshold}: {}",
+                s.fit_summary
+            );
             if !want_tailored {
                 assert!(
                     s.fit_summary.contains(&format!("({fit} < {threshold})")),
@@ -2103,7 +2191,8 @@ mod tests {
         let _env = crate::test_env::hybrid_embeddings_guard();
         FAIL_EMBEDDINGS.with(|f| f.set(Some("onnxruntime not found")));
         let db = Db::open_in_memory().unwrap();
-        db.upsert_skill(flagged_skill("skills/python", "Python", false, &[])).unwrap();
+        db.upsert_skill(flagged_skill("skills/python", "Python", false, &[]))
+            .unwrap();
         job(&db, "job/py", "Requirements: Python.");
         let result = score_job(&db, "job/py");
         FAIL_EMBEDDINGS.with(|f| f.set(None));
@@ -2111,8 +2200,16 @@ mod tests {
 
         assert_eq!(s.engine, "local-heuristic");
         assert!(s.embedding_model.is_none() && s.embedding_checksum.is_none());
-        assert!(s.fit_summary.contains("Lexical-only fallback"), "{}", s.fit_summary);
-        assert!(s.fit_summary.contains("onnxruntime not found"), "{}", s.fit_summary);
+        assert!(
+            s.fit_summary.contains("Lexical-only fallback"),
+            "{}",
+            s.fit_summary
+        );
+        assert!(
+            s.fit_summary.contains("onnxruntime not found"),
+            "{}",
+            s.fit_summary
+        );
         assert_eq!(s.warnings.len(), 1, "{:?}", s.warnings);
         assert!(s.warnings[0].contains("onnxruntime not found"));
         assert!(s.skill_scores["skills/python"] >= 0.99, "{s:?}");

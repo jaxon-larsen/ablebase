@@ -9,9 +9,7 @@
 
 use std::collections::HashSet;
 
-use ablebase_core::models::{
-    Bullet, EntityLink, Experience, Job, LibrarySettings, Project, Skill,
-};
+use ablebase_core::models::{Bullet, EntityLink, Experience, Job, LibrarySettings, Project, Skill};
 use ablebase_core::scoring::score_job;
 // Hold for the whole test body whenever scoring/pack may read `ABLEBASE_LEXICAL_ONLY`.
 use ablebase_core::test_env::{hybrid_embeddings_guard, lexical_only_guard};
@@ -164,8 +162,13 @@ fn fixture_db() -> Db {
     ))
     .unwrap();
 
-    db.upsert_project(project(PROJ_GOOD, "Good Project", &["python", "pytest"], false))
-        .unwrap();
+    db.upsert_project(project(
+        PROJ_GOOD,
+        "Good Project",
+        &["python", "pytest"],
+        false,
+    ))
+    .unwrap();
     db.upsert_bullet(bullet(
         PROJ_GOOD,
         "project",
@@ -256,15 +259,24 @@ fn dense_jd_includes_named_skills_and_good_project() {
     for sid in [SK_PYTHON, SK_PYTEST] {
         assert!(skills.contains(sid), "must include {sid}: {skills:?}");
     }
-    assert!(entities.contains(PROJ_GOOD), "must include Good Project: {entities:?}");
-    assert!(entities.contains(EXP_ACME), "must include experience: {entities:?}");
+    assert!(
+        entities.contains(PROJ_GOOD),
+        "must include Good Project: {entities:?}"
+    );
+    assert!(
+        entities.contains(EXP_ACME),
+        "must include experience: {entities:?}"
+    );
 
     assert!(
         !entities.contains(PROJ_CARD_SET),
         "excluded Sample Alpha Project must not be packed: {entities:?}"
     );
     assert!(
-        !out.included.bullets.iter().any(|b| b.starts_with(PROJ_CARD_SET)),
+        !out.included
+            .bullets
+            .iter()
+            .any(|b| b.starts_with(PROJ_CARD_SET)),
         "excluded project bullets must not be packed: {:?}",
         out.included.bullets
     );
@@ -278,7 +290,10 @@ fn sparse_jd_keeps_skill_range_and_exclusions() {
     add_job(&db, "job/sparse", JD_SPARSE);
 
     let scores = score_job(&db, "job/sparse").unwrap();
-    assert!(scores.embedding_model.is_none(), "lexical mode: no embedding model");
+    assert!(
+        scores.embedding_model.is_none(),
+        "lexical mode: no embedding model"
+    );
     assert!(
         !scores.skill_scores.contains_key(PROJ_CARD_SET)
             && !scores.entity_scores.contains_key(PROJ_CARD_SET),
@@ -291,7 +306,10 @@ fn sparse_jd_keeps_skill_range_and_exclusions() {
 
     assert_skill_range(&out);
     // "cloud" wording should surface AWS even though the JD never names a skill.
-    assert!(skills.contains(SK_AWS), "must include AWS for cloud JD: {skills:?}");
+    assert!(
+        skills.contains(SK_AWS),
+        "must include AWS for cloud JD: {skills:?}"
+    );
     assert!(
         !entities.contains(PROJ_CARD_SET),
         "excluded Sample Alpha Project must not be packed: {entities:?}"
@@ -318,7 +336,11 @@ fn preferred_jd_ranks_bonus_skills_without_required_list() {
     add_job(&db, "job/preferred", JD_PREFERRED);
 
     let scores = score_job(&db, "job/preferred").unwrap();
-    assert!(scores.required_skills.is_empty(), "{:?}", scores.required_skills);
+    assert!(
+        scores.required_skills.is_empty(),
+        "{:?}",
+        scores.required_skills
+    );
     assert!(
         scores.skill_scores.get(SK_JS).copied().unwrap_or(0.0)
             > scores.skill_scores.get(SK_PYTEST).copied().unwrap_or(0.0),
@@ -466,7 +488,10 @@ fn dense_jd_hybrid_embeddings_report_model_and_checksum() {
         scores.engine
     );
     assert!(
-        scores.embedding_model.as_deref().is_some_and(|m| !m.is_empty()),
+        scores
+            .embedding_model
+            .as_deref()
+            .is_some_and(|m| !m.is_empty()),
         "hybrid score must record embedding_model"
     );
     assert!(

@@ -140,7 +140,10 @@ fn match_confirm_pack_persists_confirmed_skills() {
     for command in ["pack", "score"] {
         let err = call(&mut app, command, json!({ "job_id": job })).unwrap_err();
         assert_eq!(err.code(), "invalid_params", "{command}: {err}");
-        assert!(err.to_string().contains("accept_matches"), "{command}: {err}");
+        assert!(
+            err.to_string().contains("accept_matches"),
+            "{command}: {err}"
+        );
     }
     let sel = app.db.get_selection(&sel_id).unwrap();
     assert_eq!(sel.confirmed_skills.as_deref(), Some(matched.as_slice()));

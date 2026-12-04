@@ -277,7 +277,9 @@ mod tests {
         assert_eq!(prefs.skill_headings, vec!["Skills".to_string()]);
 
         // The tech-starter preset keeps the five classic headings and tool sniffing.
-        let tech = LibrarySettings::preset("tech-starter").unwrap().presentation;
+        let tech = LibrarySettings::preset("tech-starter")
+            .unwrap()
+            .presentation;
         assert_eq!(resolve_skill_heading(&ml, &overrides, &tech), "Other");
         assert_eq!(resolve_skill_heading(&pandas, &overrides, &tech), "Tools");
     }

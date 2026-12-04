@@ -13,11 +13,8 @@ const BATCH: usize = 32;
 pub const DEFAULT_MODEL_ID: &str = "all-MiniLM-L6-v2-q";
 
 /// Allowlisted fastembed model ids users may select.
-pub const ALLOWLISTED_MODELS: &[&str] = &[
-    DEFAULT_MODEL_ID,
-    "all-MiniLM-L6-v2",
-    "all-MiniLM-L12-v2",
-];
+pub const ALLOWLISTED_MODELS: &[&str] =
+    &[DEFAULT_MODEL_ID, "all-MiniLM-L6-v2", "all-MiniLM-L12-v2"];
 
 /// SHA-256 of the pinned default model weights (`Xenova/all-MiniLM-L6-v2`, `onnx/model_quantized.onnx`).
 pub const DEFAULT_MODEL_CHECKSUM: &str =
@@ -748,7 +745,11 @@ mod tests {
     fn sha256_multi_block() {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("abc.bin");
-        std::fs::write(&f, b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq").unwrap();
+        std::fs::write(
+            &f,
+            b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+        )
+        .unwrap();
         assert_eq!(
             sha256_hex(&f).unwrap(),
             "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
@@ -758,7 +759,9 @@ mod tests {
     #[test]
     fn default_checksum_is_64_hex() {
         assert_eq!(DEFAULT_MODEL_CHECKSUM.len(), 64);
-        assert!(DEFAULT_MODEL_CHECKSUM.chars().all(|c| c.is_ascii_hexdigit()));
+        assert!(DEFAULT_MODEL_CHECKSUM
+            .chars()
+            .all(|c| c.is_ascii_hexdigit()));
     }
 
     #[test]
@@ -779,7 +782,9 @@ mod tests {
 
     #[test]
     fn lexical_only_flag_accepts_case_insensitive_truthy_values() {
-        for v in ["1", "true", "TRUE", "True", "on", "ON", "yes", "Yes", "  on  ", "\t1\n"] {
+        for v in [
+            "1", "true", "TRUE", "True", "on", "ON", "yes", "Yes", "  on  ", "\t1\n",
+        ] {
             assert!(is_truthy_flag(v), "{v:?}");
         }
         for v in ["", "0", "false", "off", "no", "2", "onn"] {
@@ -830,7 +835,10 @@ mod tests {
             .join(spec.file);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, b"hello").unwrap();
-        assert_eq!(find_model_blob(dir.path(), DEFAULT_MODEL_ID), Some(file.clone()));
+        assert_eq!(
+            find_model_blob(dir.path(), DEFAULT_MODEL_ID),
+            Some(file.clone())
+        );
         assert_eq!(find_model_blob(dir.path(), "all-MiniLM-L12-v2"), None);
         assert_eq!(
             sha256_hex(&file).unwrap(),

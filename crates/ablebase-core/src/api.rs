@@ -374,9 +374,9 @@ impl App {
         let target_id_hint = if kind == EntityKind::Profile {
             Some("profile".to_string())
         } else {
-            entity.as_object().and_then(|obj| {
-                crate::revision::resolve_and_validate_entity_id(kind, obj).ok()
-            })
+            entity
+                .as_object()
+                .and_then(|obj| crate::revision::resolve_and_validate_entity_id(kind, obj).ok())
         };
         self.db.with_immediate_tx(|| {
             let old_json = match target_id_hint.as_deref() {
@@ -404,18 +404,19 @@ impl App {
         let kind = param_kind(params)?;
         let id = param_str(params, "id")?;
         self.db.with_immediate_tx(|| {
-            let linked_skill_ids: Vec<String> = if kind != EntityKind::Bullet && kind != EntityKind::Skill {
-                self.db
-                    .list_entity_links(Some(id))?
-                    .into_iter()
-                    .filter_map(|l| {
-                        let other = if l.from_id == id { l.to_id } else { l.from_id };
-                        EntityKind::Skill.id_matches(&other).then_some(other)
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let linked_skill_ids: Vec<String> =
+                if kind != EntityKind::Bullet && kind != EntityKind::Skill {
+                    self.db
+                        .list_entity_links(Some(id))?
+                        .into_iter()
+                        .filter_map(|l| {
+                            let other = if l.from_id == id { l.to_id } else { l.from_id };
+                            EntityKind::Skill.id_matches(&other).then_some(other)
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
             let snap = self.db.snapshot_delete_json(kind, id)?;
             self.db.delete_entity(kind, id)?;
             if kind == EntityKind::Skill {
@@ -452,10 +453,15 @@ impl App {
                         if skill.exclude {
                             continue;
                         }
-                        let still_backed = self.db.list_entity_links(Some(&sid))?.into_iter().any(|l| {
-                            let other = if l.from_id == sid { &l.to_id } else { &l.from_id };
-                            evidence_ids.contains(other)
-                        });
+                        let still_backed =
+                            self.db.list_entity_links(Some(&sid))?.into_iter().any(|l| {
+                                let other = if l.from_id == sid {
+                                    &l.to_id
+                                } else {
+                                    &l.from_id
+                                };
+                                evidence_ids.contains(other)
+                            });
                         if !still_backed {
                             orphaned_skills.push(json!({
                                 "id": skill.id,
@@ -514,7 +520,8 @@ impl App {
             .map_err(|e| Error::InvalidParams(format!("read job file '{}': {e}", params.path)))?;
         let doc: Value = serde_yaml::from_str(&raw)
             .map_err(|e| Error::InvalidParams(format!("parse job file '{}': {e}", params.path)))?;
-        let listings: Vec<Value> = if let Some(arr) = doc.get("listings").and_then(Value::as_array) {
+        let listings: Vec<Value> = if let Some(arr) = doc.get("listings").and_then(Value::as_array)
+        {
             arr.clone()
         } else if let Some(arr) = doc.as_array() {
             arr.clone()
@@ -679,7 +686,9 @@ impl App {
 
     fn match_job(&self, params: &Value) -> Result<Value> {
         let job_id = param_str(params, "job_id")?;
-        Ok(serde_json::to_value(crate::matching::match_job(&self.db, job_id)?)?)
+        Ok(serde_json::to_value(crate::matching::match_job(
+            &self.db, job_id,
+        )?)?)
     }
 
     fn score(&self, params: &Value) -> Result<Value> {
@@ -813,13 +822,19 @@ fn confirmation_params(params: &Value) -> Result<(bool, Option<Vec<String>>)> {
     let accept = match params.get("accept_matches") {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
-        Some(_) => return Err(Error::InvalidParams("accept_matches must be a boolean".into())),
+        Some(_) => {
+            return Err(Error::InvalidParams(
+                "accept_matches must be a boolean".into(),
+            ))
+        }
     };
     let confirmed = match params.get("confirmed_skills") {
         None | Some(Value::Null) => None,
-        Some(v) => Some(serde_json::from_value::<Vec<String>>(v.clone()).map_err(|_| {
-            Error::InvalidParams("confirmed_skills must be an array of skill ids".into())
-        })?),
+        Some(v) => Some(
+            serde_json::from_value::<Vec<String>>(v.clone()).map_err(|_| {
+                Error::InvalidParams("confirmed_skills must be an array of skill ids".into())
+            })?,
+        ),
     };
     Ok((accept, confirmed))
 }
@@ -955,11 +970,9 @@ fn apply_once_edit(
         "field_override" => {
             let value = text
                 .ok_or_else(|| Error::InvalidParams("missing value for field_override".into()))?;
-            let supported = target
-                .rsplit_once('/')
-                .is_some_and(|(id, field)| {
-                    EntityKind::Education.id_matches(id) && field == "graduation"
-                });
+            let supported = target.rsplit_once('/').is_some_and(|(id, field)| {
+                EntityKind::Education.id_matches(id) && field == "graduation"
+            });
             if !supported {
                 return Err(Error::InvalidParams(format!(
                     "field_override target must be `education/<id>/graduation`, got {target}"

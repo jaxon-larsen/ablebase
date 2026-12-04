@@ -11,9 +11,7 @@ use std::collections::HashSet;
 
 use ablebase_core::models::{Included, Job, ResumeFileKind, ScoreResult};
 use ablebase_core::{Db, Error, Result};
-use ablebase_optimize::{
-    collect_omitted_required_skills, DroppedItem, OmittedSkill, PackOptions,
-};
+use ablebase_optimize::{collect_omitted_required_skills, DroppedItem, OmittedSkill, PackOptions};
 use ablebase_render::FitReport;
 use serde::{Deserialize, Serialize};
 

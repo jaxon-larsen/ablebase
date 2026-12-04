@@ -5,9 +5,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::process::Command;
 
-use ablebase_core::{
-    App, Db, Density, LibrarySettings, PaperSize, Request, ResumeFileKind,
-};
+use ablebase_core::{App, Db, Density, LibrarySettings, PaperSize, Request, ResumeFileKind};
 use ablebase_optimize::{collect_omitted_required_skills, pack_job_with_options, PackOptions};
 use tempfile::tempdir;
 
@@ -368,7 +366,12 @@ fn paired_posting_layout_education_methods_density_general_and_omitted_skills() 
         ("skills/languages/go", "Go", "languages", "skill"),
         ("skills/libraries/pytest", "Pytest", "libraries", "skill"),
         ("skills/libraries/fastapi", "FastAPI", "libraries", "skill"),
-        ("skills/libraries/pydantic", "Pydantic", "libraries", "skill"),
+        (
+            "skills/libraries/pydantic",
+            "Pydantic",
+            "libraries",
+            "skill",
+        ),
         ("skills/tools/docker", "Docker", "tools", "tool"),
         ("skills/tools/linux", "Linux", "tools", "tool"),
         ("skills/tools/git", "Git", "tools", "tool"),
@@ -385,12 +388,7 @@ fn paired_posting_layout_education_methods_density_general_and_omitted_skills() 
             "testing",
             "skill",
         ),
-        (
-            "skills/cloud/aws",
-            "AWS",
-            "cloud",
-            "tool",
-        ),
+        ("skills/cloud/aws", "AWS", "cloud", "tool"),
     ];
     for (id, name, cat, kind) in backed_skills {
         app.handle(Request {
@@ -592,17 +590,16 @@ fn paired_posting_layout_education_methods_density_general_and_omitted_skills() 
         String::from_utf8_lossy(&gen_pack.stderr)
     );
     let val_out = Command::new(env!("CARGO_BIN_EXE_ablebase"))
-        .args([
-            "validate",
-            "--selection",
-            "selection/job/general",
-            "--db",
-        ])
+        .args(["validate", "--selection", "selection/job/general", "--db"])
         .arg(&db_path)
         .output()
         .unwrap();
     assert!(val_out.status.success());
     let val_json: serde_json::Value = serde_json::from_slice(&val_out.stdout).unwrap();
     assert_eq!(val_json["result"]["ok"], true, "{val_json}");
-    assert_eq!(val_json["result"]["errors"], serde_json::json!([]), "{val_json}");
+    assert_eq!(
+        val_json["result"]["errors"],
+        serde_json::json!([]),
+        "{val_json}"
+    );
 }
