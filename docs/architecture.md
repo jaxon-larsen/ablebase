@@ -137,3 +137,17 @@ Opening a library rewrites legacy skill ids (mixed case or non-ASCII) to lowerca
 
 Settings are checked on the same open, but stored values are not rewritten: only the `settings_version` upgrade is saved. Invalid legacy values stay as written, the app uses safe defaults at runtime, and each one adds a `migration_warnings` entry ([cli.md](cli.md)).
 `settings.preset` supports `"neutral"` and `"tech-starter"` through the JSON API. Desktop **Settings** exposes paper size, ranking/embedding controls, and full-library `.zip` backup and restore. Use `embed.preflight` / `embed.status` to check the pinned MiniLM model. Full backups include saved jobs, selections, and library settings.
+
+## Planned: folder-backed library
+
+Direction agreed with Jaxon on 2026-12-04; not implemented yet.
+
+Today a library is one SQLite file. Long term, ablebase opens a **library folder** instead: one stable, deterministically sorted text file per entity (profile, experience, project, skill, bullet, and so on), plus settings. SQLite becomes a local cache rebuilt from those files on open (similar to how Obsidian treats a vault). The embedding cache stays out of the folder.
+
+Why: the person should keep one system. They open the library in Desktop, tweak it, and commit the folder to their own private data repo, and git gives real diffs and merges. Bots can propose library changes as ordinary commits instead of editing a binary file.
+
+Requirements when this lands:
+- Writes are deterministic (stable ordering, formatting, and ids) so an unchanged library produces no diff.
+- Opening a folder whose files changed outside the app (a git pull) rebuilds the cache; invalid files warn rather than being silently rewritten (principle 7).
+- `library.export` / `library.import` and existing single-file libraries keep working, with a one-way migration from file to folder.
+- Personal data still never lives in this repo (principle 10); the folder lives in the user's own data repo.
