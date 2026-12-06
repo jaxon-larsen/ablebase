@@ -16,8 +16,11 @@ Human subcommands wrap the same handlers:
 ablebase match --job <id>
 ablebase score --job <id> [--accept-matches] [--skills <id,id,…>]
 ablebase pack [--job <id>] [--pages 1] [--selection <id>] [--general] [--density compact|standard|spacious] [--label <str>] [--format pdf|docx] [--no-rules | --enforce-rules] [--accept-matches] [--skills <id,id,…>]
-ablebase render --selection <id> [--out <dir>] [--format pdf|docx] [--no-trim]
-ablebase edit --selection <id> --target <ref> --scope once|library [--text <str>] [--field <name>] [--confirm-library] [--render] [--format pdf|docx] [--out <dir>]
+ablebase render --selection <id> [--out <dir-or-file>] [--format pdf|docx] [--no-trim]
+ablebase edit --selection <id> --target <ref> --scope once|library [--text <str>] [--field <name>] [--confirm-library] [--render] [--format pdf|docx] [--out <dir-or-file>]
+ablebase selection list
+ablebase selection get --id <id>
+ablebase selection patch --id <id> [--include <id,…>] [--exclude <id,…>] [--unhide <id,…>] [--pin-bullets <ref,…>] [--pin-entities <id,…>] [--bullet-order <ref,…>] [--entity-order <id,…>]
 ablebase validate --selection <id> [--strict] [--check-links]
 ablebase check-links [--selection <id>] [--include-excluded] [--strict]
 ablebase revision list [--target <id>] [--limit 50]
@@ -27,6 +30,8 @@ ablebase job list
 ablebase library repair
 ablebase export-site --out <json-or-site-root> [--include-excluded] [--resume <selection_id>=<dest_path>]...
 ```
+
+For `render` and `edit --render`, an omitted `--format` is inferred from a `.docx` `--out` path and otherwise defaults to `pdf`. An explicit `--format` that disagrees with a `.pdf`/`.docx` `--out` extension is an error, and `edit` checks this before applying the edit.
 
 Global `--db <path>` overrides DB resolution (`--db` → `ABLEBASE_DB` → `state.json` `last_db_path` → platform app-data `library.db`; see [architecture.md](architecture.md#host-db-discovery)).
 
@@ -61,7 +66,7 @@ Error: `{ "schema_version": 1, "id": "req-1", "ok": false, "error": { "code": "n
 |---|---|---|
 | `library.export` | `path` (zip out), optional `include_jobs` (bool, default `false`) | `{ "path": "..." }` |
 | `library.import` | `path`, `mode` (`merge` \| `replace`, default `merge`), optional `include_settings` (bool) | `{ "upserted": n }` |
-| `library.repair` | _(none)_ | `{ "renames": [{ "from", "to" }], "warnings": [...], "backup_path": "..." \| null }` (re-runs the open-time migrations; see below) |
+| `library.repair` | _(none)_ | `{ "renames": [{ "from", "to" }], "warnings": [...], "settings_changes": [...], "backup_path": "..." \| null }` (re-runs the open-time migrations; see below) |
 | `settings.get` | _(none)_ | current DB `LibrarySettings` |
 | `settings.set` | `settings` (full `LibrarySettings` object) | updated `LibrarySettings` |
 | `settings.patch` | partial `LibrarySettings` fields, bare or wrapped as `settings: {…}` (see below) | updated `LibrarySettings` |
@@ -77,7 +82,7 @@ Error: `{ "schema_version": 1, "id": "req-1", "ok": false, "error": { "code": "n
 
 Opening a library never rewrites stored setting values. Only the `settings_version` upgrade is persisted. A legacy value that is now invalid (for example `presentation.min_skills: 0`, an unsupported `render.template`, a heading override naming no heading, a retired embedding model, or a malformed checksum) stays in the database as written. The running app uses a safe default in its place and reports a `migration_warnings` entry. Saving settings with `settings.set` / `settings.patch` replaces the value.
 
-`library.repair` (`ablebase library repair`) re-runs the open-time migrations: the skill-id rewrite (see [architecture.md](architecture.md)) and the settings check. Run it after fixing whatever a migration warning names, for example a colliding skill id. It returns the ids it renamed, the warnings that still need a manual fix, and the backup written before the rename (`null` when nothing was renamed or the library is in memory).
+`library.repair` (`ablebase library repair`) re-runs the open-time migrations: the skill-id rewrite (see [architecture.md](architecture.md)) and the settings check, and also migrates any retired `presentation.category_map.devops` entry into per-skill `skill_heading_overrides` before removing `category_map.devops`. That rewrite is saved through the same validation as `settings.set`: if the stored settings fail validation, nothing is written and `warnings` says why. If the devops entry names a heading that is not in `skill_headings`, the entry is still removed (the app already ignored it), no skills are moved, and `warnings` names the heading and the affected skills. Settings writes, including this one, are not recorded in `revision.list`. Run it after fixing whatever a migration warning names, for example a colliding skill id or stale `category_map.devops`. It returns the ids it renamed, the warnings that still need a manual fix, `settings_changes` (one note per settings rewrite it made, empty when it wrote nothing), and the backup written before the rename (`null` when nothing was renamed or the library is in memory).
 
 `site.export` writes the library snapshot to the supplied `.json` path or to `src/data/ablebase.json` under a supplied site directory. `include_excluded` includes records and bullets marked `exclude_from_portfolio`. Optional resume destinations render existing selections to local files. The consuming website owns publishing and deployment.
 
@@ -117,7 +122,7 @@ Entity JSON uses [schema.md](schema.md) field names in snake_case with friendly 
 | `resume.edit` | `selection_id`, `target`, `scope` (`once` \| `library`), optional `text` / `value`, optional `field`, `confirm_library` (required `true` for `library`) | `{ "selection", "scope", "target", "field" }` |
 | `validate` | `selection_id`, optional `strict` (bool) | `{ "ok", "selection_id", "enforced", "errors", "warnings", "skill_heading_counts" }` |
 | `links.check` | optional `selection_id`, optional `include_excluded` (bool), optional `strict` (bool) | `{ "ok", "checked", "broken", "inconclusive", "items": [...] }` |
-| `render` | `selection_id`, optional `out_dir` (default `output`; `--out` in CLI), optional `format` (`pdf` \| `docx`), optional `no_trim` (bool) | PDF returns `{ "render_id", "pdf_path", "page_count", "overflow_pages", "fill_ratio", "trimmed", "pdf_bytes", "pdf_sha256", "document_map", "document_map_path" }`. DOCX returns `{ "render_id", "docx_path", "docx_bytes", "docx_sha256", "document_map" }`. |
+| `render` | `selection_id`, optional `out_dir` (default `output`; `--out` in CLI accepts a directory or `.pdf`/`.docx` file path), optional `format` (`pdf` \| `docx`; inferred from `.docx` `--out` in CLI). A `.pdf`/`.docx` `out_dir` whose extension disagrees with `format` is an `InvalidParams` error (for example `--format pdf --out x.docx`); other paths are treated as directories, optional `no_trim` (bool) | PDF returns `{ "render_id", "pdf_path", "page_count", "overflow_pages", "fill_ratio", "trimmed", "pdf_bytes", "pdf_sha256", "document_map", "document_map_path" }`. DOCX returns `{ "render_id", "docx_path", "docx_bytes", "docx_sha256", "document_map" }`. |
 
 Notes:
 - `pack` always re-scores (`scored: true`), defaults `selection_id` to `selection/{job_id}` (`selection/job/general` for `general: true`), preserves existing `presentation` when overwriting, and runs bounded PDF fitting when `file_kind != "docx"`. Evidence / duplicate / course gates always apply. `rules.max_skills_per_heading` (when set) and the umbrella cap (when `umbrella_clouds` is non-empty) also always gate. `general: true` defaults `enforce_rules=false` (advisory validate) unless `--enforce-rules` is passed; `--no-rules` forces the same non-strict packing. Neither relaxes pack gates.
@@ -150,7 +155,7 @@ Notes:
 
 A tailored build settles the skill set before ranking evidence. Desktop and the CLI call the same three steps.
 
-1. **Match:** `match` (`ablebase match --job <id>`) returns a proposal:
+1. **Match:** `match` (`ablebase match --job <id>`, accepting `job/<slug>` or bare `<slug>`) returns a proposal:
    - `matched`: skills the matcher accepts, each with `skill_id`, `name`, `term` (text found in the JD), `priority` (`required` / `preferred` / `context`), and `reason` (`name`, `skill alias '…'`, or `library alias '…'`).
    - `unresolved`: skills whose spelling appears but whose `case_sensitive` / `needs_context` flags rejected every occurrence. They are never dropped silently; confirm them to count them.
    - `unmatched_jd_terms`: JD terms from library vocabulary or `common_missing_terms` that no skill claims (candidates to add as skills).

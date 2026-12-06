@@ -61,7 +61,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: [windows-latest, ubuntu-22.04]
     steps:
       - uses: actions/checkout@v4
       - name: Free disk space
@@ -167,6 +167,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$RUNNER_OS" = "Windows" ]; then BIN=ablebase.exe; else BIN=ablebase; fi
+          if [ "$RUNNER_OS" = "Linux" ]; then ldd --version | head -n 1; fi
           "$STAGE/$BIN" --help
       - name: Upload CLI artifact
         uses: actions/upload-artifact@v4

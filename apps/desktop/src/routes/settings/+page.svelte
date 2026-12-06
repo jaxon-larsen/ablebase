@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+  import { ask, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
   import {
+    api,
     EMBEDDING_MODELS,
     embedPreflight,
     embedStatus,
@@ -10,10 +11,24 @@
     getSettings,
     importLibraryZip,
     saveSettings,
+    type Density,
     type EmbedderInfo,
+    type FontPreset,
+    type LibraryRevision,
     type LibrarySettings,
     type PaperSize,
   } from "$lib/api";
+
+  const DEFAULT_SECTION_TITLES: Record<string, string> = {
+    education: "Education",
+    skills: "Technical Skills",
+    experience: "Work Experience",
+    projects: "Selected Projects",
+    publications: "Publications",
+    classes: "Relevant Coursework",
+    certifications: "Certifications",
+    awards: "Awards",
+  };
 
   const archiveFilters = [{ name: "Ablebase backup", extensions: ["zip"] }];
   let settings = $state<LibrarySettings | null>(null);
@@ -22,6 +37,14 @@
   let error = $state("");
   let status = $state("");
 
+  let densityDefault = $state<Density>("standard");
+  let fontPreset = $state<FontPreset>("sans");
+  let accentColor = $state("#0B57D0");
+  let showGpa = $state(true);
+  let showProjectType = $state(false);
+  let sectionOrder = $state<string[]>([]);
+  let sectionTitles = $state<Record<string, string>>({});
+
   let embedModel = $state("");
   let embedWeight = $state(0);
   let sparseBlend = $state(0);
@@ -29,7 +52,14 @@
   let minSkills = $state(1);
   let maxSkills = $state<number | null>(null);
   let requireEvidence = $state(false);
+  let maxSkillsPerHeading = $state<number | null>(null);
+  let minCourseNumber = $state<number | null>(null);
+  let detectDuplicateSkills = $state(false);
+  let umbrellaCloudsText = $state("");
+  let maxUmbrellaSkills = $state(3);
+  let enforceRules = $state(false);
   let modelInfo = $state<EmbedderInfo | null>(null);
+  let revisions = $state<LibraryRevision[]>([]);
 
   const modelOptions = $derived(
     embedModel && !(EMBEDDING_MODELS as readonly string[]).includes(embedModel)
@@ -37,7 +67,33 @@
       : [...EMBEDDING_MODELS],
   );
 
+  /** Reload every panel from saved settings (initial load, revert, restore). */
   function syncRanking(s: LibrarySettings) {
+    syncDefaults(s);
+    syncRules(s);
+  }
+
+  /** Reload only the Resume defaults panel, so unsaved edits elsewhere survive its save. */
+  function syncDefaults(s: LibrarySettings) {
+    densityDefault = s.render.density;
+    fontPreset = s.render.font_preset;
+    accentColor = s.render.accent_color;
+    showGpa = s.presentation.show_gpa;
+    showProjectType = s.presentation.show_project_type;
+    sectionOrder = [...s.presentation.section_order];
+    // Keep titles for sections outside the default 8 so saving does not drop them.
+    const titleKeys = new Set([
+      ...Object.keys(DEFAULT_SECTION_TITLES),
+      ...s.presentation.section_order,
+      ...Object.keys(s.presentation.section_titles ?? {}),
+    ]);
+    sectionTitles = Object.fromEntries(
+      [...titleKeys].map((sec) => [sec, s.presentation.section_titles?.[sec] ?? ""]),
+    );
+  }
+
+  /** Reload only the Ranking & rules panel, so unsaved edits elsewhere survive its save. */
+  function syncRules(s: LibrarySettings) {
     embedModel = s.scoring.embedding_model;
     embedWeight = s.scoring.embed_weight_pct;
     sparseBlend = s.scoring.sparse_blend_pct;
@@ -45,6 +101,21 @@
     minSkills = s.presentation.min_skills;
     maxSkills = s.presentation.max_skills ?? null;
     requireEvidence = s.rules.require_evidence;
+    maxSkillsPerHeading = s.rules.max_skills_per_heading ?? null;
+    minCourseNumber = s.rules.min_course_number ?? null;
+    detectDuplicateSkills = s.rules.detect_duplicate_skills;
+    umbrellaCloudsText = (s.rules.umbrella_clouds ?? []).join(", ");
+    maxUmbrellaSkills = s.rules.max_umbrella_skills;
+    enforceRules = s.rules.enforce_rules;
+  }
+
+  async function refreshRevisions() {
+    try {
+      const res = await api<{ items: LibraryRevision[] }>("revision.list", { limit: 20 });
+      revisions = res.items ?? [];
+    } catch {
+      revisions = [];
+    }
   }
 
   async function refreshModelStatus() {
@@ -73,6 +144,26 @@
       error = "Lexical fit threshold must be a whole number from 0 to 40.";
       return;
     }
+    const perHeading = maxSkillsPerHeading == null || String(maxSkillsPerHeading).trim() === ""
+      ? null
+      : Math.round(Number(maxSkillsPerHeading));
+    if (perHeading !== null && (!Number.isFinite(perHeading) || perHeading < 1)) {
+      error = "Max skills per heading must be empty or at least 1.";
+      return;
+    }
+    const minCourse = minCourseNumber == null || String(minCourseNumber).trim() === ""
+      ? null
+      : Math.round(Number(minCourseNumber));
+    if (minCourse !== null && (!Number.isFinite(minCourse) || minCourse < 0)) {
+      error = "Minimum course number must be empty or a whole number of 0 or more.";
+      return;
+    }
+    const umbrellaCap = Math.max(0, Math.round(Number(maxUmbrellaSkills) || 0));
+    const umbrellaClouds = umbrellaCloudsText
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+
     busy = true;
     error = "";
     status = "";
@@ -86,11 +177,20 @@
         lexical_fit_threshold: fit,
       },
       presentation: { ...settings.presentation, min_skills: min, max_skills: max },
-      rules: { ...settings.rules, require_evidence: requireEvidence },
+      rules: {
+        ...settings.rules,
+        require_evidence: requireEvidence,
+        max_skills_per_heading: perHeading,
+        min_course_number: minCourse,
+        detect_duplicate_skills: detectDuplicateSkills,
+        umbrella_clouds: umbrellaClouds,
+        max_umbrella_skills: umbrellaCap,
+        enforce_rules: enforceRules,
+      },
     };
     try {
       settings = await saveSettings(draft);
-      syncRanking(settings);
+      syncRules(settings);
       status = "Ranking settings saved.";
       await refreshModelStatus();
     } catch (e) {
@@ -120,7 +220,80 @@
     try {
       settings = await getSettings();
       syncRanking(settings);
-      await refreshModelStatus();
+      await Promise.all([refreshModelStatus(), refreshRevisions()]);
+    } catch (e) {
+      error = String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function moveSection(index: number, delta: -1 | 1) {
+    const nextIdx = index + delta;
+    if (nextIdx < 0 || nextIdx >= sectionOrder.length) return;
+    const copy = [...sectionOrder];
+    const [item] = copy.splice(index, 1);
+    copy.splice(nextIdx, 0, item);
+    sectionOrder = copy;
+  }
+
+  async function saveDefaults() {
+    if (!settings) return;
+    const hex = accentColor.trim();
+    if (!/^#[0-9a-fA-F]{6}$/.test(hex)) {
+      error = "Accent color must be a 6-digit hex color like #0B57D0.";
+      return;
+    }
+    const nextTitles: Record<string, string> = {};
+    for (const [sec, title] of Object.entries(sectionTitles)) {
+      const trimmed = title.trim();
+      if (trimmed) nextTitles[sec] = trimmed;
+    }
+    busy = true;
+    error = "";
+    status = "";
+    const draft: LibrarySettings = {
+      ...settings,
+      render: {
+        ...settings.render,
+        density: densityDefault,
+        font_preset: fontPreset,
+        accent_color: hex,
+      },
+      presentation: {
+        ...settings.presentation,
+        show_gpa: showGpa,
+        show_project_type: showProjectType,
+        section_order: [...sectionOrder],
+        section_titles: nextTitles,
+      },
+    };
+    try {
+      settings = await saveSettings(draft);
+      syncDefaults(settings);
+      status = "Resume defaults saved.";
+    } catch (e) {
+      error = String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function revertRevision(rev: LibraryRevision) {
+    const ok = await ask(`Revert ${rev.action} on ${rev.target_id}?`, {
+      title: "Revert library change",
+      kind: "warning",
+    });
+    if (!ok) return;
+    busy = true;
+    error = "";
+    status = "";
+    try {
+      await api("revision.revert", { id: rev.id });
+      settings = await getSettings();
+      syncRanking(settings);
+      await refreshRevisions();
+      status = `Reverted change #${rev.id} on ${rev.target_id}.`;
     } catch (e) {
       error = String(e);
     } finally {
@@ -192,7 +365,11 @@
     try {
       const archive = await openDialog({ filters: archiveFilters, multiple: false });
       if (!archive || Array.isArray(archive)) return;
-      if (!confirm("Restore this backup? It will replace the current library, saved resumes, and settings.")) return;
+      const ok = await ask("Restore this backup? It will replace the current library, saved resumes, and settings.", {
+        title: "Restore backup",
+        kind: "warning",
+      });
+      if (!ok) return;
       await importLibraryZip(archive, "replace", true);
       settings = await getSettings();
       syncRanking(settings);
@@ -214,13 +391,70 @@
   <section class="panel" aria-labelledby="layout-heading">
     <h2 id="layout-heading">Resume defaults</h2>
     {#if paperSize !== null}
-      <label>
-        <span>Paper size</span>
-        <select bind:value={() => paperSize ?? "us-letter", (next: PaperSize) => void savePaper(next)} disabled={busy}>
-          <option value="us-letter">US Letter</option>
-          <option value="a4">A4</option>
-        </select>
-      </label>
+      <div class="ranking">
+        <label>
+          <span>Paper size</span>
+          <select bind:value={() => paperSize ?? "us-letter", (next: PaperSize) => void savePaper(next)} disabled={busy}>
+            <option value="us-letter">US Letter</option>
+            <option value="a4">A4</option>
+          </select>
+        </label>
+        <label>
+          <span>Default density</span>
+          <select bind:value={densityDefault} disabled={busy}>
+            <option value="compact">Compact</option>
+            <option value="standard">Standard</option>
+            <option value="spacious">Spacious</option>
+          </select>
+        </label>
+        <label>
+          <span>Font style</span>
+          <select bind:value={fontPreset} disabled={busy}>
+            <option value="sans">Sans-serif (Liberation Sans)</option>
+            <option value="serif">Serif (Libertinus Serif)</option>
+          </select>
+        </label>
+        <label>
+          <span>Link accent color</span>
+          <div class="color-row">
+            <input type="color" aria-label="Accent color picker" bind:value={accentColor} disabled={busy} />
+            <input type="text" bind:value={accentColor} disabled={busy} placeholder="#0B57D0" />
+          </div>
+        </label>
+        <label class="check">
+          <input type="checkbox" bind:checked={showGpa} disabled={busy} />
+          <span>Show GPA on education entries</span>
+        </label>
+        <label class="check">
+          <input type="checkbox" bind:checked={showProjectType} disabled={busy} />
+          <span>Show project type label</span>
+        </label>
+      </div>
+
+      <details class="sub-panel">
+        <summary>Section order &amp; headings</summary>
+        <div class="section-list">
+          {#each sectionOrder as sec, idx (sec)}
+            <div class="section-row">
+              <span class="sec-name">{DEFAULT_SECTION_TITLES[sec] ?? sec}</span>
+              <input
+                type="text"
+                bind:value={sectionTitles[sec]}
+                placeholder={DEFAULT_SECTION_TITLES[sec] ?? sec}
+                disabled={busy}
+              />
+              <button type="button" disabled={busy || idx === 0} onclick={() => moveSection(idx, -1)}>Up</button>
+              <button type="button" disabled={busy || idx === sectionOrder.length - 1} onclick={() => moveSection(idx, 1)}>Down</button>
+            </div>
+          {/each}
+        </div>
+      </details>
+
+      <div class="actions">
+        <button type="button" class="primary" disabled={busy} onclick={saveDefaults}>
+          Save defaults
+        </button>
+      </div>
     {:else if busy}
       <p class="muted" role="status">Loading settings…</p>
     {:else}
@@ -275,12 +509,36 @@
           <span>Max skills (optional)</span>
           <input type="number" min="1" step="1" bind:value={maxSkills} disabled={busy} placeholder="No limit" />
         </label>
+        <label>
+          <span>Max skills per heading</span>
+          <input type="number" min="1" step="1" bind:value={maxSkillsPerHeading} disabled={busy} placeholder="No limit" />
+        </label>
+        <label>
+          <span>Min course number</span>
+          <input type="number" min="0" step="100" bind:value={minCourseNumber} disabled={busy} placeholder="All courses" />
+        </label>
+        <label>
+          <span>Max indirect cloud skills</span>
+          <input type="number" min="0" step="1" bind:value={maxUmbrellaSkills} disabled={busy} />
+        </label>
+        <label>
+          <span>Cloud umbrellas (comma-separated)</span>
+          <input type="text" bind:value={umbrellaCloudsText} disabled={busy} placeholder="aws, azure, gcp" />
+        </label>
         <label class="check">
           <input type="checkbox" bind:checked={requireEvidence} disabled={busy} />
-          <span>Require evidence for skills</span>
+          <span>Require evidence links for skills</span>
+        </label>
+        <label class="check">
+          <input type="checkbox" bind:checked={detectDuplicateSkills} disabled={busy} />
+          <span>Flag duplicate / overlapping skills</span>
+        </label>
+        <label class="check">
+          <input type="checkbox" bind:checked={enforceRules} disabled={busy} />
+          <span>Enforce validation rules strictly</span>
         </label>
         <div class="actions wide">
-          <button type="submit" disabled={busy}>Save ranking</button>
+          <button type="submit" disabled={busy}>Save ranking &amp; rules</button>
           <button type="button" disabled={busy} onclick={checkModel}>Check model</button>
         </div>
       </form>
@@ -302,6 +560,28 @@
       <button type="button" disabled={busy} onclick={backUp}>Back up library…</button>
       <button type="button" disabled={busy} onclick={restore}>Restore backup…</button>
     </div>
+  </section>
+
+  <section class="panel" aria-labelledby="history-heading">
+    <div class="row-head">
+      <h2 id="history-heading">Library history</h2>
+      <button type="button" disabled={busy} onclick={refreshRevisions}>Refresh</button>
+    </div>
+    {#if revisions.length === 0}
+      <p class="muted">No recorded library edits yet.</p>
+    {:else}
+      <ul class="revisions">
+        {#each revisions as rev (rev.id)}
+          <li>
+            <div>
+              <strong>#{rev.id} · {rev.action}</strong>
+              <span class="muted"> — {rev.target_id}{rev.field ? ` (${rev.field})` : ""}</span>
+            </div>
+            <button type="button" disabled={busy} onclick={() => revertRevision(rev)}>Revert</button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
   </section>
 
   {#if error}<p class="err" role="alert">{error}</p>{/if}
@@ -349,6 +629,76 @@
     align-items: center;
     gap: 0.5rem;
     grid-column: 1 / -1;
+  }
+
+  .ranking .check input {
+    width: auto;
+    accent-color: var(--accent);
+  }
+
+  .color-row {
+    display: grid;
+    grid-template-columns: 3rem 1fr;
+    gap: 0.4rem;
+    align-items: center;
+  }
+
+  .color-row input[type="color"] {
+    padding: 0.15rem;
+    height: 2.25rem;
+  }
+
+  .sub-panel {
+    margin: 0.85rem 0;
+  }
+
+  .sub-panel summary {
+    cursor: pointer;
+    font-weight: 600;
+  }
+
+  .section-list {
+    display: grid;
+    gap: 0.4rem;
+    margin-top: 0.6rem;
+  }
+
+  .section-row {
+    display: grid;
+    grid-template-columns: 9.5rem 1fr auto auto;
+    gap: 0.4rem;
+    align-items: center;
+  }
+
+  .sec-name {
+    font-size: 0.92rem;
+    color: var(--ink-muted);
+  }
+
+  .row-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .revisions {
+    list-style: none;
+    padding: 0;
+    margin: 0.5rem 0 0;
+    display: grid;
+    gap: 0.4rem;
+  }
+
+  .revisions li {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.45rem 0.6rem;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #fff;
   }
 
   .actions {

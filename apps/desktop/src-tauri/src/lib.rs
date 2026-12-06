@@ -144,7 +144,11 @@ fn build_resume(
     };
     let guard = state.inner.lock();
     let report = build_resume_draft(&guard.app.db, job, page_target, options)?;
-    Ok(json!({ "selection_id": report.selection_id, "warnings": report.warnings }))
+    Ok(json!({
+        "selection_id": report.selection_id,
+        "warnings": report.warnings,
+        "omitted_required_skills": report.omitted_required_skills,
+    }))
 }
 
 fn build_resume_draft(
@@ -441,5 +445,160 @@ mod tests {
         assert_eq!(response["page_count"], 1);
         assert_eq!(response["overflow_pages"], 0);
         assert_eq!(response["trimmed"], json!([trimmed_bullet]));
+    }
+
+    #[test]
+    fn desktop_api_roundtrips_links_validate_overrides_and_revisions() {
+        let out = tempfile::tempdir().unwrap();
+        let mut handle = open_handle(Some(&out.path().join("library.db"))).unwrap();
+        seed_demo_library(&mut handle.app);
+
+        let call = |app: &mut App, command: &str, params: Value| -> Value {
+            ablebase_build::handle_request(
+                app,
+                Request {
+                    schema_version: SCHEMA_VERSION,
+                    id: None,
+                    command: command.into(),
+                    params,
+                },
+            )
+            .unwrap()
+        };
+
+        // Links CRUD (Library UI)
+        call(
+            &mut handle.app,
+            "link.upsert",
+            json!({ "from_id": "skills/languages/python", "to_id": "experience/northwind", "rel": "skills" }),
+        );
+        let links = call(
+            &mut handle.app,
+            "link.list",
+            json!({ "entity_id": "skills/languages/python" }),
+        );
+        assert_eq!(links["items"].as_array().unwrap().len(), 1);
+
+        // Settings defaults + rules (Settings UI)
+        let mut settings = handle.app.db.get_settings().unwrap();
+        settings.render.font_preset = ablebase_core::models::FontPreset::Serif;
+        settings.render.accent_color = "#112233".into();
+        settings.presentation.show_gpa = false;
+        settings.rules.detect_duplicate_skills = true;
+        let saved = call(
+            &mut handle.app,
+            "settings.set",
+            json!({ "settings": settings }),
+        );
+        assert_eq!(saved["render"]["font_preset"], "serif");
+        assert_eq!(saved["presentation"]["show_gpa"], false);
+
+        // Build + validate + per-resume field_override (Build / Editor UI)
+        let report = build_resume_draft(
+            &handle.app.db,
+            serde_json::from_value(json!({
+                "id": "job/tailored",
+                "title": "Engineer",
+                "jd_text": "Requirements: Python.",
+                "mode": "job"
+            }))
+            .unwrap(),
+            1,
+            ablebase_optimize::PackOptions {
+                accept_matches: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let val = call(
+            &mut handle.app,
+            "validate",
+            json!({ "selection_id": report.selection_id }),
+        );
+        assert_eq!(val["ok"], true);
+
+        call(
+            &mut handle.app,
+            "resume.edit",
+            json!({
+                "selection_id": report.selection_id,
+                "target": "education/cascade-bs/graduation",
+                "scope": "once",
+                "field": "field_override",
+                "text": "Dec 2027"
+            }),
+        );
+        let sel_after_override = handle.app.db.get_selection(&report.selection_id).unwrap();
+        assert_eq!(
+            sel_after_override
+                .presentation
+                .fields
+                .get("education/cascade-bs/graduation")
+                .map(String::as_str),
+            Some("Dec 2027")
+        );
+        call(
+            &mut handle.app,
+            "resume.edit",
+            json!({
+                "selection_id": report.selection_id,
+                "target": "education/cascade-bs/graduation",
+                "scope": "once",
+                "field": "clear_field_override"
+            }),
+        );
+        assert!(!handle
+            .app
+            .db
+            .get_selection(&report.selection_id)
+            .unwrap()
+            .presentation
+            .fields
+            .contains_key("education/cascade-bs/graduation"));
+
+        // Revision history list + revert (Settings UI)
+        let before_name = handle
+            .app
+            .db
+            .get_skill("skills/languages/python")
+            .unwrap()
+            .name;
+        call(
+            &mut handle.app,
+            "entity.upsert",
+            json!({
+                "kind": "skill",
+                "entity": { "id": "skills/languages/python", "name": "Python 3" }
+            }),
+        );
+        let revs = call(&mut handle.app, "revision.list", json!({ "limit": 10 }));
+        let rev_id = revs["items"][0]["id"].as_i64().unwrap();
+        call(&mut handle.app, "revision.revert", json!({ "id": rev_id }));
+        assert_eq!(
+            handle
+                .app
+                .db
+                .get_skill("skills/languages/python")
+                .unwrap()
+                .name,
+            before_name
+        );
+
+        call(
+            &mut handle.app,
+            "link.delete",
+            json!({ "from_id": "skills/languages/python", "to_id": "experience/northwind", "rel": "skills" }),
+        );
+        assert_eq!(
+            call(
+                &mut handle.app,
+                "link.list",
+                json!({ "entity_id": "skills/languages/python" })
+            )["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
     }
 }

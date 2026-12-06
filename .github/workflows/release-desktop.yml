@@ -19,7 +19,7 @@ jobs:
             args: --bundles nsis,msi
           - platform: macos-latest
             args: --bundles dmg,app
-          - platform: ubuntu-latest
+          - platform: ubuntu-24.04
             args: --bundles appimage,deb
     runs-on: ${{ matrix.platform }}
     steps:
@@ -92,7 +92,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: ubuntu-latest
+          - platform: ubuntu-22.04
             artifact: ablebase-cli-linux-x86_64.tar.gz
             bin: ablebase
             archive: tar

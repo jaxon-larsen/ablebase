@@ -348,11 +348,28 @@ pub fn fit_selection_pdf(db: &Db, selection_id: &str, scores: &ScoreResult) -> R
             }
         }
 
+        // A selection whose job was deleted keeps its stored confirmation.
+        let general_job = match db.get_job(&sel.job_id) {
+            Ok(job) => ablebase_core::matching::is_general_job(&job),
+            Err(Error::NotFound(_)) => false,
+            Err(error) => return Err(error),
+        };
+        let tailored_confirmed_set = ablebase_core::matching::confirmed_skill_filter(
+            general_job,
+            scores,
+            sel.confirmed_skills.as_deref(),
+        );
+
         let mut extra_skills: Vec<(String, f32)> = scores
             .skill_scores
             .iter()
             .filter(|(id, s)| {
-                **s > 0.0 && !existing_skills.contains(*id) && !hidden.contains(id.as_str())
+                **s > 0.0
+                    && !existing_skills.contains(*id)
+                    && !hidden.contains(id.as_str())
+                    && tailored_confirmed_set
+                        .as_ref()
+                        .is_none_or(|allowed| allowed.contains(id.as_str()))
             })
             .map(|(id, s)| (id.clone(), *s))
             .collect();

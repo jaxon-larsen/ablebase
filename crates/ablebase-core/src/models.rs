@@ -492,6 +492,16 @@ pub struct ScoreResult {
     pub matched_terms: Vec<String>,
     pub missing_critical_terms: Vec<String>,
     pub fit_summary: String,
+    /// True when tailored scoring fell below `scoring.lexical_fit_threshold` and returned
+    /// general-mode ranking instead. Snapshots saved before this field existed deserialize as
+    /// `false`; [`crate::matching::confirmed_skill_filter`] covers them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub low_fit_fallback: bool,
+    /// Set by the packer (never the scorer) when the user explicitly confirmed no skills
+    /// (`--skills=` without `--accept-matches`). It rides in the selection's score snapshot so
+    /// PDF fitting applies the same "only pinned skills" filter.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirmed_none: bool,
     /// Embedding model id used for tailored scoring (`local-heuristic` when general / lexical-only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding_model: Option<String>,

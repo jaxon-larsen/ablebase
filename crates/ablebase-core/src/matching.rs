@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::Db;
 use crate::error::{Error, Result};
-use crate::models::{ScoringSettings, Skill};
+use crate::models::{Job, ScoreResult, ScoringSettings, Skill};
 
 pub(crate) const WEIGHT_REQUIRED: i32 = 4;
 pub(crate) const WEIGHT_PREFERRED: i32 = 2;
@@ -716,6 +716,44 @@ pub fn match_job(db: &Db, job_id: &str) -> Result<MatchProposal> {
     })
 }
 
+/// A job with nothing to confirm: `general` mode, or tailored with an empty job description.
+pub fn is_general_job(job: &Job) -> bool {
+    job.mode == "general" || job.jd_text.trim().is_empty()
+}
+
+/// The "only confirmed skills" filter shared by the packer and PDF fitting.
+///
+/// `Some(set)` means only skills in `set` (plus pinned ones) may print; an empty set means
+/// only pinned skills. `None` means confirmation is off and normal ranking (including the
+/// `min_skills` top-up) applies. It is off for general jobs, for the low-lexical-fit fallback,
+/// and when no confirmed list was stored.
+///
+/// `scores.confirmed_none` (an explicit `--skills=` without `--accept-matches`, set by the
+/// packer) keeps `Some(empty)` even under the low-fit fallback: with nothing confirmed, lexical
+/// fit is always 0, so the fallback would otherwise turn "confirm nothing" into "print
+/// everything". An empty list from `--accept-matches` with zero matches keeps the fallback.
+///
+/// Score snapshots saved before `low_fit_fallback` existed lack the flag, so the old
+/// `fit_summary` prefix still counts as a fallback here (and only here).
+pub fn confirmed_skill_filter(
+    general_job: bool,
+    scores: &ScoreResult,
+    confirmed: Option<&[String]>,
+) -> Option<HashSet<String>> {
+    if general_job {
+        return None;
+    }
+    let confirmed = confirmed?;
+    if scores.confirmed_none {
+        return Some(HashSet::new());
+    }
+    let low_fit = scores.low_fit_fallback || scores.fit_summary.starts_with("Low lexical fit");
+    if low_fit {
+        return None;
+    }
+    Some(confirmed.iter().cloned().collect())
+}
+
 /// Resolve the skill set a pack/score should use.
 ///
 /// * `accept_matches` → every `matched` id from [`match_job`] (plus `confirmed`, if given).
@@ -731,8 +769,7 @@ pub fn resolve_confirmed_skills(
     confirmed: Option<&[String]>,
 ) -> Result<Option<Vec<String>>> {
     let job = db.get_job(job_id)?;
-    let general = job.mode == "general" || job.jd_text.trim().is_empty();
-    if general {
+    if is_general_job(&job) {
         if confirmed.is_some_and(|c| !c.is_empty()) {
             return Err(Error::InvalidParams(
                 "confirmed_skills applies to tailored jobs; this job has no job description".into(),
@@ -773,6 +810,65 @@ pub fn resolve_confirmed_skills(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scores_for_filter(low_fit_fallback: bool, fit_summary: &str) -> ScoreResult {
+        ScoreResult {
+            engine: "test".into(),
+            schema_version: 1,
+            bullet_scores: BTreeMap::new(),
+            entity_scores: BTreeMap::new(),
+            skill_scores: BTreeMap::new(),
+            required_skills: vec![],
+            matched_terms: vec![],
+            missing_critical_terms: vec![],
+            fit_summary: fit_summary.into(),
+            low_fit_fallback,
+            confirmed_none: false,
+            embedding_model: None,
+            embedding_checksum: None,
+            warnings: vec![],
+        }
+    }
+
+    #[test]
+    fn confirmed_skill_filter_keeps_empty_confirmation_as_empty_set() {
+        let tailored = scores_for_filter(false, "");
+        let empty: Vec<String> = vec![];
+        assert_eq!(
+            confirmed_skill_filter(false, &tailored, Some(&empty)),
+            Some(HashSet::new())
+        );
+        let one = vec!["skills/languages/rust".to_string()];
+        assert_eq!(
+            confirmed_skill_filter(false, &tailored, Some(&one)),
+            Some(HashSet::from(["skills/languages/rust".to_string()]))
+        );
+        assert_eq!(confirmed_skill_filter(false, &tailored, None), None);
+    }
+
+    #[test]
+    fn confirmed_skill_filter_is_off_for_general_jobs_and_low_fit_fallback() {
+        let one = vec!["skills/languages/rust".to_string()];
+        let tailored = scores_for_filter(false, "");
+        assert_eq!(confirmed_skill_filter(true, &tailored, Some(&one)), None);
+        let fallback = scores_for_filter(true, "anything");
+        assert_eq!(confirmed_skill_filter(false, &fallback, Some(&one)), None);
+        // Older snapshots: no flag, only the summary text.
+        let legacy =
+            scores_for_filter(false, "Low lexical fit (1 < 3); using general-mode ranking.");
+        assert_eq!(confirmed_skill_filter(false, &legacy, Some(&one)), None);
+        // Accept-matches with zero matches: empty list, low fit, no explicit flag -> fallback.
+        let empty: Vec<String> = vec![];
+        assert_eq!(confirmed_skill_filter(false, &fallback, Some(&empty)), None);
+        // Explicit `--skills=`: still nothing, even though it always scores as low fit.
+        let mut explicit_none = scores_for_filter(true, "anything");
+        explicit_none.confirmed_none = true;
+        assert_eq!(
+            confirmed_skill_filter(false, &explicit_none, Some(&empty)),
+            Some(HashSet::new())
+        );
+        assert_eq!(confirmed_skill_filter(true, &explicit_none, Some(&empty)), None);
+    }
 
     fn skill(name: &str) -> Skill {
         Skill {

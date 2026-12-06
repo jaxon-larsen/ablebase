@@ -318,6 +318,137 @@ fn stored_devops_category_mapping_is_ignored_and_not_resaved() {
 }
 
 #[test]
+fn library_repair_migrates_retired_devops_category_map_to_skill_overrides() {
+    let mut app = app();
+    let mut cicd = skill("skills/devops/ci-cd", "CI/CD");
+    cicd.category = Some("devops".into());
+    app.db.upsert_skill(cicd).unwrap();
+
+    let mut settings = LibrarySettings::preset("tech-starter").unwrap();
+    let mut raw = serde_json::to_value(&settings).unwrap();
+    raw["presentation"]["category_map"]["devops"] = json!("Tools");
+    app.db
+        .conn()
+        .execute(
+            "INSERT INTO meta (key, value) VALUES ('library_settings', ?1)",
+            [raw.to_string()],
+        )
+        .unwrap();
+
+    // Open-time migration warns without rewriting.
+    let before = app.db.migrate_stored_settings().unwrap();
+    assert!(before.iter().any(|w| w.contains("category_map.devops")));
+
+    // `library.repair` migrates existing devops skills into `skill_heading_overrides` and
+    // drops `category_map.devops` so warnings stop on future opens.
+    let repaired = call(&mut app, "library.repair", json!({})).unwrap();
+    assert_eq!(repaired["warnings"], json!([]), "{repaired}");
+    assert!(app.db.migration_warnings().is_empty());
+
+    settings = app.db.get_settings().unwrap();
+    assert_eq!(
+        settings
+            .presentation
+            .skill_heading_overrides
+            .get("skills/devops/ci-cd")
+            .map(String::as_str),
+        Some("Tools")
+    );
+    assert!(!settings
+        .presentation
+        .category_map
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("devops")));
+    let changes = repaired["settings_changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 1, "{repaired}");
+    let note = changes[0].as_str().unwrap();
+    assert!(note.contains("Tools") && note.contains("skills/devops/ci-cd"), "{note}");
+
+    // A second repair has nothing left to do.
+    let again = call(&mut app, "library.repair", json!({})).unwrap();
+    assert_eq!(again["settings_changes"], json!([]), "{again}");
+}
+
+fn store_devops_settings(app: &App, heading: &str, edit: impl FnOnce(&mut Value)) {
+    let settings = LibrarySettings::preset("tech-starter").unwrap();
+    let mut raw = serde_json::to_value(&settings).unwrap();
+    raw["presentation"]["category_map"]["devops"] = json!(heading);
+    edit(&mut raw);
+    app.db
+        .conn()
+        .execute(
+            "INSERT INTO meta (key, value) VALUES ('library_settings', ?1)",
+            [raw.to_string()],
+        )
+        .unwrap();
+}
+
+fn stored_settings(app: &App) -> Value {
+    let s: String = app
+        .db
+        .conn()
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'library_settings'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    serde_json::from_str(&s).unwrap()
+}
+
+#[test]
+fn library_repair_warns_when_devops_heading_is_missing() {
+    let mut app = app();
+    let mut cicd = skill("skills/devops/ci-cd", "CI/CD");
+    cicd.category = Some("devops".into());
+    app.db.upsert_skill(cicd).unwrap();
+    store_devops_settings(&app, "Ops Stuff", |_| {});
+
+    let repaired = call(&mut app, "library.repair", json!({})).unwrap();
+    let warnings = repaired["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{repaired}");
+    let w = warnings[0].as_str().unwrap();
+    assert!(w.contains("Ops Stuff") && w.contains("skills/devops/ci-cd"), "{w}");
+    assert_eq!(repaired["settings_changes"].as_array().unwrap().len(), 1);
+
+    let settings = app.db.get_settings().unwrap();
+    assert!(settings.presentation.skill_heading_overrides.is_empty());
+    assert!(!settings
+        .presentation
+        .category_map
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("devops")));
+    // Open-time warnings stop once the key is gone.
+    assert!(app.db.migrate_stored_settings().unwrap().is_empty());
+}
+
+#[test]
+fn library_repair_skips_devops_migration_when_settings_fail_validation() {
+    let mut app = app();
+    let mut cicd = skill("skills/devops/ci-cd", "CI/CD");
+    cicd.category = Some("devops".into());
+    app.db.upsert_skill(cicd).unwrap();
+    store_devops_settings(&app, "Tools", |raw| {
+        raw["pack"]["page_target"] = json!(42.0);
+    });
+    let before = stored_settings(&app);
+
+    let repaired = call(&mut app, "library.repair", json!({})).unwrap();
+    assert_eq!(repaired["settings_changes"], json!([]), "{repaired}");
+    let warnings: Vec<&str> = repaired["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        warnings.iter().any(|w| w.contains("was not migrated")),
+        "{repaired}"
+    );
+    assert_eq!(stored_settings(&app), before, "nothing may be written");
+}
+
+#[test]
 fn settings_key_tables_match_serialized_fields() {
     // Populate every skip-if-empty field so serialization shows the full key set.
     let mut s = LibrarySettings::default();

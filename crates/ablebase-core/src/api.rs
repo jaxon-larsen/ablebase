@@ -156,6 +156,7 @@ impl App {
                 .map(|(from, to)| json!({ "from": from, "to": to }))
                 .collect::<Vec<_>>(),
             "warnings": report.warnings,
+            "settings_changes": report.settings_changes,
             "backup_path": report.backup_path.map(|p| p.display().to_string()),
         }))
     }
@@ -680,27 +681,30 @@ impl App {
     }
 
     fn job_get(&self, params: &Value) -> Result<Value> {
-        let id = param_str(params, "id")?;
-        Ok(serde_json::to_value(self.db.get_job(id)?)?)
+        let raw_id = param_str(params, "id")?;
+        let id = self.db.resolve_job_id(raw_id)?;
+        Ok(serde_json::to_value(self.db.get_job(&id)?)?)
     }
 
     fn match_job(&self, params: &Value) -> Result<Value> {
-        let job_id = param_str(params, "job_id")?;
+        let raw_id = param_str(params, "job_id")?;
+        let job_id = self.db.resolve_job_id(raw_id)?;
         Ok(serde_json::to_value(crate::matching::match_job(
-            &self.db, job_id,
+            &self.db, &job_id,
         )?)?)
     }
 
     fn score(&self, params: &Value) -> Result<Value> {
-        let job_id = param_str(params, "job_id")?;
+        let raw_id = param_str(params, "job_id")?;
+        let job_id = self.db.resolve_job_id(raw_id)?;
         let (accept_matches, confirmed) = confirmation_params(params)?;
         let confirmed = crate::matching::resolve_confirmed_skills(
             &self.db,
-            job_id,
+            &job_id,
             accept_matches,
             confirmed.as_deref(),
         )?;
-        let result = scoring::score_job_confirmed(&self.db, job_id, confirmed.as_deref())?;
+        let result = scoring::score_job_confirmed(&self.db, &job_id, confirmed.as_deref())?;
         Ok(serde_json::to_value(result)?)
     }
 

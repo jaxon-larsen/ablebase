@@ -99,11 +99,16 @@ impl Db {
     }
 
     /// Re-run the open-time data migrations (skill-id rewrite, settings version) after the
-    /// user fixed what blocked them, e.g. renamed one of two colliding skills. Returns the
-    /// renames performed; [`Self::migration_warnings`] is refreshed to what still needs fixing.
+    /// user fixed what blocked them, e.g. renamed one of two colliding skills, and migrate a
+    /// retired `category_map.devops` entry. Returns the renames and settings changes
+    /// performed; [`Self::migration_warnings`] is refreshed to what still needs fixing, and the
+    /// report's `warnings` adds anything the devops migration could not do cleanly.
     pub fn repair(&mut self) -> Result<crate::revision::MigrationReport> {
+        let devops = self.repair_retired_devops_category_map()?;
         let mut report = self.run_data_migrations()?;
         report.warnings = self.migration_warnings.clone();
+        report.warnings.extend(devops.warnings);
+        report.settings_changes = devops.changes;
         Ok(report)
     }
 

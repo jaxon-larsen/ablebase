@@ -54,6 +54,13 @@ impl FileResolver for DynamicMainResolver {
     }
 }
 
+static BUNDLED_SANS_FONTS: [&[u8]; 4] = [
+    include_bytes!("../fonts/LiberationSans-Regular.ttf"),
+    include_bytes!("../fonts/LiberationSans-Bold.ttf"),
+    include_bytes!("../fonts/LiberationSans-Italic.ttf"),
+    include_bytes!("../fonts/LiberationSans-BoldItalic.ttf"),
+];
+
 struct CachedTypst {
     lock: Mutex<()>,
     main_id: FileId,
@@ -61,22 +68,28 @@ struct CachedTypst {
     engine: TypstEngine,
 }
 
+fn build_typst_engine(
+    main_id: FileId,
+    slot: Arc<RwLock<Source>>,
+    include_system_fonts: bool,
+) -> TypstEngine {
+    TypstEngine::builder()
+        .add_file_resolver(DynamicMainResolver { main_id, slot })
+        .fonts(BUNDLED_SANS_FONTS)
+        .search_fonts_with(
+            TypstKitFontOptions::default()
+                .include_system_fonts(include_system_fonts)
+                .include_embedded_fonts(true),
+        )
+        .build()
+}
+
 fn cached_typst() -> &'static CachedTypst {
     static ENGINE: OnceLock<CachedTypst> = OnceLock::new();
     ENGINE.get_or_init(|| {
         let main_id = "main.typ".into_file_id();
         let slot = Arc::new(RwLock::new(Source::new(main_id, String::new())));
-        let engine = TypstEngine::builder()
-            .add_file_resolver(DynamicMainResolver {
-                main_id,
-                slot: Arc::clone(&slot),
-            })
-            .search_fonts_with(
-                TypstKitFontOptions::default()
-                    .include_system_fonts(true)
-                    .include_embedded_fonts(true),
-            )
-            .build();
+        let engine = build_typst_engine(main_id, Arc::clone(&slot), true);
         CachedTypst {
             lock: Mutex::new(()),
             main_id,
@@ -612,4 +625,31 @@ pub fn emit_typst(doc: &ResumeDocument) -> String {
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sans_and_serif_compile_with_zero_warnings_without_system_fonts() {
+        let main_id = "main.typ".into_file_id();
+        let slot = Arc::new(RwLock::new(Source::new(main_id, String::new())));
+        let engine = build_typst_engine(main_id, Arc::clone(&slot), false);
+
+        for font_stack in [r#""Liberation Sans""#, r#""Libertinus Serif""#] {
+            let src = format!(
+                "#set text(font: {font_stack}, size: 10pt)\n*Heading* _Subheading_ Regular text.\n"
+            );
+            *slot.write().unwrap() = Source::new(main_id, src);
+            let warned = engine.compile::<_, PagedDocument>(main_id);
+            assert!(
+                warned.warnings.is_empty(),
+                "expected no Typst warnings for {font_stack}, got: {:?}",
+                warned.warnings
+            );
+            let doc = warned.output.expect("compile without system fonts");
+            assert_eq!(doc.pages().len(), 1);
+        }
+    }
 }

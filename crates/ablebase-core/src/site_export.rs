@@ -14,7 +14,76 @@ use crate::error::{Error, Result};
 pub struct SiteExport {
     pub generated: String,
     pub profile: Option<PublicProfile>,
+    /// Portfolio tab order and labels (the site falls back to its own defaults when absent).
+    pub tabs: Vec<SiteTab>,
+    /// Display metadata per collection id: label, optional section heading, owning tab, order.
+    pub collections: BTreeMap<String, SiteCollection>,
     pub entities: BTreeMap<String, SiteEntity>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SiteTab {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SiteCollection {
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section_title: Option<String>,
+    pub tab: String,
+    pub order: u32,
+}
+
+/// Default portfolio tabs, in display order.
+fn default_site_tabs() -> Vec<SiteTab> {
+    [
+        ("projects", "Projects"),
+        ("skills-tools", "Skills & Tools"),
+        ("experience", "Experience"),
+        ("academics", "Academics"),
+    ]
+    .into_iter()
+    .map(|(id, label)| SiteTab {
+        id: id.into(),
+        label: label.into(),
+    })
+    .collect()
+}
+
+/// Default collection labels. Keys cover every collection id `build_site_export` emits.
+fn default_site_collections() -> BTreeMap<String, SiteCollection> {
+    [
+        ("projects", "Projects", None, "projects"),
+        ("skills", "Skills", None, "skills-tools"),
+        (
+            "tools",
+            "Tools",
+            Some("Tools & Technologies"),
+            "skills-tools",
+        ),
+        ("experience", "Experience", None, "experience"),
+        ("education", "Education", None, "academics"),
+        ("classes", "Classes", Some("Coursework"), "academics"),
+        ("awards", "Awards", Some("Awards & Honors"), "academics"),
+        ("publications", "Publications", None, "academics"),
+        ("certifications", "Certifications", None, "academics"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (id, title, section, tab))| {
+        (
+            id.to_string(),
+            SiteCollection {
+                title: title.into(),
+                section_title: section.map(str::to_string),
+                tab: tab.into(),
+                order: i as u32 + 1,
+            },
+        )
+    })
+    .collect()
 }
 
 #[derive(Debug, Serialize)]
@@ -439,6 +508,8 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
     Ok(SiteExport {
         generated: chrono::Utc::now().format("%Y-%m-%d").to_string(),
         profile,
+        tabs: default_site_tabs(),
+        collections: default_site_collections(),
         entities,
     })
 }
@@ -548,6 +619,44 @@ mod tests {
 
         let export_all = build_site_export(&db, true).unwrap();
         assert!(export_all.entities.contains_key("projects/secret"));
+    }
+
+    #[test]
+    fn site_export_emits_collection_and_tab_metadata() {
+        let db = Db::open_in_memory().unwrap();
+        let export = build_site_export(&db, false).unwrap();
+        let value = serde_json::to_value(&export).unwrap();
+
+        assert_eq!(value["collections"]["tools"]["title"], "Tools");
+        assert_eq!(
+            value["collections"]["tools"]["section_title"],
+            "Tools & Technologies"
+        );
+        assert_eq!(value["collections"]["tools"]["tab"], "skills-tools");
+        assert!(value["collections"]["projects"].get("section_title").is_none());
+
+        let tab_ids: Vec<&str> = export.tabs.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(
+            tab_ids,
+            ["projects", "skills-tools", "experience", "academics"]
+        );
+        for id in [
+            "experience",
+            "education",
+            "projects",
+            "skills",
+            "tools",
+            "awards",
+            "certifications",
+            "classes",
+            "publications",
+        ] {
+            let c = export
+                .collections
+                .get(id)
+                .unwrap_or_else(|| panic!("missing collection {id}"));
+            assert!(export.tabs.iter().any(|t| t.id == c.tab), "{id} tab");
+        }
     }
 
     #[test]

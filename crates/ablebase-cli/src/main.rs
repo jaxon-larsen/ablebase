@@ -1,5 +1,5 @@
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use ablebase_core::api::{App, Request, Response, SCHEMA_VERSION};
@@ -54,16 +54,66 @@ enum JobAction {
 
 #[derive(Subcommand, Debug)]
 enum LibraryAction {
-    /// Re-run open-time migrations (skill-id rewrite and settings check) after fixing what
-    /// blocked them; prints renames and any warnings that still need a manual fix
+    /// Re-run open-time migrations (skill-id rewrite, settings check, and retired
+    /// category_map.devops cleanup) after fixing what blocked them
     Repair,
+}
+
+#[derive(Subcommand, Debug)]
+enum SelectionAction {
+    /// List saved resume selections
+    List,
+    /// Inspect one saved selection (included evidence, presentation overrides, confirmed skills)
+    Get {
+        /// Selection id (e.g. `selection/job/acme`)
+        #[arg(long)]
+        id: String,
+    },
+    /// Include, exclude, unhide, pin, or reorder evidence in an existing selection
+    Patch {
+        /// Selection id (e.g. `selection/job/acme`)
+        #[arg(long)]
+        id: String,
+        /// Comma-separated entity, bullet (`entity:pos`), or skill ids to include
+        #[arg(long, value_delimiter = ',')]
+        include: Option<Vec<String>>,
+        /// Comma-separated entity, bullet, or skill ids to hide for this resume
+        #[arg(long, value_delimiter = ',')]
+        exclude: Option<Vec<String>>,
+        /// Comma-separated hidden ids to restore
+        #[arg(long, value_delimiter = ',')]
+        unhide: Option<Vec<String>>,
+        /// Comma-separated included bullet refs (`entity:pos`) to pin across re-packs
+        #[arg(long, value_delimiter = ',')]
+        pin_bullets: Option<Vec<String>>,
+        /// Comma-separated included entity ids to pin across re-packs
+        #[arg(long, value_delimiter = ',')]
+        pin_entities: Option<Vec<String>>,
+        /// Comma-separated bullet refs printed first within their entry (`--bullet-order=` clears)
+        #[arg(long, value_delimiter = ',')]
+        bullet_order: Option<Vec<String>>,
+        /// Comma-separated entity or skill ids printed first within their section (`--entity-order=` clears)
+        #[arg(long, value_delimiter = ',')]
+        entity_order: Option<Vec<String>>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
 enum Commands {
     /// JSON request/response envelope on stdin/stdout
+    #[command(
+        long_about = "Read one JSON request on stdin and write the JSON response envelope to stdout.\n\
+        Envelope: {\"schema_version\":1,\"id\":\"req-1\",\"command\":\"<cmd>\",\"params\":{...}}\n\
+        Commands: entity.{get,list,upsert,delete,kinds}, link.{list,upsert,delete},\n\
+        job.{upsert,load,get,list}, match, score, pack, render, validate, links.check,\n\
+        selection.{list,get,patch,evidence,apply_evidence}, resume.edit,\n\
+        revision.{list,revert}, settings.{get,set,patch,preset}, skill.set_heading,\n\
+        library.{export,import,repair}, site.export, embed.{preflight,status}."
+    )]
     Json,
+    /// Score library evidence against a job using explicit skill confirmation
     Score {
+        /// Job id (`job/<slug>` or bare `<slug>`)
         #[arg(long)]
         job: String,
         /// Accept all: confirm every matched skill (plus any --skills)
@@ -75,23 +125,31 @@ enum Commands {
     },
     /// Propose skills for a job: matched, unresolved (flagged), and unmatched JD terms
     Match {
+        /// Job id (`job/<slug>` or bare `<slug>`)
         #[arg(long)]
         job: String,
     },
+    /// Pack a tailored or general resume selection (run `ablebase render` to write PDF/DOCX)
     Pack {
+        /// Job id (`job/<slug>` or bare `<slug>`)
         #[arg(long, required_unless_present = "general")]
         job: Option<String>,
         /// Pack a general (non-JD-tailored) resume using neutral evidence scoring
         #[arg(long)]
         general: bool,
+        /// Target page count (default from DB `pack.page_target`, typically 1.0)
         #[arg(long)]
         pages: Option<f32>,
+        /// Selection id to create/overwrite (default: `selection/<job_id>`)
         #[arg(long)]
         selection: Option<String>,
+        /// Layout density preset (`compact`, `standard`, or `spacious`)
         #[arg(long, value_parser = ["compact", "standard", "spacious"])]
         density: Option<String>,
+        /// Human-readable label for this saved selection
         #[arg(long)]
         label: Option<String>,
+        /// Preferred output format stored on the selection (`pdf` or `docx`; use `render` to export)
         #[arg(long, value_parser = ["pdf", "docx"])]
         format: Option<String>,
         /// Do not fail on remaining rule violations (pack still applies library rule gates)
@@ -108,27 +166,42 @@ enum Commands {
         #[arg(long, value_delimiter = ',')]
         skills: Option<Vec<String>>,
     },
+    /// Render a saved selection to PDF or Word (.docx)
     Render {
+        /// Selection id (e.g. `selection/job/acme`)
         #[arg(long)]
         selection: String,
+        /// Output directory (default `output/`) or explicit `.pdf` / `.docx` file path
         #[arg(long)]
         out: Option<PathBuf>,
-        #[arg(long, default_value = "pdf", value_parser = ["pdf", "docx"])]
-        format: String,
+        /// Output format (`pdf` or `docx`; inferred from `.docx` `--out` path when omitted)
+        #[arg(long, value_parser = ["pdf", "docx"])]
+        format: Option<String>,
         /// Fail instead of trimming overflowing bullets when rendering PDF
         #[arg(long)]
         no_trim: bool,
     },
-    /// Edit resume text/presentation then optionally re-render
+    /// Edit resume text, headings, order, or overrides, then optionally re-render
+    #[command(
+        long_about = "Edit a saved selection (`--scope once`) or underlying library record (`--scope library --confirm-library`).\n\
+        Valid --field values: text, name, skill_category, show_project_type, section_order,\n\
+        bullet_order, entity_order, hidden, unhide, field_override (target `education/<id>/graduation`),\n\
+        clear_field_override, density, file_kind, label."
+    )]
     Edit {
+        /// Selection id (e.g. `selection/job/acme`)
         #[arg(long)]
         selection: String,
+        /// Target id (`entity:pos`, `entity_id`, `skill_id`, `education/<id>/graduation`, `bullet_order`, `entity_order`, etc.)
         #[arg(long)]
         target: String,
-        #[arg(long)]
+        /// Edit scope: `once` (selection-only) or `library` (mutates DB + requires --confirm-library)
+        #[arg(long, value_parser = ["once", "library"])]
         scope: String,
+        /// Replacement text or JSON value
         #[arg(long)]
         text: Option<String>,
+        /// Field to update (inferred from `--target` when omitted)
         #[arg(long)]
         field: Option<String>,
         /// Required when --scope library mutates library evidence
@@ -137,8 +210,10 @@ enum Commands {
         /// Re-render resume after edit
         #[arg(long)]
         render: bool,
-        #[arg(long, default_value = "pdf", value_parser = ["pdf", "docx"])]
-        format: String,
+        /// Output format when `--render` is set (`pdf` or `docx`; inferred from `.docx` `--out` path when omitted)
+        #[arg(long, value_parser = ["pdf", "docx"])]
+        format: Option<String>,
+        /// Output directory or file path when `--render` is set
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -183,6 +258,11 @@ enum Commands {
     Job {
         #[command(subcommand)]
         action: JobAction,
+    },
+    /// Inspect or patch saved resume selections
+    Selection {
+        #[command(subcommand)]
+        action: SelectionAction,
     },
     /// Library maintenance
     Library {
@@ -294,11 +374,11 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             format,
             no_trim,
         } => {
+            let effective_format = render_format(format.as_deref(), out.as_deref())?;
             let params = RenderParams {
                 selection_id: selection,
                 out_dir: out.map(|p| p.display().to_string()),
-                format: serde_json::from_value(json!(format))
-                    .map_err(|e| Error::InvalidParams(e.to_string()))?,
+                format: effective_format,
                 no_trim,
             };
             print_result(ablebase_build::render(&mut app, params))
@@ -326,8 +406,8 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             if let Some(f) = field {
                 params["field"] = json!(f);
             }
-            let fmt: ResumeFileKind = serde_json::from_value(json!(format))
-                .map_err(|e| Error::InvalidParams(e.to_string()))?;
+            // Resolve before editing so a bad --format/--out pair fails without changing anything.
+            let fmt = render_format(format.as_deref(), out.as_deref())?;
             let req = Request {
                 schema_version: SCHEMA_VERSION,
                 id: None,
@@ -529,6 +609,72 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 Ok(ExitCode::from(exit as u8))
             }
         },
+        Commands::Selection { action } => match action {
+            SelectionAction::List => {
+                let req = Request {
+                    schema_version: SCHEMA_VERSION,
+                    id: None,
+                    command: "selection.list".into(),
+                    params: json!({}),
+                };
+                let (resp, exit) = ablebase_build::dispatch(&mut app, req);
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+                Ok(ExitCode::from(exit as u8))
+            }
+            SelectionAction::Get { id } => {
+                let req = Request {
+                    schema_version: SCHEMA_VERSION,
+                    id: None,
+                    command: "selection.get".into(),
+                    params: json!({ "id": id }),
+                };
+                let (resp, exit) = ablebase_build::dispatch(&mut app, req);
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+                Ok(ExitCode::from(exit as u8))
+            }
+            SelectionAction::Patch {
+                id,
+                include,
+                exclude,
+                unhide,
+                pin_bullets,
+                pin_entities,
+                bullet_order,
+                entity_order,
+            } => {
+                let mut params = json!({ "id": id });
+                if let Some(items) = skill_list(include) {
+                    params["include"] = json!(items);
+                }
+                if let Some(items) = skill_list(exclude) {
+                    params["exclude"] = json!(items);
+                }
+                if let Some(items) = skill_list(unhide) {
+                    params["unhide"] = json!(items);
+                }
+                if let Some(items) = skill_list(pin_bullets) {
+                    params["pin_bullets"] = json!(items);
+                }
+                if let Some(items) = skill_list(pin_entities) {
+                    params["pin_entities"] = json!(items);
+                }
+                if let Some(items) = skill_list(bullet_order) {
+                    params["bullet_order"] = json!(items);
+                }
+                if let Some(items) = skill_list(entity_order) {
+                    params["entity_order"] = json!(items);
+                }
+                let req = Request {
+                    schema_version: SCHEMA_VERSION,
+                    id: None,
+                    command: "selection.patch".into(),
+                    params,
+                };
+                let (resp, exit) = ablebase_build::dispatch(&mut app, req);
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+                Ok(ExitCode::from(exit as u8))
+            }
+        },
         Commands::Library {
             action: LibraryAction::Repair,
         } => {
@@ -575,6 +721,29 @@ fn parse_resume_specs(specs: &[String]) -> Result<Vec<(String, String)>, Error> 
         .collect()
 }
 
+/// Output format for `render` and `edit --render`: explicit `--format`, else inferred from a
+/// `.docx` `--out` path, else PDF. An explicit format that disagrees with a `.pdf`/`.docx`
+/// `--out` extension is an error.
+fn render_format(format: Option<&str>, out: Option<&Path>) -> Result<ResumeFileKind, Error> {
+    let ext = out
+        .filter(|p| !p.is_dir())
+        .and_then(|p| p.extension())
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .filter(|e| e == "pdf" || e == "docx");
+    let chosen = match (format, ext.as_deref()) {
+        (Some(f), Some(e)) if f != e => {
+            return Err(Error::InvalidParams(format!(
+                "--format {f} conflicts with --out extension .{e}; use a .{f} path, a directory, or --format {e}"
+            )))
+        }
+        (Some(f), _) => f.to_string(),
+        (None, Some(e)) => e.to_string(),
+        (None, None) => "pdf".to_string(),
+    };
+    serde_json::from_value(json!(chosen)).map_err(|e| Error::InvalidParams(e.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -582,6 +751,26 @@ mod tests {
 
     fn dispatch(app: &mut App, req: Request) -> (Response, i32) {
         ablebase_build::dispatch(app, req)
+    }
+
+    #[test]
+    fn render_format_infers_from_out_and_rejects_conflicts() {
+        let kind = |f: Option<&str>, o: Option<&str>| {
+            render_format(f, o.map(Path::new)).map(|k| json!(k))
+        };
+        assert_eq!(kind(None, None).unwrap(), json!("pdf"));
+        assert_eq!(kind(None, Some("out/r.docx")).unwrap(), json!("docx"));
+        assert_eq!(kind(None, Some("out/r.PDF")).unwrap(), json!("pdf"));
+        assert_eq!(kind(Some("docx"), Some("out")).unwrap(), json!("docx"));
+        assert_eq!(kind(Some("docx"), Some("r.docx")).unwrap(), json!("docx"));
+        assert!(matches!(
+            kind(Some("pdf"), Some("x.docx")),
+            Err(Error::InvalidParams(_))
+        ));
+        assert!(matches!(
+            kind(Some("docx"), Some("x.pdf")),
+            Err(Error::InvalidParams(_))
+        ));
     }
 
     #[test]

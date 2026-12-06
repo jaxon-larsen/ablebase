@@ -50,6 +50,28 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
+/// Reject an output path whose document extension disagrees with the requested format,
+/// e.g. `x.docx` for a PDF render, instead of silently creating a directory named `x.docx`.
+/// Paths without a `.pdf`/`.docx` extension (and existing directories) are treated as
+/// output directories as before.
+pub(crate) fn check_out_extension(out: &Path, format: &str) -> Result<()> {
+    if out.is_dir() {
+        return Ok(());
+    }
+    let Some(ext) = out.extension().and_then(|e| e.to_str()) else {
+        return Ok(());
+    };
+    let ext = ext.to_ascii_lowercase();
+    if (ext == "pdf" || ext == "docx") && ext != format {
+        return Err(Error::InvalidParams(format!(
+            "output path '{}' has a .{ext} extension but the format is {format}; \
+             use a .{format} path, a directory, or format {ext}",
+            out.display()
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) struct CompiledSelection {
     template_id: String,
     page_count: usize,
@@ -140,17 +162,34 @@ pub fn render_selection(db: &Db, selection_id: &str, out_dir: &Path) -> Result<R
 pub fn render_selection_with_options(
     db: &Db,
     selection_id: &str,
-    out_dir: &Path,
+    out: &Path,
     no_trim: bool,
 ) -> Result<RenderOutput> {
+    check_out_extension(out, "pdf")?;
     let compiled = compile_selection_with_options(db, selection_id, no_trim)?;
 
-    fs::create_dir_all(out_dir).map_err(|e| Error::Render(e.to_string()))?;
-    let pdf_path = out_dir.join(format!("{selection_id}.pdf").replace('/', "_"));
+    let is_pdf_file = !out.is_dir()
+        && out
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+    let (pdf_path, document_map_path) = if is_pdf_file {
+        if let Some(parent) = out.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|e| Error::Render(e.to_string()))?;
+            }
+        }
+        (out.to_path_buf(), out.with_extension("map.json"))
+    } else {
+        fs::create_dir_all(out).map_err(|e| Error::Render(e.to_string()))?;
+        (
+            out.join(format!("{selection_id}.pdf").replace('/', "_")),
+            out.join(format!("{selection_id}.map.json").replace('/', "_")),
+        )
+    };
     fs::write(&pdf_path, &compiled.pdf).map_err(|e| Error::Render(e.to_string()))?;
     let pdf_sha256 = sha256_hex(&compiled.pdf);
 
-    let document_map_path = out_dir.join(format!("{selection_id}.map.json").replace('/', "_"));
     let map_json = serde_json::to_string_pretty(&compiled.document_map)
         .map_err(|e| Error::Render(e.to_string()))?;
     fs::write(&document_map_path, map_json).map_err(|e| Error::Render(e.to_string()))?;
@@ -214,11 +253,26 @@ pub fn preview_docx(db: &Db, selection_id: &str) -> Result<DocxPreview> {
 pub fn render_docx_selection(
     db: &Db,
     selection_id: &str,
-    out_dir: &Path,
+    out: &Path,
 ) -> Result<DocxRenderOutput> {
-    fs::create_dir_all(out_dir).map_err(|e| Error::Render(e.to_string()))?;
-    let filename = format!("{}.docx", selection_id.replace(['/', '\\', ':'], "_"));
-    let docx_path = out_dir.join(filename);
+    check_out_extension(out, "docx")?;
+    let is_docx_file = !out.is_dir()
+        && out
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("docx"));
+    let docx_path = if is_docx_file {
+        if let Some(parent) = out.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|e| Error::Render(e.to_string()))?;
+            }
+        }
+        out.to_path_buf()
+    } else {
+        fs::create_dir_all(out).map_err(|e| Error::Render(e.to_string()))?;
+        let filename = format!("{}.docx", selection_id.replace(['/', '\\', ':'], "_"));
+        out.join(filename)
+    };
     let (docx_bytes, document_map) = render_to_docx_file(db, selection_id, &docx_path)?;
     let raw = fs::read(&docx_path).map_err(|e| Error::Render(e.to_string()))?;
     let docx_sha256 = sha256_hex(&raw);
@@ -297,4 +351,25 @@ pub(crate) fn load_docx(
         accent_color: settings.render.accent_color.clone(),
     };
     Ok((preview, settings.render))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn out_extension_must_match_format() {
+        assert!(check_out_extension(Path::new("x.docx"), "pdf").is_err());
+        assert!(check_out_extension(Path::new("x.PDF"), "docx").is_err());
+        assert!(check_out_extension(Path::new("x.pdf"), "pdf").is_ok());
+        assert!(check_out_extension(Path::new("x.DOCX"), "docx").is_ok());
+        // Directories and non-document extensions stay output directories.
+        assert!(check_out_extension(Path::new("output"), "docx").is_ok());
+        assert!(check_out_extension(Path::new("out.v2"), "pdf").is_ok());
+        let dir = std::env::temp_dir().join(format!("ab-out-ext-{}.docx", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let res = check_out_extension(&dir, "pdf");
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(res.is_ok(), "existing directory is accepted");
+    }
 }

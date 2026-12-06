@@ -2,6 +2,8 @@
   import { page } from "$app/stores";
   import { save as saveDialog } from "@tauri-apps/plugin-dialog";
   import ResumeEvidence from "$lib/components/ResumeEvidence.svelte";
+  import ResumeOptions from "$lib/components/ResumeOptions.svelte";
+  import ResumeReview from "$lib/components/ResumeReview.svelte";
   import ResumeTextEditor from "$lib/components/ResumeTextEditor.svelte";
   import WordPreview from "$lib/components/WordPreview.svelte";
   import {
@@ -13,10 +15,12 @@
     resumeTitle,
     saveResume,
     takeBuildWarnings,
+    readOmittedSkills,
     type DocxPreview,
     type DocumentBlock,
     type EvidencePatch,
     type Job,
+    type OmittedSkill,
     type RenderResult,
     type ResumeFileKind,
     type ResumeSelection,
@@ -38,8 +42,11 @@
   let status = $state("");
   let evidenceNotice = $state("");
   let buildWarnings = $state<string[]>([]);
+  let omittedSkills = $state<OmittedSkill[]>([]);
   let pdfUrl = $state("");
   let showEvidence = $state(false);
+  let showReview = $state(false);
+  let showOptions = $state(false);
   let previewViewport = $state<HTMLDivElement | null>(null);
 
   $effect(() => {
@@ -153,6 +160,7 @@
         buildWarnings = [
           ...new Set([...takeBuildWarnings(targetId), ...(selection.score_snapshot?.warnings ?? [])]),
         ];
+        omittedSkills = readOmittedSkills(targetId);
         loadedSelectionId = targetId;
         void loadTitle(selection);
       }
@@ -288,6 +296,12 @@
       <h1>{title}</h1>
     </div>
     <div class="actions">
+      <button type="button" disabled={rendering || exporting} onclick={() => (showReview = true)}>
+        Review
+      </button>
+      <button type="button" disabled={rendering || exporting} onclick={() => (showOptions = true)}>
+        Draft options
+      </button>
       <button type="button" disabled={rendering || exporting} onclick={() => (showEvidence = true)}>
         Choose evidence
       </button>
@@ -350,6 +364,22 @@
 
 {#if showEvidence}
   <ResumeEvidence {selectionId} {renderedIds} onApply={applyEvidence} onClose={() => (showEvidence = false)} />
+{/if}
+
+{#if showReview}
+  <ResumeReview {selectionId} {omittedSkills} onClose={() => (showReview = false)} />
+{/if}
+
+{#if showOptions}
+  <ResumeOptions
+    {selectionId}
+    onSaved={async () => {
+      loadedSelectionId = "";
+      evidenceNotice = "";
+      await load();
+    }}
+    onClose={() => (showOptions = false)}
+  />
 {/if}
 
 {#if editTarget}

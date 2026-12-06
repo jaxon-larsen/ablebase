@@ -389,3 +389,99 @@ fn manually_added_bullet_survives_reopen_and_page_trimming() {
         "library evidence remains"
     );
 }
+
+#[test]
+fn cli_ergonomics_bare_job_id_selection_subcommands_and_file_out() {
+    let out = tempdir().expect("tempdir");
+    let db_path = out.path().join("cli.db");
+    let mut app = App::open(Some(&db_path)).expect("open library");
+    let seed = fs::read_to_string(workspace_root().join("fixtures/demo/seed.jsonl"))
+        .expect("read demo seed");
+    for line in seed.lines().filter(|line| !line.trim().is_empty()) {
+        handle(&mut app, line);
+    }
+    drop(app);
+
+    let bin = env!("CARGO_BIN_EXE_ablebase");
+    let run_cli = |args: &[&str]| -> serde_json::Value {
+        let output = std::process::Command::new(bin)
+            .env("ABLEBASE_LEXICAL_ONLY", "1")
+            .arg("--db")
+            .arg(&db_path)
+            .args(args)
+            .output()
+            .expect("run ablebase");
+        assert!(
+            output.status.success(),
+            "ablebase {:?} failed:\nstdout: {}\nstderr: {}",
+            args,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).expect("json response")
+    };
+
+    // Bare job id without `job/` prefix works on match and pack.
+    let matched = run_cli(&["match", "--job", "demo-data-engineer"]);
+    assert_eq!(matched["result"]["job_id"], "job/demo-data-engineer");
+
+    let packed = run_cli(&["pack", "--job", "demo-data-engineer", "--accept-matches"]);
+    let sel_id = packed["result"]["selection_id"]
+        .as_str()
+        .expect("selection_id")
+        .to_string();
+    assert_eq!(sel_id, "selection/job/demo-data-engineer");
+
+    // `ablebase selection list|get|patch` work directly without raw `ablebase json`.
+    let listed = run_cli(&["selection", "list"]);
+    assert!(listed["result"]["items"]
+        .as_array()
+        .is_some_and(|items| items.iter().any(|item| item["id"] == sel_id)));
+
+    let got = run_cli(&["selection", "get", "--id", &sel_id]);
+    assert_eq!(got["result"]["id"], sel_id);
+
+    let patched = run_cli(&[
+        "selection",
+        "patch",
+        "--id",
+        &sel_id,
+        "--include",
+        "experience/northwind:2",
+        "--pin-bullets",
+        "experience/northwind:2",
+    ]);
+    assert!(patched["result"]["included"]["bullets"]
+        .as_array()
+        .is_some_and(|b| b.iter().any(|x| x == "experience/northwind:2")));
+
+    // `render --out <file.pdf|file.docx>` writes to the exact file path.
+    let pdf_file = out.path().join("named/custom-resume.pdf");
+    let rendered_pdf = run_cli(&[
+        "render",
+        "--selection",
+        &sel_id,
+        "--out",
+        pdf_file.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        rendered_pdf["result"]["pdf_path"].as_str(),
+        Some(pdf_file.to_str().unwrap())
+    );
+    assert!(pdf_file.is_file());
+    assert!(pdf_file.with_extension("map.json").is_file());
+
+    let docx_file = out.path().join("named/custom-resume.docx");
+    let rendered_docx = run_cli(&[
+        "render",
+        "--selection",
+        &sel_id,
+        "--out",
+        docx_file.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        rendered_docx["result"]["docx_path"].as_str(),
+        Some(docx_file.to_str().unwrap())
+    );
+    assert!(docx_file.is_file());
+}

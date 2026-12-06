@@ -47,6 +47,9 @@ pub struct PackInput {
     pub layout_scale: f32,
     pub section_order: Vec<String>,
     pub rule_ctx: ablebase_core::validate::RuleContext,
+    /// When set (tailored confirmation active), only these skills (plus `pinned`) may be packed,
+    /// and the `min_skills` zero-score top-up does not inject unconfirmed skills.
+    pub confirmed_skills: Option<HashSet<String>>,
 }
 
 pub fn layout_budget_scale(density: Density, paper_size: PaperSize) -> f32 {
@@ -263,7 +266,15 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
         .scores
         .skill_scores
         .iter()
-        .filter(|(id, s)| **s > 0.0 || input.pinned.iter().any(|p| p == *id))
+        .filter(|(id, s)| {
+            let pinned = input.pinned.iter().any(|p| p == *id);
+            let allowed = pinned
+                || input
+                    .confirmed_skills
+                    .as_ref()
+                    .is_none_or(|set| set.contains(id.as_str()));
+            allowed && (**s > 0.0 || pinned)
+        })
         .count();
     let skill_reserve = if scored_skills == 0 {
         0.0
@@ -347,6 +358,13 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
         .scores
         .skill_scores
         .iter()
+        .filter(|(id, _)| {
+            input.pinned.iter().any(|p| p == *id)
+                || input
+                    .confirmed_skills
+                    .as_ref()
+                    .is_none_or(|set| set.contains(id.as_str()))
+        })
         .map(|(k, v)| (k.clone(), *v))
         .collect();
     skills.sort_by(|a, b| {
@@ -475,9 +493,10 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
             try_pack_skill(&mut skill_state, sid.clone(), *score, false);
         }
         // `min_skills` top-up: if fewer than the minimum printed, fill from the remaining
-        // eligible skills in score order (zero scores allowed). Rule gates, the overall
-        // skill cap, and the page budget still apply.
-        if skill_state.included_skills.len() < min_skill_reserve {
+        // eligible skills in score order (zero scores allowed) — skipped when tailored
+        // confirmation is active so unconfirmed skills are never injected.
+        if input.confirmed_skills.is_none() && skill_state.included_skills.len() < min_skill_reserve
+        {
             for (sid, score) in &skills {
                 if skill_state.included_skills.len() >= min_skill_reserve {
                     break;
@@ -491,12 +510,21 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
     }
     let mut warnings = Vec::new();
     if included.skills.len() < min_skill_reserve {
-        warnings.push(format!(
-            "skills: printed {} of the {} minimum (presentation.min_skills); \
-             no more eligible skills fit the rules and page budget",
-            included.skills.len(),
-            min_skill_reserve
-        ));
+        if input.confirmed_skills.is_some() {
+            warnings.push(format!(
+                "skills: printed {} of the {} minimum (presentation.min_skills); \
+                 only confirmed or pinned skills are included for tailored builds",
+                included.skills.len(),
+                min_skill_reserve
+            ));
+        } else {
+            warnings.push(format!(
+                "skills: printed {} of the {} minimum (presentation.min_skills); \
+                 no more eligible skills fit the rules and page budget",
+                included.skills.len(),
+                min_skill_reserve
+            ));
+        }
     }
 
     // Publications, classes, certifications, then awards, with leftover budget (docs/packer.md)
@@ -615,8 +643,13 @@ pub fn pack_job_with_options(
         options.accept_matches,
         options.confirmed_skills.as_deref(),
     )?;
-    let scores =
+    let mut scores =
         ablebase_core::scoring::score_job_confirmed(db, job_id, confirmed_skills.as_deref())?;
+    // `--skills=` without `--accept-matches` means "confirm nothing" on purpose. Accept-matches
+    // with zero matches also yields an empty list but keeps the general-ranking fallback.
+    scores.confirmed_none = confirmed_skills.is_some()
+        && !options.accept_matches
+        && options.confirmed_skills.as_ref().is_some_and(Vec::is_empty);
     let mut bullet_lengths = std::collections::HashMap::new();
     if let Ok(all_bullets) = db.list_bullets(None) {
         for b in all_bullets {
@@ -652,6 +685,12 @@ pub fn pack_job_with_options(
     let mut pinned = presentation.pinned_bullets.clone();
     pinned.extend(presentation.pinned_entities.clone());
 
+    let tailored_confirmed_only = ablebase_core::matching::confirmed_skill_filter(
+        ablebase_core::matching::is_general_job(&job),
+        &scores,
+        confirmed_skills.as_deref(),
+    );
+
     let mut output = pack_greedy(PackInput {
         page_target,
         scores: scores.clone(),
@@ -663,6 +702,7 @@ pub fn pack_job_with_options(
         ),
         section_order: settings.presentation.section_order.clone(),
         rule_ctx: rule_ctx.clone(),
+        confirmed_skills: tailored_confirmed_only,
     })?;
     output
         .warnings
@@ -731,6 +771,8 @@ mod tests {
                 matched_terms: vec![],
                 missing_critical_terms: vec![],
                 fit_summary: String::new(),
+                low_fit_fallback: false,
+                confirmed_none: false,
                 embedding_model: None,
                 embedding_checksum: None,
                 warnings: vec![],
@@ -740,6 +782,7 @@ mod tests {
             layout_scale: 1.0,
             section_order: vec![],
             rule_ctx: ablebase_core::validate::RuleContext::default(),
+            confirmed_skills: None,
         };
         let out = pack_greedy(input).unwrap();
         assert!(out.used_units <= out.budget_units + 0.01);
@@ -769,6 +812,8 @@ mod tests {
                 matched_terms: vec![],
                 missing_critical_terms: vec![],
                 fit_summary: String::new(),
+                low_fit_fallback: false,
+                confirmed_none: false,
                 embedding_model: None,
                 embedding_checksum: None,
                 warnings: vec![],
@@ -778,6 +823,7 @@ mod tests {
             layout_scale: 1.0,
             section_order: vec![],
             rule_ctx: ablebase_core::validate::RuleContext::default(),
+            confirmed_skills: None,
         })
         .unwrap();
         assert!(
@@ -809,6 +855,8 @@ mod tests {
                 matched_terms: vec![],
                 missing_critical_terms: vec![],
                 fit_summary: String::new(),
+                low_fit_fallback: false,
+                confirmed_none: false,
                 embedding_model: None,
                 embedding_checksum: None,
                 warnings: vec![],
@@ -818,6 +866,7 @@ mod tests {
             layout_scale: 1.0,
             section_order: vec![],
             rule_ctx: ablebase_core::validate::RuleContext::default(),
+            confirmed_skills: None,
         })
         .unwrap();
 
@@ -885,6 +934,8 @@ mod tests {
                 matched_terms: vec![],
                 missing_critical_terms: vec![],
                 fit_summary: String::new(),
+                low_fit_fallback: false,
+                confirmed_none: false,
                 embedding_model: None,
                 embedding_checksum: None,
                 warnings: vec![],
@@ -894,6 +945,7 @@ mod tests {
             layout_scale: 1.0,
             section_order: vec![],
             rule_ctx,
+            confirmed_skills: None,
         })
         .unwrap();
 
@@ -936,6 +988,8 @@ mod tests {
                 matched_terms: vec![],
                 missing_critical_terms: vec![],
                 fit_summary: String::new(),
+                low_fit_fallback: false,
+                confirmed_none: false,
                 embedding_model: None,
                 embedding_checksum: None,
                 warnings: vec![],
@@ -945,6 +999,7 @@ mod tests {
             layout_scale: 1.0,
             section_order: vec![],
             rule_ctx,
+            confirmed_skills: None,
         }
     }
 

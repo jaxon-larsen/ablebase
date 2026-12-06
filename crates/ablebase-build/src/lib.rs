@@ -186,10 +186,11 @@ fn ensure_pack_job(db: &Db, job: Option<&str>, general: bool) -> Result<String> 
         }
         return Ok(gid);
     }
-    job.map(str::trim)
+    let raw = job
+        .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .ok_or_else(|| Error::InvalidParams("missing job_id".into()))
+        .ok_or_else(|| Error::InvalidParams("missing job_id".into()))?;
+    db.resolve_job_id(raw)
 }
 
 fn maybe_fit_and_merge(

@@ -1066,6 +1066,25 @@ impl Db {
             .ok_or_else(|| Error::NotFound(format!("job:{id}")))
     }
 
+    /// Resolve a job id, accepting either `job/<slug>` or a bare listing `<slug>`.
+    pub fn resolve_job_id(&self, id: &str) -> Result<String> {
+        let trimmed = id.trim();
+        match self.get_job(trimmed) {
+            Ok(_) => return Ok(trimmed.to_string()),
+            Err(Error::NotFound(_)) => {}
+            Err(e) => return Err(e),
+        }
+        if !trimmed.is_empty() && !trimmed.contains('/') {
+            let prefixed = format!("job/{trimmed}");
+            match self.get_job(&prefixed) {
+                Ok(_) => return Ok(prefixed),
+                Err(Error::NotFound(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Err(Error::NotFound(format!("job:{trimmed}")))
+    }
+
     pub fn list_jobs(&self) -> Result<Vec<Job>> {
         let mut stmt = self.conn().prepare(
             "SELECT id, title, company, source_url, jd_text, mode, created_at, updated_at FROM job ORDER BY id",
@@ -1235,6 +1254,141 @@ impl Db {
         Ok(stored.warnings)
     }
 
+    /// Migrate any retired `presentation.category_map.devops` entry into per-skill
+    /// `skill_heading_overrides` and drop the retired key. Called only by [`Db::repair`].
+    ///
+    /// The rewrite goes through [`Db::upsert_settings`], so it gets the same strict validation
+    /// as `settings.set` / `settings.patch`. If the stored settings fail that validation,
+    /// nothing is written and the reason comes back as a warning. A mapping whose heading is
+    /// not one of `skill_headings` is dropped with a warning naming the affected skills (the
+    /// runtime already ignored it, so printing does not change).
+    pub(crate) fn repair_retired_devops_category_map(&self) -> Result<DevopsRepair> {
+        let mut out = DevopsRepair::default();
+        let raw: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'library_settings'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(s) = raw else {
+            return Ok(out);
+        };
+        // Unparsable settings are reported by the settings migration that runs next.
+        let Ok(value) = serde_json::from_str::<Value>(&s) else {
+            return Ok(out);
+        };
+        let Ok((mut settings, _)) = LibrarySettings::from_stored_value(value) else {
+            return Ok(out);
+        };
+
+        let devops_keys: Vec<String> = settings
+            .presentation
+            .category_map
+            .keys()
+            .filter(|k| k.trim().eq_ignore_ascii_case("devops"))
+            .cloned()
+            .collect();
+        if devops_keys.is_empty() {
+            return Ok(out);
+        }
+        let mapped_heading = devops_keys
+            .iter()
+            .filter_map(|k| settings.presentation.category_map.get(k))
+            .map(|v| v.trim())
+            .find(|v| !v.is_empty())
+            .map(str::to_string);
+        for k in &devops_keys {
+            settings.presentation.category_map.remove(k);
+        }
+
+        let mut headings: Vec<String> = settings
+            .presentation
+            .skill_headings
+            .iter()
+            .map(|h| h.trim().to_string())
+            .filter(|h| !h.is_empty())
+            .collect();
+        if headings.is_empty() {
+            headings = crate::presentation::SKILL_HEADINGS
+                .iter()
+                .map(|h| (*h).to_string())
+                .collect();
+        }
+        let devops_skill_ids: Vec<String> = self
+            .list_skills()?
+            .into_iter()
+            .filter(|sk| {
+                sk.category
+                    .as_deref()
+                    .is_some_and(|c| c.trim().eq_ignore_ascii_case("devops"))
+            })
+            .map(|sk| sk.id)
+            .collect();
+
+        let mut changes = Vec::new();
+        match mapped_heading {
+            None => changes.push(
+                "removed empty presentation.category_map.devops".to_string(),
+            ),
+            Some(wanted) => match headings.iter().find(|h| h.eq_ignore_ascii_case(&wanted)) {
+                Some(target) => {
+                    let mut moved = Vec::new();
+                    for sid in &devops_skill_ids {
+                        if !settings
+                            .presentation
+                            .skill_heading_overrides
+                            .contains_key(sid)
+                        {
+                            settings
+                                .presentation
+                                .skill_heading_overrides
+                                .insert(sid.clone(), target.clone());
+                            moved.push(sid.as_str());
+                        }
+                    }
+                    if moved.is_empty() {
+                        changes.push(format!(
+                            "removed presentation.category_map.devops (\"{target}\"); no devops skill needed an override"
+                        ));
+                    } else {
+                        changes.push(format!(
+                            "moved presentation.category_map.devops (\"{target}\") to skill_heading_overrides for {}: {}",
+                            moved.len(),
+                            moved.join(", ")
+                        ));
+                    }
+                }
+                None => {
+                    changes.push(format!(
+                        "removed presentation.category_map.devops (\"{wanted}\")"
+                    ));
+                    let affected = if devops_skill_ids.is_empty() {
+                        "no skills have category devops".to_string()
+                    } else {
+                        format!("set a heading on these skills if needed: {}", devops_skill_ids.join(", "))
+                    };
+                    out.warnings.push(format!(
+                        "presentation.category_map.devops pointed at \"{wanted}\", which is not one of the skill headings ({}); it was removed without moving any skills ({affected})",
+                        headings.join(", ")
+                    ));
+                }
+            },
+        }
+
+        match self.with_immediate_tx(|| self.upsert_settings(&settings)) {
+            Ok(_) => out.changes = changes,
+            Err(e) => {
+                out.warnings.clear();
+                out.warnings.push(format!(
+                    "presentation.category_map.devops was not migrated: the stored settings fail validation ({e}); fix them in Settings, then run repair again"
+                ));
+            }
+        }
+        Ok(out)
+    }
+
     pub fn upsert_settings(&self, settings: &LibrarySettings) -> Result<LibrarySettings> {
         let mut normalized = settings.clone();
         normalized.normalize_and_validate()?;
@@ -1253,6 +1407,15 @@ impl Db {
             .execute("DELETE FROM meta WHERE key = 'library_settings'", [])?;
         Ok(())
     }
+}
+
+/// What [`Db::repair`]'s retired `category_map.devops` migration did.
+#[derive(Debug, Default)]
+pub(crate) struct DevopsRepair {
+    /// Settings changes written (empty when nothing was written).
+    pub changes: Vec<String>,
+    /// Problems the user may need to act on.
+    pub warnings: Vec<String>,
 }
 
 struct StoredSettings {

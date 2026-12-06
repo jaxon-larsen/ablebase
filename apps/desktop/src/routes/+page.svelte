@@ -9,6 +9,7 @@
   } from "$lib/api";
   import BulletEditor from "$lib/components/BulletEditor.svelte";
   import EntityForm from "$lib/components/EntityForm.svelte";
+  import EntityLinks from "$lib/components/EntityLinks.svelte";
 
   type Bullet = {
     id: string;
@@ -217,6 +218,12 @@
             entityId={String(selected.id)}
             entityKind={kind}
             bind:bullets
+          />
+        {/if}
+        {#if kind !== "profile" && selected.id}
+          <EntityLinks
+            entityId={String(selected.id)}
+            entityKind={kind}
           />
         {/if}
       {/if}

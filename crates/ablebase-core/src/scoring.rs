@@ -288,6 +288,8 @@ fn score_general(db: &Db) -> Result<ScoreResult> {
         matched_terms: vec![],
         missing_critical_terms: vec![],
         fit_summary: "general mode: prioritized by sort_hint, evidence links, and recency".into(),
+        low_fit_fallback: false,
+        confirmed_none: false,
         embedding_model: None,
         embedding_checksum: None,
         warnings: vec![],
@@ -505,6 +507,7 @@ fn score_text(db: &Db, jd: &str, confirmed: Option<&HashSet<String>>) -> Result<
         general.fit_summary = format!(
             "Low lexical fit ({lexical_fit} < {fit_threshold}); using general-mode ranking."
         );
+        general.low_fit_fallback = true;
         return Ok(general);
     }
 
@@ -570,6 +573,8 @@ fn score_text(db: &Db, jd: &str, confirmed: Option<&HashSet<String>>) -> Result<
             "Matched {} vocabulary terms across candidate evidence.{fit_extra}",
             matched.len()
         ),
+        low_fit_fallback: false,
+        confirmed_none: false,
         matched_terms: matched,
         missing_critical_terms: missing.into_iter().collect(),
         embedding_model,

@@ -533,3 +533,81 @@ fn embedding_failure_warning_reaches_pack_output() {
     );
     assert_skill_range(&out);
 }
+
+#[test]
+fn tailored_confirm_does_not_top_up_unconfirmed_skills_above_confirmed_set() {
+    let _env = lexical_only_guard();
+    let db = fixture_db();
+
+    // Raise min_skills above the 2 skills matched by JD_DENSE (Python, Pytest) and give an
+    // unconfirmed skill (AWS) a keyword hit so both auxiliary scoring and min_skills top-up
+    // would pull it in unless restricted to confirmed skills.
+    let mut settings = db.get_settings().unwrap();
+    settings.presentation.min_skills = 4;
+    settings.presentation.max_skills = Some(10);
+    db.upsert_settings(&settings).unwrap();
+
+    let mut aws = db.get_skill(SK_AWS).unwrap();
+    aws.keywords = vec!["platform".into()];
+    db.upsert_skill(aws).unwrap();
+
+    add_job(&db, "job/dense-strict", JD_DENSE);
+    let out = ablebase_optimize::pack_job_with_options(
+        &db,
+        "job/dense-strict",
+        1.0,
+        None,
+        ablebase_optimize::PackOptions {
+            accept_matches: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let skills = ids(&out.included.skills);
+    assert_eq!(skills, HashSet::from([SK_PYTHON, SK_PYTEST]));
+    assert!(
+        out.warnings.iter().any(|w| w.contains("min_skills")),
+        "expected transparent min_skills warning without injecting unconfirmed skills: {:?}",
+        out.warnings
+    );
+}
+
+#[test]
+fn tailored_empty_confirmation_prints_no_unconfirmed_skills() {
+    let _env = lexical_only_guard();
+    let db = fixture_db();
+
+    // `--skills=` confirms nothing: the confirmed set is empty (not "confirmation off"), so
+    // neither matched skills nor the min_skills top-up may add anything that isn't pinned.
+    let mut settings = db.get_settings().unwrap();
+    settings.presentation.min_skills = 4;
+    settings.presentation.max_skills = Some(10);
+    db.upsert_settings(&settings).unwrap();
+
+    add_job(&db, "job/dense-none", JD_DENSE);
+    let out = ablebase_optimize::pack_job_with_options(
+        &db,
+        "job/dense-none",
+        1.0,
+        None,
+        ablebase_optimize::PackOptions {
+            confirmed_skills: Some(vec![]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    assert!(
+        out.included.skills.is_empty(),
+        "empty confirmation must not print unpinned skills: {:?}",
+        out.included.skills
+    );
+    assert!(
+        out.warnings
+            .iter()
+            .any(|w| w.contains("min_skills") && w.contains("only confirmed or pinned")),
+        "expected the confirmed-only min_skills warning: {:?}",
+        out.warnings
+    );
+}

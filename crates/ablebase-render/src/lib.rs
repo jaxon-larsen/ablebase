@@ -690,6 +690,8 @@ mod tests {
             matched_terms: vec![],
             missing_critical_terms: vec![],
             fit_summary: String::new(),
+            low_fit_fallback: false,
+            confirmed_none: false,
             embedding_model: None,
             embedding_checksum: None,
             warnings: vec![],

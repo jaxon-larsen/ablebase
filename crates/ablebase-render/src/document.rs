@@ -397,8 +397,8 @@ pub fn build_document(
             Density::Spacious => ("11pt", "21pt", "0.75in", "0.65in"),
         };
     let font_stack = match render.font_preset {
-        FontPreset::Sans => r#"("Liberation Sans", "Arial")"#,
-        FontPreset::Serif => r#"("Libertinus Serif", "Georgia", "Times New Roman")"#,
+        FontPreset::Sans => r#""Liberation Sans""#,
+        FontPreset::Serif => r#""Libertinus Serif""#,
     };
     let accent = if is_valid_hex_color(render.accent_color.trim()) {
         render.accent_color.trim().to_owned()

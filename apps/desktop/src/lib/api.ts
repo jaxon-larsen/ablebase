@@ -25,20 +25,87 @@ export type ResumeSelection = {
   id: string;
   job_id: string;
   label: string | null;
+  page_target?: number;
   included: IncludedEvidence;
   presentation: {
     hidden: string[];
     text: Record<string, string>;
+    density?: Density;
     file_kind?: ResumeFileKind;
     bullet_order?: string[];
     entity_order?: string[];
+    section_order?: string[];
+    fields?: Record<string, string>;
   };
   /** Skill ids confirmed for this build; absent for general builds. */
   confirmed_skills?: string[];
   /** `ScoreResult` captured at pack time; `warnings` notes e.g. a lexical-only fallback. */
-  score_snapshot?: { fit_summary?: string; warnings?: string[] } | null;
+  score_snapshot?: {
+    fit_summary?: string;
+    warnings?: string[];
+    required_skills?: string[];
+    matched_terms?: string[];
+    missing_critical_terms?: string[];
+  } | null;
   created_at: string;
   updated_at: string;
+};
+
+export type EntityLink = {
+  from_id: string;
+  to_id: string;
+  rel: string;
+};
+
+export type OmittedSkill = {
+  id: string;
+  name: string;
+  heading: string;
+  reason: string;
+};
+
+export type ValidationIssue = {
+  code: string;
+  message: string;
+  target?: string;
+};
+
+export type ValidateResult = {
+  ok: boolean;
+  selection_id: string;
+  enforced: boolean;
+  errors: ValidationIssue[];
+  warnings: ValidationIssue[];
+  skill_heading_counts?: Record<string, number>;
+};
+
+export type LinkCheckItem = {
+  target: string;
+  field: string;
+  url: string;
+  status: "reachable" | "broken" | "inconclusive";
+  http_status?: number;
+  detail?: string;
+};
+
+export type LinkCheckReport = {
+  ok: boolean;
+  checked: number;
+  broken: number;
+  inconclusive: number;
+  items: LinkCheckItem[];
+};
+
+export type LibraryRevision = {
+  id: number;
+  action: string;
+  target_kind: string;
+  target_id: string;
+  field?: string | null;
+  old_value?: string | null;
+  new_value?: string | null;
+  source: string;
+  created_at: string;
 };
 
 export type MatchPriority = "required" | "preferred" | "context";
@@ -291,11 +358,12 @@ export async function buildResume(options: {
   acceptMatches?: boolean | null;
   /** Exact confirmed skill ids (same as CLI `pack --skills`). Tailored builds need this or `acceptMatches`. */
   confirmedSkills?: string[] | null;
-}): Promise<{ selection_id: string; warnings: string[] }> {
+}): Promise<{ selection_id: string; warnings: string[]; omitted_required_skills?: OmittedSkill[] }> {
   return tauriInvoke("build_resume", options);
 }
 
 const BUILD_WARNINGS_KEY = "ablebase:build-warnings:";
+const BUILD_OMITTED_KEY = "ablebase:build-omitted:";
 
 /** Hand pack warnings from the build page to the resume page it navigates to. */
 export function stashBuildWarnings(selectionId: string, warnings: string[]): void {
@@ -314,10 +382,34 @@ export function takeBuildWarnings(selectionId: string): string[] {
   }
 }
 
+/**
+ * Remember the build's omitted required skills for this selection. Kept in localStorage so the
+ * list survives page reloads and reopening the resume; the next build of the same selection
+ * replaces it (an empty list clears it).
+ */
+export function stashOmittedSkills(selectionId: string, omitted: OmittedSkill[]): void {
+  const key = BUILD_OMITTED_KEY + selectionId;
+  if (omitted.length) localStorage.setItem(key, JSON.stringify(omitted));
+  else localStorage.removeItem(key);
+}
+
+/** Read (without clearing) the omitted required skills from this selection's last build. */
+export function readOmittedSkills(selectionId: string): OmittedSkill[] {
+  const raw = localStorage.getItem(BUILD_OMITTED_KEY + selectionId);
+  try {
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? (parsed as OmittedSkill[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 export type RepairReport = {
   renames: { from: string; to: string }[];
   /** Problems that still need a manual fix; also the library's new `migration_warnings`. */
   warnings: string[];
+  /** Settings rewrites made by repair (e.g. the retired category_map.devops). */
+  settings_changes?: string[];
   backup_path?: string | null;
 };
 

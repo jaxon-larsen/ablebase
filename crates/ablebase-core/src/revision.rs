@@ -743,6 +743,9 @@ pub struct MigrationReport {
     pub warnings: Vec<String>,
     /// Snapshot written before the renames, when a backup base was given.
     pub backup_path: Option<std::path::PathBuf>,
+    /// Settings rewrites done by [`Db::repair`] (e.g. the retired `category_map.devops`
+    /// migration). Always empty for the open-time migration.
+    pub settings_changes: Vec<String>,
 }
 
 /// `<base>-<UTC yyyymmddThhmmssZ>`, suffixed `-2`, `-3`, … if that name is taken, so every
@@ -880,7 +883,7 @@ impl Db {
                 };
                 let included = rewrite(&included);
                 let presentation = rewrite(&presentation);
-                let snapshot = snapshot.as_deref().and_then(|s| rewrite(s));
+                let snapshot = snapshot.as_deref().and_then(rewrite);
                 if included.is_none() && presentation.is_none() && snapshot.is_none() {
                     continue;
                 }

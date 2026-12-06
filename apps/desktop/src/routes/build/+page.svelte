@@ -11,6 +11,7 @@
     matchJob,
     resumeTitle,
     stashBuildWarnings,
+    stashOmittedSkills,
     upsertJob,
     type Density,
     type Job,
@@ -229,6 +230,7 @@
         confirmedSkills: tailored && !acceptAll ? confirmedIds : null,
       });
       stashBuildWarnings(built.selection_id, built.warnings ?? []);
+      stashOmittedSkills(built.selection_id, built.omitted_required_skills ?? []);
       await goto(`/resume/${encodeSelectionId(built.selection_id)}`);
     } catch (e) {
       error = preflightWarning ? `${String(e)} — ${preflightWarning}` : String(e);
