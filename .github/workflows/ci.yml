@@ -79,9 +79,8 @@ jobs:
       # ablebase-render (in-process Typst, fonts embedded): no tauri/webkit system packages needed.
       - name: Build release CLI
         run: cargo build --release -p ablebase-cli
-      # ablebase-core/build.rs downloads ONNX Runtime and copies it into target/release;
-      # embed.rs looks for it beside the executable. MiniLM is downloaded only by explicit
-      # model preparation.
+      # Stage ONNX Runtime beside the executable from the build cache.
+      # MiniLM is downloaded only by explicit model preparation.
       - name: Stage CLI + ONNX Runtime
         shell: bash
         run: |
@@ -90,10 +89,12 @@ jobs:
             BIN=ablebase.exe
             LIB=onnxruntime.dll
             RID=win-x64
+            CACHE_DIRS=(ablebase-build-cache ablebase)
           else
             BIN=ablebase
             LIB=libonnxruntime.so
             RID=linux-x64
+            CACHE_DIRS=(ablebase)
           fi
           unix_path() {
             if command -v cygpath >/dev/null 2>&1; then cygpath -u "$1"; else printf '%s\n' "$1"; fi
@@ -105,20 +106,21 @@ jobs:
           # Prefer a library already copied beside the binary; otherwise the per-user cache
           # populated by ablebase-core/build.rs. When build.rs cannot extract the library it
           # keeps the downloaded nupkg, so also unpack the library from there.
-          FOUND="$(find target/release -name "$LIB" -type f 2>/dev/null | head -n 1 || true)"
-          if [ -z "$FOUND" ]; then
+          CACHES=()
+          for cache_dir in "${CACHE_DIRS[@]}"; do
             for base in "${LOCALAPPDATA:-}" "${XDG_CACHE_HOME:-}" "$HOME/.cache"; do
               [ -n "$base" ] || continue
-              base="$(unix_path "$base")"
-              FOUND="$(find "$base/ablebase/onnxruntime" -name "$LIB" -type f 2>/dev/null | sort | tail -n 1 || true)"
+              CACHES+=("$(unix_path "$base")/$cache_dir/onnxruntime")
+            done
+          done
+          FOUND="$(find target/release -name "$LIB" -type f 2>/dev/null | head -n 1 || true)"
+          if [ -z "$FOUND" ]; then
+            for cache in "${CACHES[@]}"; do
+              FOUND="$(find "$cache" -name "$LIB" -type f 2>/dev/null | sort | tail -n 1 || true)"
               [ -n "$FOUND" ] && break
             done
           fi
           if [ -z "$FOUND" ]; then
-            CACHES=()
-            [ -n "${LOCALAPPDATA:-}" ] && CACHES+=("$(unix_path "$LOCALAPPDATA")/ablebase/onnxruntime")
-            [ -n "${XDG_CACHE_HOME:-}" ] && CACHES+=("$XDG_CACHE_HOME/ablebase/onnxruntime")
-            CACHES+=("$HOME/.cache/ablebase/onnxruntime")
             NUPKG=""
             for cache in "${CACHES[@]}"; do
               [ -d "$cache" ] || continue
@@ -156,7 +158,7 @@ jobs:
           else
             echo "::error::$LIB not found; embeddings would not work. Diagnostics:"
             find target/release -iname '*onnxruntime*' 2>/dev/null | head -n 20 || true
-            find "$HOME/.cache/ablebase" "$(unix_path "${LOCALAPPDATA:-/nonexistent}")/ablebase" 2>/dev/null | head -n 40 || true
+            find "${CACHES[@]}" 2>/dev/null | head -n 40 || true
             exit 1
           fi
           echo "${{ github.sha }}" > "$STAGE/COMMIT"

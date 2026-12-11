@@ -4,9 +4,8 @@
 //
 // Lookup order (first hit wins):
 //   1. $ORT_DYLIB_PATH
-//   2. <repo>/target/release/<lib> (copied there by crates/ablebase-core/build.rs)
-//   3. <cache>/ablebase/onnxruntime/<version>/<lib> (newest version first), where <cache> is
-//      %LOCALAPPDATA%, else $XDG_CACHE_HOME, else $HOME/.cache (same as embed.rs / build.rs)
+//   2. <repo>/target/release/<lib> (if already staged)
+//   3. Versioned build cache, then the legacy cache on Windows.
 //
 // Missing ORT is not fatal: the app falls back to lexical-only ranking / ORT_DYLIB_PATH.
 
@@ -34,12 +33,14 @@ function isFile(p) {
   }
 }
 
-function cacheRoot() {
+function cacheRoots() {
   const base =
     process.env.LOCALAPPDATA ||
     process.env.XDG_CACHE_HOME ||
     (process.env.HOME ? join(process.env.HOME, ".cache") : null);
-  return base ? join(base, "ablebase", "onnxruntime") : null;
+  if (!base) return [];
+  const roots = process.platform === "win32" ? ["ablebase-build-cache", "ablebase"] : ["ablebase"];
+  return roots.map((dir) => join(base, dir, "onnxruntime"));
 }
 
 function findOrt() {
@@ -51,8 +52,8 @@ function findOrt() {
     if (isFile(built)) return built;
   }
 
-  const root = cacheRoot();
-  if (root && existsSync(root)) {
+  for (const root of cacheRoots()) {
+    if (!existsSync(root)) continue;
     const versions = readdirSync(root, { withFileTypes: true })
       .filter((d) => d.isDirectory() && d.name !== "extract")
       .map((d) => d.name)

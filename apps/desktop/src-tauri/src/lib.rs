@@ -9,6 +9,9 @@ use ablebase_core::{
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 
+#[cfg(windows)]
+mod onnx_cache;
+
 pub struct AppState {
     pub inner: Mutex<AppHandle>,
 }
@@ -277,6 +280,8 @@ pub fn run() {
             save_resume,
         ])
         .setup(|_| {
+            #[cfg(windows)]
+            tauri::async_runtime::spawn_blocking(onnx_cache::cleanup_legacy_runtime);
             let _ = std::fs::create_dir_all(
                 app_data_db_path()
                     .parent()

@@ -57,7 +57,7 @@ cd apps/desktop
 npm run check && npm run build
 ```
 
-Ranking starts in lexical mode. Enable **Semantic ranking** in Desktop Settings to prepare the selected MiniLM model. Builds use the local cache. See [CLI model preparation](docs/cli.md#semantic-ranking) for automation. On Windows, builds cache `onnxruntime.dll` under `%LOCALAPPDATA%\ablebase\onnxruntime\<ver>\`. Use `ORT_DYLIB_PATH` to supply an existing runtime.
+Ranking starts in lexical mode. Enable **Semantic ranking** in Desktop Settings to prepare the selected MiniLM model. Builds use the local cache. See [CLI model preparation](docs/cli.md#semantic-ranking) for automation. On Windows, builds cache `onnxruntime.dll` under `%LOCALAPPDATA%\ablebase-build-cache\onnxruntime\<ver>\`. Use `ORT_DYLIB_PATH` to supply an existing runtime.
 
 ## What's new (unreleased)
 

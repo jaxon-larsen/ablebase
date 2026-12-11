@@ -1,6 +1,7 @@
 //! Locate / download Microsoft's ONNX Runtime shared library for ort `load-dynamic`.
 //!
-//! Fixed install destination (matches `embed.rs`): `<cache>/ablebase/onnxruntime/<ORT_VERSION>/<lib>`
+//! Build cache (matches `embed.rs`): `<cache>/ablebase/onnxruntime/<ORT_VERSION>/<lib>`
+//! on Unix, or `<cache>/ablebase-build-cache/onnxruntime/<ORT_VERSION>/<lib>` on Windows,
 //! where `<cache>` is `%LOCALAPPDATA%`, else `$XDG_CACHE_HOME`, else `$HOME/.cache`. The runtime is
 //! installed there and nowhere else; it is never copied next to build outputs. After a successful
 //! install the downloaded `.nupkg` and the `extract/` scratch directory are deleted, and sibling
@@ -134,7 +135,12 @@ fn cache_dir() -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
         .unwrap_or_else(|| PathBuf::from(".ablebase"));
-    base.join("ablebase").join("onnxruntime").join(ORT_VERSION)
+    let app_dir = if cfg!(windows) {
+        "ablebase-build-cache"
+    } else {
+        "ablebase"
+    };
+    base.join(app_dir).join("onnxruntime").join(ORT_VERSION)
 }
 
 /// Remove download leftovers from the version directory and prune stale version directories

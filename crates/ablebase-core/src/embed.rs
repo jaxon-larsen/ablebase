@@ -124,11 +124,14 @@ fn cache_override() -> Option<PathBuf> {
 }
 
 fn dirs_cache() -> Option<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")
+    cache_base().map(|base| base.join("ablebase"))
+}
+
+fn cache_base() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
         .or_else(|| std::env::var_os("XDG_CACHE_HOME"))
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
-    Some(base.join("ablebase"))
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
 }
 
 /// `ABLEBASE_LEXICAL_ONLY` accepts (trimmed, case-insensitive) `1`, `true`, `on`, `yes`.
@@ -525,13 +528,19 @@ fn find_ort_dylib() -> Option<PathBuf> {
     }
 
     // Per-user cache populated by build.rs.
-    if let Some(base) = dirs_cache() {
-        if let Ok(entries) = std::fs::read_dir(base.join("onnxruntime")) {
-            let mut vers: Vec<_> = entries.flatten().map(|e| e.path()).collect();
-            vers.sort();
-            vers.reverse();
-            for dir in vers {
-                push_lib_candidates(&mut candidates, &dir);
+    if let Some(base) = cache_base() {
+        let roots: &[&str] = if cfg!(windows) {
+            &["ablebase-build-cache", "ablebase"]
+        } else {
+            &["ablebase"]
+        };
+        for root in roots {
+            if let Ok(entries) = fs::read_dir(base.join(root).join("onnxruntime")) {
+                let mut versions: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+                versions.sort_unstable();
+                for dir in versions.iter().rev() {
+                    push_lib_candidates(&mut candidates, dir);
+                }
             }
         }
     }

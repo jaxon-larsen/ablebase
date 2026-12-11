@@ -49,8 +49,8 @@ jobs:
         working-directory: apps/desktop
         run: npm ci
 
-      # ablebase-core/build.rs downloads ONNX Runtime into the cache and copies it to
-      # target/release. stage-ort.mjs (also run by tauri's beforeBuildCommand) copies it into
+      # ablebase-core/build.rs downloads ONNX Runtime into the build cache.
+      # stage-ort.mjs (also run by tauri's beforeBuildCommand) copies it into
       # src-tauri/resources/, which tauri.conf.json lists under bundle.resources.
       - name: Build ablebase-core (fetch ONNX Runtime)
         shell: bash
@@ -76,6 +76,7 @@ jobs:
             Download the artifact for your OS and install locally.
 
             Desktop installers ship ONNX Runtime in `resources/` when available at build time.
+            Windows builds keep their runtime cache outside the desktop install directory.
 
             CLI archives (`ablebase-cli-*`) include the ONNX Runtime shared library next to the
             `ablebase` binary when available. Ranking defaults to lexical. Enable semantic ranking
@@ -148,8 +149,11 @@ jobs:
           Copy-Item "target/release/${{ matrix.bin }}" $stage
           $dll = "target/release/onnxruntime.dll"
           if (-not (Test-Path $dll)) {
-            $dll = Get-ChildItem -Path "$env:LOCALAPPDATA/ablebase/onnxruntime" -Recurse -Filter onnxruntime.dll -ErrorAction SilentlyContinue |
-              Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+            foreach ($cache in 'ablebase-build-cache', 'ablebase') {
+              $dll = Get-ChildItem -LiteralPath "$env:LOCALAPPDATA/$cache/onnxruntime" -Recurse -File -Filter onnxruntime.dll -ErrorAction SilentlyContinue |
+                Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+              if ($dll) { break }
+            }
           }
           if ($dll -and (Test-Path $dll)) {
             Write-Host "Bundling ONNX Runtime: $dll"

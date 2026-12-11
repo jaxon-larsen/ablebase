@@ -109,7 +109,7 @@ When the embedder loads (`crates/ablebase-core/src/embed.rs`):
 |---|---|
 | `ABLEBASE_LEXICAL_ONLY=1` | Force lexical ranking even when the host preference or `ABLEBASE_SEMANTIC` enables embeddings |
 | `ABLEBASE_SEMANTIC=1` | Opt this process into semantic ranking without saving a host preference |
-| `ORT_DYLIB_PATH` | Explicit path to the ONNX Runtime shared library. The build script caches the NuGet runtime under `%LOCALAPPDATA%\ablebase\onnxruntime\<ver>\` on Windows and `<cache>/ablebase/onnxruntime/<ver>/` on Linux and macOS. Release CLI archives ship the runtime beside the binary. Desktop installers ship it in Tauri resources. |
+| `ORT_DYLIB_PATH` | Explicit path to the ONNX Runtime shared library. The build script caches the NuGet runtime under `%LOCALAPPDATA%\ablebase-build-cache\onnxruntime\<ver>\` on Windows and `<cache>/ablebase/onnxruntime/<ver>/` on Linux and macOS. Release CLI archives ship the runtime beside the binary. Desktop installers ship it in Tauri resources. |
 | `ABLEBASE_SKIP_ORT_DOWNLOAD=1` | Build-time only: never download ONNX Runtime in `build.rs` |
 | `HF_HOME`, `ABLEBASE_MODEL_CACHE`, `FASTEMBED_CACHE_DIR` | Override the MiniLM cache in this lookup order. The Windows default is `%LOCALAPPDATA%\ablebase\models\fastembed`. Ablebase only deletes managed model files from its default cache. |
 
