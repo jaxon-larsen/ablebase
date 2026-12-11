@@ -135,8 +135,20 @@ impl App {
             Command::LibraryExport(p) => self.library_export(&p),
             Command::LibraryImport(p) => self.library_import(&p),
             Command::LibraryRepair => self.library_repair(),
-            Command::EmbedPreflight => self.embed_preflight(),
+            Command::EmbedPreflight => self.prepare_embed_preflight()?.run(),
             Command::EmbedStatus => self.embed_status(),
+            Command::EmbedEnable => {
+                crate::embed::set_enabled(true)?;
+                self.embed_status()
+            }
+            Command::EmbedDisable => {
+                crate::embed::set_enabled(false)?;
+                self.embed_status()
+            }
+            Command::EmbedDelete => {
+                crate::embed::delete_cached_models().map_err(Error::InvalidParams)?;
+                self.embed_status()
+            }
             Command::Pack(_) | Command::Render(_) | Command::SiteExport(_) => {
                 Err(Error::UnknownCommand(
                     "pack/render/site.export require ablebase_build::handle_request".into(),
@@ -217,14 +229,9 @@ impl App {
         Ok(crate::embed::load_opts_from_scoring(&settings.scoring))
     }
 
-    fn embed_preflight(&self) -> Result<Value> {
-        let opts = self.embed_load_opts()?;
-        match crate::embed::preflight(&opts) {
-            Ok(info) => Ok(serde_json::to_value(info)?),
-            Err(e) => Err(Error::InvalidParams(format!(
-                "embedding preflight failed: {e}"
-            ))),
-        }
+    /// Snapshot the current model and opt-in before dispatching the long-running work.
+    pub fn prepare_embed_preflight(&self) -> Result<crate::embed::Preflight> {
+        Ok(crate::embed::Preflight::new(self.embed_load_opts()?))
     }
 
     fn embed_status(&self) -> Result<Value> {

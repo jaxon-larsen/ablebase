@@ -1,5 +1,6 @@
 use std::env;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,8 @@ use crate::error::{Error, Result};
 #[serde(default)]
 pub struct HostState {
     pub last_db_path: Option<String>,
+    pub semantic_ranking: bool,
+    pub(crate) semantic_generation: u64,
 }
 
 impl HostState {
@@ -21,18 +24,46 @@ impl HostState {
         serde_json::from_str(raw.trim_start_matches('\u{FEFF}')).unwrap_or_default()
     }
 
-    pub fn save_to(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| Error::Internal(format!("create state dir: {e}")))?;
-            }
-        }
-        let json =
-            serde_json::to_string_pretty(self).map_err(|e| Error::Internal(e.to_string()))?;
-        fs::write(path, json)
-            .map_err(|e| Error::Internal(format!("write {}: {e}", path.display())))?;
+    fn update(path: &Path, edit: impl FnOnce(&mut Self)) -> Result<()> {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let io_error = |e| Error::Internal(format!("update {}: {e}", path.display()));
+        fs::create_dir_all(parent).map_err(io_error)?;
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path.with_extension("lock"))
+            .map_err(io_error)?;
+        fs2::FileExt::lock_exclusive(&lock).map_err(io_error)?;
+        let mut state = match fs::read_to_string(path) {
+            Ok(raw) => serde_json::from_str(raw.trim_start_matches('\u{FEFF}'))
+                .map_err(|e| Error::Internal(format!("read {}: {e}", path.display())))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(e) => return Err(io_error(e)),
+        };
+        edit(&mut state);
+        let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(io_error)?;
+        temp.write_all(&serde_json::to_vec_pretty(&state)?)
+            .and_then(|()| temp.as_file().sync_all())
+            .map_err(io_error)?;
+        temp.persist(path).map_err(|e| io_error(e.error))?;
         Ok(())
+    }
+
+    pub(crate) fn save_semantic_ranking(enabled: bool) -> Result<()> {
+        Self::save_semantic_ranking_to(&app_state_path(), enabled)
+    }
+
+    fn save_semantic_ranking_to(path: &Path, enabled: bool) -> Result<()> {
+        Self::update(path, |state| {
+            state.semantic_ranking = enabled;
+            if !enabled {
+                state.semantic_generation = state.semantic_generation.wrapping_add(1);
+            }
+        })
     }
 
     /// Return `last_db_path` only if it still exists on disk.
@@ -61,9 +92,9 @@ impl HostState {
 
     pub fn save_last_db_path_to(state_path: &Path, db_path: &Path) -> Result<()> {
         let abs = absolutize_path(db_path);
-        let mut state = Self::load_from(state_path);
-        state.last_db_path = Some(abs.to_string_lossy().into_owned());
-        state.save_to(state_path)
+        Self::update(state_path, |state| {
+            state.last_db_path = Some(abs.to_string_lossy().into_owned());
+        })
     }
 }
 
@@ -114,7 +145,14 @@ pub fn app_data_db_path() -> PathBuf {
 
 /// Platform local-app-data host state path (e.g. `%LOCALAPPDATA%\ablebase\state.json`).
 pub fn app_state_path() -> PathBuf {
-    dirs::data_local_dir()
+    #[cfg(windows)]
+    let local_data = env::var_os("LOCALAPPDATA")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(dirs::data_local_dir);
+    #[cfg(not(windows))]
+    let local_data = dirs::data_local_dir();
+    local_data
         .unwrap_or_else(|| PathBuf::from("."))
         .join("ablebase")
         .join("state.json")
@@ -191,11 +229,19 @@ mod tests {
         fs::write(&db_path, b"").unwrap();
 
         HostState::save_last_db_path_to(&state_path, &db_path).unwrap();
+        assert!(!HostState::load_from(&state_path).semantic_ranking);
+        HostState::save_semantic_ranking_to(&state_path, true).unwrap();
         let loaded = HostState::load_last_db_path_from(&state_path).unwrap();
         assert_eq!(
             fs::canonicalize(&loaded).unwrap(),
             fs::canonicalize(&db_path).unwrap()
         );
+        HostState::save_last_db_path_to(&state_path, &db_path).unwrap();
+        assert!(HostState::load_from(&state_path).semantic_ranking);
+        HostState::save_semantic_ranking_to(&state_path, false).unwrap();
+        let state = HostState::load_from(&state_path);
+        assert!(!state.semantic_ranking);
+        assert_eq!(state.semantic_generation, 1);
 
         fs::remove_file(&db_path).unwrap();
         assert!(HostState::load_last_db_path_from(&state_path).is_none());

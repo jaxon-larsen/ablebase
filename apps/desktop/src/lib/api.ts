@@ -288,8 +288,6 @@ export async function getSettings(): Promise<LibrarySettings> {
 }
 
 export async function saveSettings(settings: LibrarySettings): Promise<LibrarySettings> {
-  // Model / checksum may have changed: re-run preflight before the next tailored build.
-  preflightPromise = null;
   return api<LibrarySettings>("settings.set", { settings });
 }
 
@@ -297,41 +295,36 @@ export type EmbedderInfo = {
   model_id: string;
   checksum: string;
   cache_dir: string;
-  /** Weights are present in the model cache (not necessarily loaded yet). */
-  cached?: boolean;
+  /** All files for the selected model are present. */
+  cached: boolean;
   /** A SHA-256 pin applies to this model. */
   pinned?: boolean;
   ready: boolean;
+  saved_enabled: boolean;
+  enabled: boolean;
+  override_reason: string | null;
+  model_bytes: number;
+  can_delete: boolean;
   error?: string;
 };
 
 export const EMBEDDING_MODELS = ["all-MiniLM-L6-v2-q", "all-MiniLM-L6-v2", "all-MiniLM-L12-v2"] as const;
 
-let preflightPromise: Promise<EmbedderInfo> | null = null;
-
-/** Downloads / loads the ranking model. `embed.status` never does; call this first. */
+/** Explicitly prepare the saved model, downloading missing files if needed. */
 export async function embedPreflight(): Promise<EmbedderInfo> {
   return api<EmbedderInfo>("embed.preflight");
 }
 
-/**
- * Run `embed.preflight` once per session (and again after settings change or a failure) before
- * the first tailored pack / score, so scoring never triggers a surprise model download mid-build.
- */
-export function ensureEmbedPreflight(): Promise<EmbedderInfo> {
-  if (!preflightPromise) {
-    const run = embedPreflight();
-    preflightPromise = run;
-    run.then(
-      (info) => {
-        if (!info.ready && preflightPromise === run) preflightPromise = null;
-      },
-      () => {
-        if (preflightPromise === run) preflightPromise = null;
-      },
-    );
-  }
-  return preflightPromise;
+export function embedEnable(): Promise<EmbedderInfo> {
+  return api<EmbedderInfo>("embed.enable");
+}
+
+export function embedDisable(): Promise<EmbedderInfo> {
+  return api<EmbedderInfo>("embed.disable");
+}
+
+export function embedDelete(): Promise<EmbedderInfo> {
+  return api<EmbedderInfo>("embed.delete");
 }
 
 /** Report cache / pin / ready state only; never downloads or loads the model. */

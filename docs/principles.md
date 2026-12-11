@@ -28,11 +28,11 @@ Before adding behavior, ask what could be drastically simplified in the app — 
 
 ## 4. Match lexically; a person (or Accept-all) decides
 
-Matching is lexical (vocabulary plus flags) and proposes a skill set. A person or Accept-all fixes it at confirm, and pack uses the confirmed set. Embeddings rank bullets and evidence only after confirm. If they can't load, the build falls back to lexical-only and says so loudly. Build is match → confirm → pack, on one path both UIs call.
+Matching is lexical (vocabulary plus flags) and proposes a skill set. A person or Accept-all fixes it at confirm, and pack uses the confirmed set. Opt-in embeddings rank bullets and evidence only after confirm. Explicit model preparation handles downloads. A build with semantic ranking enabled falls back to lexical ranking with a warning if its local model fails. Build is match → confirm → pack, on one path both UIs call.
 
 **Why:** A small embedding model can't reliably tell apart senses of a short word like “Go,” so it shouldn't decide skill identity. Fixing a wrong match by hand is cheaper and easier to maintain than engine rules that try to make it right.
 
-**This means:** No embedding scores decide the match proposal, and no per-term special cases. Bots use the same explicit Accept-all (`--accept-matches` or equivalent) and fix things with `selection.patch` afterward. Missing embeddings produce a visible lexical-only warning, never a silent hybrid or a hard failure.
+**This means:** No embedding scores decide the match proposal, and no per-term special cases. Bots use the same explicit Accept-all (`--accept-matches` or equivalent) and fix things with `selection.patch` afterward. Lexical ranking is the default. Missing embeddings produce a visible fallback warning when semantic ranking is enabled.
 
 ## 5. Desktop and CLI share one contract
 
@@ -56,7 +56,7 @@ Do not quietly rewrite libraries, skip inputs, or pretend a tailored ranking or 
 
 **Why:** Silent fallbacks and silent settings rewrites make results differ across machines and hide bugs.
 
-**This means:** `settings.get` does not rewrite on read (migrate once on open, or surface a dirty/migration state). Do not silently skip empty job listings. When embeddings cannot load for a tailored build, warn and continue with the same fallback in Desktop and CLI — do not fail closed in one UI and quietly continue in the other. Do not invent a tailored rank when lexical fit is near zero.
+**This means:** `settings.get` does not rewrite on read (migrate once on open, or surface a dirty/migration state). Do not silently skip empty job listings. If semantic ranking is enabled and embeddings cannot load for a tailored build, warn and continue with the same fallback in Desktop and CLI. Do not invent a tailored rank when lexical fit is near zero.
 
 ## 8. Absolute scores and a lexical fit gate
 

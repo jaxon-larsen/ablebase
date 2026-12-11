@@ -86,6 +86,20 @@ Opening a library never rewrites stored setting values. Only the `settings_versi
 
 `site.export` writes the library snapshot to the supplied `.json` path or to `src/data/ablebase.json` under a supplied site directory. `include_excluded` includes records and bullets marked `exclude_from_portfolio`. Optional resume destinations render existing selections to local files. The consuming website owns publishing and deployment.
 
+### Semantic ranking
+
+Ranking starts in lexical mode. Run `embed.enable` to save the host opt-in, then run `embed.preflight` to prepare the current library's selected model. To opt in for a single process, set `ABLEBASE_SEMANTIC=1` when invoking `embed.preflight`, `score`, or `pack`. `ABLEBASE_LEXICAL_ONLY=1` takes precedence over both forms of opt-in. Only `embed.preflight` can download model files.
+
+These JSON commands take empty `params` and return model status on success.
+
+| Command | Behavior |
+|---|---|
+| `embed.status` | Read the effective `enabled` state, `saved_enabled` preference, and any `override_reason`. `cached` indicates a complete model snapshot. `ready` indicates a verified model loaded in this process. |
+| `embed.enable` | Save the host opt-in. Run `embed.preflight` separately to prepare the model. |
+| `embed.preflight` | Download missing files and verify the model. If a complete snapshot in the default cache fails to load, retry fetches a fresh copy and verifies it before replacing the old files. Replace invalid files in a custom cache yourself. An error keeps the saved preference. |
+| `embed.disable` | Save the host opt-out and invalidate any ongoing preparation. |
+| `embed.delete` | Delete managed model files while semantic ranking is effectively off. `can_delete` describes cache ownership and ranking state, and `model_bytes` counts managed files. If preparation holds the cache lock, retry after it finishes. |
+
 ### Entity & Link CRUD
 
 Kinds: `experience`, `education`, `project`, `skill`, `award`, `certification`, `class`, `publication`, `bullet`, `profile`.
@@ -127,7 +141,7 @@ Entity JSON uses [schema.md](schema.md) field names in snake_case with friendly 
 Notes:
 - `pack` always re-scores (`scored: true`), defaults `selection_id` to `selection/{job_id}` (`selection/job/general` for `general: true`), preserves existing `presentation` when overwriting, and runs bounded PDF fitting when `file_kind != "docx"`. Evidence / duplicate / course gates always apply. `rules.max_skills_per_heading` (when set) and the umbrella cap (when `umbrella_clouds` is non-empty) also always gate. `general: true` defaults `enforce_rules=false` (advisory validate) unless `--enforce-rules` is passed; `--no-rules` forces the same non-strict packing. Neither relaxes pack gates.
 - Pack/build reports include `warnings` (string[], omitted when empty), e.g. when fewer than `presentation.min_skills` skills could be printed after the `min_skills` top-up, or when embeddings could not load and evidence was ranked lexical-only ([scoring.md](scoring.md)). Scoring warnings come first.
-- JSON also exposes `embed.preflight` / `embed.status` (model readiness) and `job.load` returns `skipped` / `skipped_count` for empty-JD listings under `--all`.
+- `job.load` returns `skipped` / `skipped_count` for empty-JD listings under `--all`.
 - Build/pack reports include `omitted_required_skills` (post-fit in `BuildReport`), plus `embedding_model` and `embedding_checksum` when embeddings ran.
 - `resume.edit` with `scope: "once"` updates `selection.presentation_json` (or `label`); `scope: "library"` requires `confirm_library: true` (`--confirm-library`), logs a `library_revision` entry, updates the evidence row, and clears conflicting one-time text overrides. Valid `field` values: `text`, `name`, `skill_category`, `show_project_type`, `section_order`, `bullet_order` / `entity_order` (`once`; `value` is an ID array or `text` a JSON array, `[]` restores default order; inferred from `target: "bullet_order"` / `"entity_order"`), `hidden`, `unhide` (`once`), `field_override` / `clear_field_override` (`once`; `target` is `education/<id>/graduation`, `text` is the display value), `density` (`once`), `file_kind` (`once`), `label` (`once`). `field_override` accepts only education graduation today; other per-resume field overrides are not supported.
 - `bullet_order` lists bullet refs to print first within their entry; `entity_order` lists entity or skill ids to print first within their section (skills: within their heading). Unlisted items follow in the default order (bullets: library position; experience: most recent first; projects / publications: newest date first; classes: course code; skills: pack order). Overrides live in `presentation` and survive re-packing.

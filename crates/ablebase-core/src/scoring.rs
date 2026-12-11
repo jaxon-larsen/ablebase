@@ -519,12 +519,13 @@ fn score_text(db: &Db, jd: &str, confirmed: Option<&HashSet<String>>) -> Result<
     let mut skill_scores = normalize_map(skill_raw);
 
     let mut warnings: Vec<String> = Vec::new();
-    let (engine, embedding_model, embedding_checksum, fit_extra) = if crate::embed::lexical_only() {
+    let semantic_enabled = crate::embed::embeddings_allowed();
+    let (engine, embedding_model, embedding_checksum, fit_extra) = if !semantic_enabled {
         (
             "local-heuristic".to_string(),
             None,
             None,
-            " Lexical-only (ABLEBASE_LEXICAL_ONLY).".to_string(),
+            " Lexical ranking active.".to_string(),
         )
     } else {
         // Blend into copies so a mid-run failure cannot leave half-blended scores behind.

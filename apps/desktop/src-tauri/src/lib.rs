@@ -103,22 +103,35 @@ fn import_library_zip(
 }
 
 #[tauri::command]
-fn api(
+async fn api(
     state: tauri::State<'_, Arc<AppState>>,
     command: String,
     params: Value,
 ) -> Result<Value, String> {
-    with_app(&state, |h| {
-        ablebase_build::handle_request(
-            &mut h.app,
-            Request {
-                schema_version: SCHEMA_VERSION,
-                id: None,
-                command,
-                params,
-            },
-        )
+    if command == "embed.preflight" {
+        let preflight = with_app(&state, |h| h.app.prepare_embed_preflight())?;
+        return tauri::async_runtime::spawn_blocking(move || {
+            preflight.run().map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    let state = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        with_app(&state, |h| {
+            ablebase_build::handle_request(
+                &mut h.app,
+                Request {
+                    schema_version: SCHEMA_VERSION,
+                    id: None,
+                    command,
+                    params,
+                },
+            )
+        })
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

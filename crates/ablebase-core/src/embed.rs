@@ -1,11 +1,17 @@
 //! Local embeddings for hybrid selection scoring.
-//! Default: quantized all-MiniLM-L6-v2 (lazy-downloaded). See docs/scoring.md.
+//! Opt-in MiniLM ranking. Only explicit preflight may download model files.
 
+use std::fs::{self, File, Metadata, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
-use fastembed::{EmbeddingModel, TextEmbedding, TextInitOptions};
+use fastembed::{
+    EmbeddingModel, InitOptionsUserDefined, ModelInfo, TextEmbedding, TokenizerFiles,
+    UserDefinedEmbeddingModel,
+};
 use serde::Serialize;
+
+use crate::config::{app_state_path, HostState};
 
 const BATCH: usize = 32;
 
@@ -26,7 +32,7 @@ pub struct EmbedderInfo {
     /// SHA-256 (hex) of the loaded ONNX weights, or `unknown` / empty when not loaded.
     pub checksum: String,
     pub cache_dir: String,
-    /// Weights are present in the model cache (not necessarily loaded in this process).
+    /// All files for the selected model are present, but have not necessarily been verified.
     #[serde(default)]
     pub cached: bool,
     /// A SHA-256 pin applies to this model (built-in for the default, or user-set).
@@ -34,6 +40,11 @@ pub struct EmbedderInfo {
     pub pinned: bool,
     /// Model is loaded in this process and verified.
     pub ready: bool,
+    pub saved_enabled: bool,
+    pub enabled: bool,
+    pub override_reason: Option<&'static str>,
+    pub model_bytes: u64,
+    pub can_delete: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -42,8 +53,6 @@ pub struct Embedder {
     model: Mutex<TextEmbedding>,
     model_id: String,
     checksum: String,
-    cache_dir: PathBuf,
-    pinned: bool,
 }
 
 impl Embedder {
@@ -53,18 +62,6 @@ impl Embedder {
 
     pub fn checksum(&self) -> &str {
         &self.checksum
-    }
-
-    pub fn info(&self) -> EmbedderInfo {
-        EmbedderInfo {
-            model_id: self.model_id.clone(),
-            checksum: self.checksum.clone(),
-            cache_dir: self.cache_dir.display().to_string(),
-            cached: true,
-            pinned: self.pinned,
-            ready: true,
-            error: None,
-        }
     }
 
     pub fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
@@ -111,16 +108,19 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
 }
 
 pub fn cache_dir() -> PathBuf {
-    if let Ok(p) = std::env::var("ABLEBASE_MODEL_CACHE") {
-        return PathBuf::from(p);
-    }
-    if let Ok(p) = std::env::var("FASTEMBED_CACHE_DIR") {
-        return PathBuf::from(p);
-    }
-    dirs_cache()
-        .unwrap_or_else(|| PathBuf::from(".ablebase"))
-        .join("models")
-        .join("fastembed")
+    cache_override().unwrap_or_else(|| {
+        dirs_cache()
+            .unwrap_or_else(|| PathBuf::from(".ablebase"))
+            .join("models")
+            .join("fastembed")
+    })
+}
+
+fn cache_override() -> Option<PathBuf> {
+    ["HF_HOME", "ABLEBASE_MODEL_CACHE", "FASTEMBED_CACHE_DIR"]
+        .into_iter()
+        .find_map(std::env::var_os)
+        .map(PathBuf::from)
 }
 
 fn dirs_cache() -> Option<PathBuf> {
@@ -132,8 +132,8 @@ fn dirs_cache() -> Option<PathBuf> {
 }
 
 /// `ABLEBASE_LEXICAL_ONLY` accepts (trimmed, case-insensitive) `1`, `true`, `on`, `yes`.
-pub fn lexical_only() -> bool {
-    std::env::var("ABLEBASE_LEXICAL_ONLY")
+fn env_flag(name: &str) -> bool {
+    std::env::var(name)
         .map(|v| is_truthy_flag(&v))
         .unwrap_or(false)
 }
@@ -143,6 +143,50 @@ fn is_truthy_flag(raw: &str) -> bool {
         raw.trim().to_ascii_lowercase().as_str(),
         "1" | "true" | "on" | "yes"
     )
+}
+
+#[derive(Clone, Copy)]
+struct Policy {
+    saved_enabled: bool,
+    enabled: bool,
+    override_reason: Option<&'static str>,
+    generation: u64,
+}
+
+impl Policy {
+    fn new(host: HostState, lexical_only: bool, semantic_override: bool) -> Self {
+        Self {
+            saved_enabled: host.semantic_ranking,
+            enabled: !lexical_only && (semantic_override || host.semantic_ranking),
+            override_reason: if lexical_only {
+                Some("ABLEBASE_LEXICAL_ONLY")
+            } else if semantic_override {
+                Some("ABLEBASE_SEMANTIC")
+            } else {
+                None
+            },
+            generation: host.semantic_generation,
+        }
+    }
+}
+
+fn policy() -> Policy {
+    let host = HostState::load_from(&app_state_path());
+    let mut policy = Policy::new(
+        host,
+        env_flag("ABLEBASE_LEXICAL_ONLY"),
+        env_flag("ABLEBASE_SEMANTIC"),
+    );
+    // Integration tests in other crates can opt in without writing real host state.
+    if let Some(enabled) = crate::test_env::embedding_override() {
+        policy.enabled = enabled;
+        policy.override_reason = None;
+    }
+    policy
+}
+
+pub fn embeddings_allowed() -> bool {
+    policy().enabled
 }
 
 #[derive(Debug, Clone, Default)]
@@ -285,106 +329,140 @@ impl Sha256Hasher {
     }
 }
 
-/// Hex SHA-256 of a file's contents.
-fn sha256_hex(path: &Path) -> Result<String, String> {
-    use std::io::Read;
-    let mut f = std::fs::File::open(path)
-        .map_err(|e| format!("open model file {}: {e}", path.display()))?;
+fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256Hasher::new();
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = f
-            .read(&mut buf)
-            .map_err(|e| format!("read model file {}: {e}", path.display()))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(hasher.finalize_hex())
+    hasher.update(bytes);
+    hasher.finalize_hex()
 }
 
-/// HF cache folder (under the fastembed cache dir) and ONNX file for an allowlisted model.
-///
-/// Must mirror fastembed's `ModelInfo` (`model_code` / `model_file`) for the same models.
-struct ModelCacheSpec {
-    folder: &'static str,
-    file: &'static str,
+const TOKENIZER_FILES: [&str; 4] = [
+    "tokenizer.json",
+    "config.json",
+    "special_tokens_map.json",
+    "tokenizer_config.json",
+];
+
+fn cache_folder(info: &ModelInfo<EmbeddingModel>) -> String {
+    format!("models--{}", info.model_code.replace('/', "--"))
 }
 
-fn model_cache_spec(display_id: &str) -> Option<ModelCacheSpec> {
-    match display_id {
-        // Xenova/all-MiniLM-L6-v2, onnx/model_quantized.onnx
-        DEFAULT_MODEL_ID => Some(ModelCacheSpec {
-            folder: "models--Xenova--all-MiniLM-L6-v2",
-            file: "onnx/model_quantized.onnx",
-        }),
-        // fastembed uses Qdrant/all-MiniLM-L6-v2-onnx (model.onnx) for the full-precision L6.
-        "all-MiniLM-L6-v2" => Some(ModelCacheSpec {
-            folder: "models--Qdrant--all-MiniLM-L6-v2-onnx",
-            file: "model.onnx",
-        }),
-        // Xenova/all-MiniLM-L12-v2, onnx/model.onnx
-        "all-MiniLM-L12-v2" => Some(ModelCacheSpec {
-            folder: "models--Xenova--all-MiniLM-L12-v2",
-            file: "onnx/model.onnx",
-        }),
-        _ => None,
-    }
+fn model_files(info: &ModelInfo<EmbeddingModel>) -> impl Iterator<Item = &str> {
+    std::iter::once(info.model_file.as_str())
+        .chain(TOKENIZER_FILES)
+        .chain(info.additional_files.iter().map(String::as_str))
 }
 
-/// Locate the ONNX weights for `model_display_id` inside the HF-style cache
-/// (`<cache>/<folder>/snapshots/<rev>/<file>`, usually a link into `blobs/`).
-fn find_model_blob(cache: &Path, model_display_id: &str) -> Option<PathBuf> {
-    let spec = model_cache_spec(model_display_id)?;
-    let root = cache.join(spec.folder);
+/// Find a single complete Hub snapshot, including the tokenizer and any ONNX sidecar files.
+fn cached_snapshot(cache: &Path, info: &ModelInfo<EmbeddingModel>) -> Option<PathBuf> {
+    let root = cache.join(cache_folder(info));
     let snapshots = root.join("snapshots");
-
-    // Prefer the revision named by refs/main, then any snapshot containing the file.
-    if let Ok(rev) = std::fs::read_to_string(root.join("refs").join("main")) {
-        let p = snapshots.join(rev.trim()).join(spec.file);
-        if p.is_file() {
-            return Some(p);
+    let complete = |dir: &Path| model_files(info).all(|file| dir.join(file).is_file());
+    if let Ok(revision) = fs::read_to_string(root.join("refs/main")) {
+        let mut parts = Path::new(revision.trim()).components();
+        if let (Some(std::path::Component::Normal(name)), None) = (parts.next(), parts.next()) {
+            let dir = snapshots.join(name);
+            if complete(&dir) {
+                return Some(dir);
+            }
         }
     }
-    let mut revs: Vec<PathBuf> = std::fs::read_dir(&snapshots)
+    let mut dirs: Vec<_> = fs::read_dir(snapshots)
         .ok()?
         .flatten()
-        .map(|e| e.path())
+        .map(|entry| entry.path())
         .collect();
-    revs.sort();
-    revs.into_iter()
-        .map(|dir| dir.join(spec.file))
-        .find(|p| p.is_file())
+    dirs.sort_unstable();
+    dirs.into_iter().rev().find(|dir| complete(dir))
 }
 
+/// Writers lock the cache during preparation and deletion. Scoring only reads it.
+fn lock_cache(cache: &Path) -> Result<File, String> {
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(cache.join(".ablebase.lock"))
+        .map_err(|e| format!("open model cache lock: {e}"))?;
+    fs2::FileExt::try_lock_exclusive(&lock).map_err(|e| {
+        if e.raw_os_error() == fs2::lock_contended_error().raw_os_error() {
+            "Model download or preparation in progress. Try again when it finishes.".into()
+        } else {
+            format!("lock model cache: {e}")
+        }
+    })?;
+    Ok(lock)
+}
+
+fn is_redirect(metadata: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    metadata.is_symlink()
+}
+
+fn is_managed_directory(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !is_redirect(&m))
+}
+
+fn managed_model_dirs(cache: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    ALLOWLISTED_MODELS
+        .iter()
+        .filter_map(|id| {
+            let model = map_model_id(id).ok()?;
+            let info = TextEmbedding::get_model_info(&model).ok()?;
+            Some(cache.join(cache_folder(info)))
+        })
+        .filter(|dir| is_managed_directory(dir))
+}
+
+fn directory_bytes(path: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| fs::symlink_metadata(entry.path()).ok().map(|m| (entry, m)))
+        .filter(|(_, metadata)| !is_redirect(metadata))
+        .map(|(entry, metadata)| {
+            if metadata.is_dir() {
+                directory_bytes(&entry.path())
+            } else {
+                metadata.len()
+            }
+        })
+        .sum()
+}
+
+#[derive(Default)]
 struct GlobalState {
-    embedder: Option<Embedder>,
+    embedder: Option<Arc<Embedder>>,
     loaded_key: String,
+    generation: u64,
 }
 
 fn global_state() -> &'static RwLock<GlobalState> {
     static CELL: std::sync::OnceLock<RwLock<GlobalState>> = std::sync::OnceLock::new();
-    CELL.get_or_init(|| {
-        RwLock::new(GlobalState {
-            embedder: None,
-            loaded_key: String::new(),
-        })
-    })
+    CELL.get_or_init(|| RwLock::new(GlobalState::default()))
 }
 
-fn load_key(opts: &EmbedLoadOptions) -> String {
-    format!(
-        "id:{}|sum:{}",
-        opts.model_id
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(DEFAULT_MODEL_ID),
-        opts.expect_checksum
-            .as_deref()
-            .map(|s| s.trim().to_ascii_lowercase())
-            .unwrap_or_default()
-    )
+fn expected_checksum<'a>(opts: &'a EmbedLoadOptions, display_id: &str) -> Option<&'a str> {
+    opts.expect_checksum
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| (display_id == DEFAULT_MODEL_ID).then_some(DEFAULT_MODEL_CHECKSUM))
+}
+
+fn load_key(opts: &EmbedLoadOptions, cache: &Path) -> String {
+    let id = display_model_id(opts);
+    let checksum = expected_checksum(opts, &id)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    format!("id:{id}|sum:{checksum}|cache:{}", cache.display())
 }
 
 /// Platform file names for the ONNX Runtime shared library.
@@ -504,150 +582,280 @@ fn map_model_id(id: &str) -> Result<EmbeddingModel, String> {
     }
 }
 
-fn load_with_options(opts: &EmbedLoadOptions) -> Result<Embedder, String> {
-    ensure_ort_dylib();
-    let cache = cache_dir();
-    std::fs::create_dir_all(&cache).map_err(|e| format!("create model cache: {e}"))?;
-
-    let model_id = opts
-        .model_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_MODEL_ID)
-        .to_string();
-    let emb_model = map_model_id(&model_id)?;
-    let display_id = match emb_model {
-        EmbeddingModel::AllMiniLML6V2Q => DEFAULT_MODEL_ID,
-        EmbeddingModel::AllMiniLML6V2 => "all-MiniLM-L6-v2",
-        EmbeddingModel::AllMiniLML12V2 => "all-MiniLM-L12-v2",
-        _ => model_id.as_str(),
+fn download_files(cache: &Path, info: &ModelInfo<EmbeddingModel>) -> Result<(), String> {
+    let mut builder =
+        hf_hub::api::sync::ApiBuilder::from_cache(hf_hub::Cache::new(cache.to_owned()))
+            .with_progress(false);
+    if let Ok(endpoint) = std::env::var("HF_ENDPOINT") {
+        builder = builder.with_endpoint(endpoint);
     }
-    .to_string();
-
-    let init = TextInitOptions::new(emb_model)
-        .with_cache_dir(cache.clone())
-        .with_show_download_progress(true)
-        .with_intra_threads(2);
-    let model = TextEmbedding::try_new(init).map_err(|e| e.to_string())?;
-
-    let expect = opts
-        .expect_checksum
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| (display_id == DEFAULT_MODEL_ID).then_some(DEFAULT_MODEL_CHECKSUM));
-
-    // Always hash the file contents; never trust blob file names.
-    let checksum = match find_model_blob(&cache, &display_id) {
-        Some(path) => sha256_hex(&path)?,
-        None => {
-            if let Some(expected) = expect {
-                return Err(format!(
-                    "embedding model blob for '{display_id}' not found under {}; cannot verify checksum (expected {expected})",
-                    cache.display()
-                ));
-            }
-            "unknown".into()
+    if let Ok(token) = std::env::var("HF_TOKEN") {
+        let token = token.trim();
+        if !token.is_empty() {
+            builder = builder.with_token(Some(token.to_owned()));
         }
-    };
+    }
+    let repo = builder
+        .build()
+        .map_err(|e| e.to_string())?
+        .model(info.model_code.clone());
+    for file in model_files(info) {
+        repo.get(file)
+            .map_err(|e| format!("download {file}: {e}"))?;
+    }
+    Ok(())
+}
 
-    if let Some(expected) = expect {
+fn load_snapshot(
+    snapshot: &Path,
+    opts: &EmbedLoadOptions,
+    model_info: &ModelInfo<EmbeddingModel>,
+) -> Result<Embedder, String> {
+    let read = |name: &str| {
+        fs::read(snapshot.join(name)).map_err(|e| format!("read model file {name}: {e}"))
+    };
+    let weights = read(&model_info.model_file)?;
+    let checksum = sha256_hex(&weights);
+    let model_id = display_model_id(opts);
+    if let Some(expected) = expected_checksum(opts, &model_id) {
         if !checksum.eq_ignore_ascii_case(expected) {
             return Err(format!(
                 "embedding model checksum mismatch: got {checksum}, expected {expected}"
             ));
         }
     }
-
+    let [tokenizer, config, special_tokens, tokenizer_config] = TOKENIZER_FILES;
+    let tokenizer_files = TokenizerFiles {
+        tokenizer_file: read(tokenizer)?,
+        config_file: read(config)?,
+        special_tokens_map_file: read(special_tokens)?,
+        tokenizer_config_file: read(tokenizer_config)?,
+    };
+    let mut model = UserDefinedEmbeddingModel::new(weights, tokenizer_files)
+        .with_quantization(TextEmbedding::get_quantization_mode(&model_info.model));
+    model.pooling = TextEmbedding::get_default_pooling_method(&model_info.model);
+    model.output_key = model_info.output_key.clone();
+    for file in &model_info.additional_files {
+        model = model.with_external_initializer(file.clone(), read(file)?);
+    }
+    ensure_ort_dylib();
+    let model = TextEmbedding::try_new_from_user_defined(
+        model,
+        InitOptionsUserDefined::new().with_intra_threads(2),
+    )
+    .map_err(|e| e.to_string())?;
     Ok(Embedder {
         model: Mutex::new(model),
-        model_id: display_id,
+        model_id,
         checksum,
-        cache_dir: cache,
-        pinned: expect.is_some(),
     })
 }
 
-/// Load (or reload) the global embedder. Retries after prior failures.
-pub fn ensure_global(opts: &EmbedLoadOptions) -> Result<(), String> {
-    if lexical_only() {
-        return Err("ABLEBASE_LEXICAL_ONLY is set".into());
-    }
-    let key = load_key(opts);
-    {
-        let state = global_state()
-            .read()
-            .map_err(|_| "embedder state lock poisoned".to_string())?;
-        if state.embedder.is_some() && state.loaded_key == key {
-            return Ok(());
-        }
-    }
-    match load_with_options(opts) {
-        Ok(e) => {
-            eprintln!(
-                "ablebase: loaded {} embeddings from {}",
-                e.model_id(),
-                e.cache_dir.display()
-            );
-            let mut state = global_state()
-                .write()
-                .map_err(|_| "embedder state lock poisoned".to_string())?;
-            state.loaded_key = key;
-            state.embedder = Some(e);
-            Ok(())
-        }
-        Err(err) => {
-            let mut state = global_state()
-                .write()
-                .map_err(|_| "embedder state lock poisoned".to_string())?;
-            state.loaded_key.clear();
-            state.embedder = None;
-            Err(err)
-        }
-    }
-}
-
-/// Current embedder if loaded. Does not attempt load.
-pub fn peek_global() -> Option<EmbedderInfo> {
+fn loaded_model(key: &str, generation: u64) -> Option<Arc<Embedder>> {
     let state = global_state().read().ok()?;
-    state.embedder.as_ref().map(|e| e.info())
-}
-
-fn peek_global_for(opts: &EmbedLoadOptions) -> Option<EmbedderInfo> {
-    let key = load_key(opts);
-    let state = global_state().read().ok()?;
-    if state.loaded_key == key {
-        state.embedder.as_ref().map(|e| e.info())
+    if state.loaded_key == key && state.generation == generation {
+        state.embedder.clone()
     } else {
         None
     }
 }
 
-/// Load with default options if needed, then borrow the embedder via callback.
+fn check_policy(admitted: Policy, current: Policy) -> Result<(), String> {
+    if admitted.generation != current.generation {
+        Err("Semantic ranking was disabled during model preparation.".into())
+    } else if !admitted.enabled || !current.enabled {
+        Err(match current.override_reason {
+            Some(flag) => format!("{flag} disables semantic ranking."),
+            None => "Semantic ranking is disabled. Enable it before preparing a model.".into(),
+        })
+    } else {
+        Ok(())
+    }
+}
+
+fn prepare_snapshot(
+    cache: &Path,
+    opts: &EmbedLoadOptions,
+    info: &ModelInfo<EmbeddingModel>,
+    admitted: Policy,
+    cached_error: Option<String>,
+) -> Result<Embedder, String> {
+    if let Some(reason) = &cached_error {
+        if cache_override().is_some() {
+            return Err(format!(
+                "{reason}. Replace the model files in the custom cache, or use Ablebase's default cache to repair them."
+            ));
+        }
+        let repo = cache.join(cache_folder(info));
+        if !is_managed_directory(cache) || !is_managed_directory(&repo) {
+            return Err(format!(
+                "{reason}. The model cache points outside an Ablebase-managed directory."
+            ));
+        }
+    }
+
+    fs::create_dir_all(cache).map_err(|e| format!("create model cache: {e}"))?;
+    let _lock = lock_cache(cache)?;
+    check_policy(admitted, policy())?;
+    // Another process may have finished preparing the model before we acquired the lock.
+    let cached_error = if let Some(snapshot) = cached_snapshot(cache, info) {
+        match load_snapshot(&snapshot, opts, info) {
+            Ok(model) => return Ok(model),
+            Err(reason) => Some(reason),
+        }
+    } else {
+        cached_error
+    };
+
+    if let Some(reason) = cached_error {
+        return repair_snapshot(cache, opts, info, admitted).map_err(|error| {
+            format!("Cached model could not load: {reason}. Repair failed: {error}")
+        });
+    }
+    let download = download_files(cache, info);
+    check_policy(admitted, policy())?;
+    download?;
+    let snapshot = cached_snapshot(cache, info)
+        .ok_or_else(|| "The download did not produce a complete model snapshot.".to_owned())?;
+    load_snapshot(&snapshot, opts, info)
+}
+
+fn repair_snapshot(
+    cache: &Path,
+    opts: &EmbedLoadOptions,
+    info: &ModelInfo<EmbeddingModel>,
+    admitted: Policy,
+) -> Result<Embedder, String> {
+    let folder = cache_folder(info);
+    let repo = cache.join(&folder);
+    if cache_override().is_some() || !is_managed_directory(cache) || !is_managed_directory(&repo) {
+        return Err("Repair requires the Ablebase-managed cache.".into());
+    }
+
+    // Validate a fresh download before replacing the existing Hub repository.
+    let staging = tempfile::tempdir_in(cache).map_err(|e| format!("stage model repair: {e}"))?;
+    let download = download_files(staging.path(), info);
+    check_policy(admitted, policy())?;
+    download?;
+    let snapshot = cached_snapshot(staging.path(), info)
+        .ok_or_else(|| "The download did not produce a complete model snapshot.".to_owned())?;
+    let model = load_snapshot(&snapshot, opts, info)?;
+    check_policy(admitted, policy())?;
+
+    let previous = staging.path().join("previous");
+    fs::rename(&repo, &previous).map_err(|e| format!("move the old model aside: {e}"))?;
+    if let Err(error) = fs::rename(staging.path().join(folder), &repo) {
+        if let Err(restore) = fs::rename(&previous, &repo) {
+            let kept = staging.keep();
+            return Err(format!("replace the cached model: {error}. Restoring it failed: {restore}. The old files are in {}.", kept.display()));
+        }
+        return Err(format!("replace the cached model: {error}"));
+    }
+    Ok(model)
+}
+
+fn ensure_global(
+    opts: &EmbedLoadOptions,
+    admitted: Policy,
+    allow_download: bool,
+) -> Result<Arc<Embedder>, String> {
+    check_policy(admitted, policy())?;
+    let cache = cache_dir();
+    let key = load_key(opts, &cache);
+    if let Some(model) = loaded_model(&key, admitted.generation) {
+        return Ok(model);
+    }
+
+    let model = map_model_id(opts.model_id.as_deref().unwrap_or_default())?;
+    let info = TextEmbedding::get_model_info(&model).map_err(|e| e.to_string())?;
+    let missing = || {
+        format!(
+            "Model {} is not completely cached. Download it in Settings or run embed.preflight.",
+            display_model_id(opts)
+        )
+    };
+    let cached = cached_snapshot(&cache, info);
+    let model = Arc::new(match cached {
+        Some(snapshot) => match load_snapshot(&snapshot, opts, info) {
+            Err(error) if allow_download => {
+                prepare_snapshot(&cache, opts, info, admitted, Some(error))?
+            }
+            result => result?,
+        },
+        None if allow_download => prepare_snapshot(&cache, opts, info, admitted, None)?,
+        None => return Err(missing()),
+    });
+    let mut state = global_state()
+        .write()
+        .map_err(|_| "embedder state lock poisoned".to_string())?;
+    check_policy(admitted, policy())?;
+    state.loaded_key = key;
+    state.generation = admitted.generation;
+    state.embedder = Some(model.clone());
+    Ok(model)
+}
+
+/// Borrow the cached model for scoring. This path cannot fetch files from the Hub.
 pub fn with_global<R>(
     opts: &EmbedLoadOptions,
     f: impl FnOnce(&Embedder) -> Result<R, String>,
 ) -> Result<R, String> {
-    ensure_global(opts)?;
-    let state = global_state()
-        .read()
-        .map_err(|_| "embedder state lock poisoned".to_string())?;
-    let embedder = state
-        .embedder
-        .as_ref()
-        .ok_or_else(|| "embedding model not loaded".to_string())?;
-    f(embedder)
+    let model = ensure_global(opts, policy(), false)?;
+    f(&model)
 }
 
-/// Preflight: ORT resolution + model load. Safe to call repeatedly.
-pub fn preflight(opts: &EmbedLoadOptions) -> Result<EmbedderInfo, String> {
-    ensure_ort_dylib();
-    if lexical_only() {
-        return Err("ABLEBASE_LEXICAL_ONLY disables embeddings (tests/CI only)".into());
+/// Capture the preference before handing explicit preparation to a background worker.
+pub struct Preflight {
+    opts: EmbedLoadOptions,
+    admitted: Policy,
+}
+
+impl Preflight {
+    pub fn new(opts: EmbedLoadOptions) -> Self {
+        Self {
+            opts,
+            admitted: policy(),
+        }
     }
-    ensure_global(opts)?;
-    peek_global_for(opts).ok_or_else(|| "model loaded but info unavailable".into())
+
+    pub fn run(self) -> crate::Result<serde_json::Value> {
+        ensure_global(&self.opts, self.admitted, true)
+            .map_err(|e| crate::Error::InvalidParams(format!("embedding preflight failed: {e}")))?;
+        serde_json::to_value(status(&self.opts)).map_err(|e| crate::Error::Internal(e.to_string()))
+    }
+}
+
+pub(crate) fn set_enabled(enabled: bool) -> crate::Result<()> {
+    let mut state = global_state()
+        .write()
+        .map_err(|_| crate::Error::Internal("embedder state lock poisoned".into()))?;
+    HostState::save_semantic_ranking(enabled)?;
+    if !enabled {
+        *state = GlobalState::default();
+    }
+    Ok(())
+}
+
+pub(crate) fn delete_cached_models() -> Result<(), String> {
+    if embeddings_allowed() {
+        return Err("Disable semantic ranking before deleting downloaded models.".into());
+    }
+    if cache_override().is_some() {
+        return Err("Ablebase cannot delete files from a custom model cache.".into());
+    }
+    let cache = cache_dir();
+    if !is_managed_directory(&cache) {
+        return Ok(());
+    }
+    let _lock = lock_cache(&cache)?;
+    if embeddings_allowed() {
+        return Err("Disable semantic ranking before deleting downloaded models.".into());
+    }
+    for dir in managed_model_dirs(&cache) {
+        fs::remove_dir_all(&dir)
+            .map_err(|e| format!("delete model cache {}: {e}", dir.display()))?;
+    }
+    Ok(())
 }
 
 /// Canonical display id for the model these options refer to (falls back to the raw id).
@@ -667,49 +875,50 @@ fn display_model_id(opts: &EmbedLoadOptions) -> String {
 }
 
 /// Report model readiness without downloading or loading anything.
-///
-/// Uses only the in-process loaded state (peek) and a filesystem check of the model cache.
-/// Downloading / loading is the job of [`preflight`] (`embed.preflight`).
 pub fn status(opts: &EmbedLoadOptions) -> EmbedderInfo {
-    status_in_cache(opts, &cache_dir(), lexical_only())
+    status_in_cache(opts, &cache_dir(), policy(), cache_override().is_none())
 }
 
-fn status_in_cache(opts: &EmbedLoadOptions, cache: &Path, lexical: bool) -> EmbedderInfo {
+fn status_in_cache(
+    opts: &EmbedLoadOptions,
+    cache: &Path,
+    policy: Policy,
+    managed: bool,
+) -> EmbedderInfo {
     let model_id = display_model_id(opts);
-    let base = |cached: bool, error: Option<String>| EmbedderInfo {
-        model_id: model_id.clone(),
-        checksum: opts.expect_checksum.clone().unwrap_or_default(),
+    let cache_status = map_model_id(&model_id).and_then(|model| {
+        let info = TextEmbedding::get_model_info(&model).map_err(|e| e.to_string())?;
+        Ok(cached_snapshot(cache, info).is_some())
+    });
+    let cached = matches!(cache_status, Ok(true));
+    let loaded = (policy.enabled && cached)
+        .then(|| loaded_model(&load_key(opts, cache), policy.generation))
+        .flatten();
+    let expected = expected_checksum(opts, &model_id);
+    let model_bytes = if managed && is_managed_directory(cache) {
+        managed_model_dirs(cache)
+            .map(|dir| directory_bytes(&dir))
+            .sum()
+    } else {
+        0
+    };
+    EmbedderInfo {
+        checksum: loaded.as_ref().map_or_else(
+            || expected.unwrap_or_default().to_owned(),
+            |model| model.checksum.clone(),
+        ),
+        pinned: expected.is_some(),
+        ready: loaded.is_some(),
+        model_id,
         cache_dir: cache.display().to_string(),
         cached,
-        pinned: opts
-            .expect_checksum
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty()),
-        ready: false,
-        error,
-    };
-    if lexical {
-        return base(false, Some("ABLEBASE_LEXICAL_ONLY is set".into()));
+        saved_enabled: policy.saved_enabled,
+        enabled: policy.enabled,
+        override_reason: policy.override_reason,
+        model_bytes,
+        can_delete: managed && !policy.enabled,
+        error: cache_status.err(),
     }
-    if let Some(info) = peek_global_for(opts) {
-        return info;
-    }
-    if map_model_id(&model_id).is_err() {
-        return base(
-            false,
-            Some(format!(
-                "unknown embedding model '{model_id}' (allowlist: {})",
-                ALLOWLISTED_MODELS.join(", ")
-            )),
-        );
-    }
-    let cached = find_model_blob(cache, &model_id).is_some();
-    let message = if cached {
-        "model cached but not loaded in this process; run embed.preflight"
-    } else {
-        "model not cached; run embed.preflight to download"
-    };
-    base(cached, Some(message.into()))
 }
 
 #[cfg(test)]
@@ -732,26 +941,16 @@ mod tests {
 
     #[test]
     fn sha256_empty() {
-        let dir = tempfile::tempdir().unwrap();
-        let f = dir.path().join("empty.bin");
-        std::fs::write(&f, b"").unwrap();
         assert_eq!(
-            sha256_hex(&f).unwrap(),
+            sha256_hex(b""),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
     }
 
     #[test]
     fn sha256_multi_block() {
-        let dir = tempfile::tempdir().unwrap();
-        let f = dir.path().join("abc.bin");
-        std::fs::write(
-            &f,
-            b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
-        )
-        .unwrap();
         assert_eq!(
-            sha256_hex(&f).unwrap(),
+            sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
             "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
         );
     }
@@ -774,13 +973,6 @@ mod tests {
     }
 
     #[test]
-    fn every_allowlisted_model_has_cache_spec() {
-        for id in ALLOWLISTED_MODELS {
-            assert!(model_cache_spec(id).is_some(), "{id}");
-        }
-    }
-
-    #[test]
     fn lexical_only_flag_accepts_case_insensitive_truthy_values() {
         for v in [
             "1", "true", "TRUE", "True", "on", "ON", "yes", "Yes", "  on  ", "\t1\n",
@@ -793,56 +985,55 @@ mod tests {
     }
 
     #[test]
-    fn status_reports_cache_and_pin_without_loading() {
+    fn status_reports_complete_cache_even_when_off() {
         let dir = tempfile::tempdir().unwrap();
         let opts = load_opts_from_scoring(&crate::models::ScoringSettings::default());
-
-        let cold = status_in_cache(&opts, dir.path(), false);
+        let off = Policy::new(HostState::default(), false, false);
+        let cold = status_in_cache(&opts, dir.path(), off, true);
         assert!(!cold.ready);
+        assert!(!cold.enabled);
         assert!(!cold.cached);
         assert!(cold.pinned);
         assert_eq!(cold.checksum, DEFAULT_MODEL_CHECKSUM);
-        assert!(cold.error.as_deref().unwrap().contains("embed.preflight"));
 
-        let spec = model_cache_spec(DEFAULT_MODEL_ID).unwrap();
-        let file = dir
-            .path()
-            .join(spec.folder)
-            .join("snapshots")
-            .join("rev")
-            .join(spec.file);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, b"weights").unwrap();
-        let warm = status_in_cache(&opts, dir.path(), false);
-        // Cached but still not loaded: status never loads the model.
+        let info = TextEmbedding::get_model_info(&EmbeddingModel::AllMiniLML6V2Q).unwrap();
+        let snapshot = dir.path().join(cache_folder(info)).join("snapshots/rev");
+        let weights = snapshot.join(&info.model_file);
+        fs::create_dir_all(weights.parent().unwrap()).unwrap();
+        fs::write(weights, b"weights").unwrap();
+        assert!(!status_in_cache(&opts, dir.path(), off, true).cached);
+        for file in TOKENIZER_FILES {
+            fs::write(snapshot.join(file), b"{}").unwrap();
+        }
+        let warm = status_in_cache(&opts, dir.path(), off, true);
         assert!(warm.cached);
         assert!(!warm.ready);
-
-        let lexical = status_in_cache(&opts, dir.path(), true);
-        assert!(!lexical.ready);
-        assert!(lexical.error.unwrap().contains("LEXICAL_ONLY"));
+        assert!(warm.model_bytes > 0);
+        assert!(warm.can_delete);
+        assert!(!status_in_cache(&opts, dir.path(), off, false).can_delete);
     }
 
     #[test]
-    fn find_model_blob_uses_mapped_folder_and_file() {
+    fn disabling_invalidates_preparation_even_after_enabling_again() {
+        let mut host = HostState::default();
+        assert!(!Policy::new(host.clone(), false, false).enabled);
+        assert!(Policy::new(host.clone(), false, true).enabled);
+        assert!(!Policy::new(host.clone(), true, true).enabled);
+        host.semantic_ranking = true;
+        let started = Policy::new(host.clone(), false, false);
+        assert!(check_policy(started, started).is_ok());
+        let off = Policy::new(HostState::default(), false, false);
+        assert!(check_policy(off, started).is_err());
+        host.semantic_generation += 1;
+        assert!(check_policy(started, Policy::new(host, false, false)).is_err());
+    }
+
+    #[test]
+    fn cache_lock_reports_busy_without_waiting() {
         let dir = tempfile::tempdir().unwrap();
-        let spec = model_cache_spec(DEFAULT_MODEL_ID).unwrap();
-        let file = dir
-            .path()
-            .join(spec.folder)
-            .join("snapshots")
-            .join("abc")
-            .join(spec.file);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, b"hello").unwrap();
-        assert_eq!(
-            find_model_blob(dir.path(), DEFAULT_MODEL_ID),
-            Some(file.clone())
-        );
-        assert_eq!(find_model_blob(dir.path(), "all-MiniLM-L12-v2"), None);
-        assert_eq!(
-            sha256_hex(&file).unwrap(),
-            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
-        );
+        let loading = lock_cache(dir.path()).unwrap();
+        assert!(lock_cache(dir.path()).unwrap_err().contains("in progress"));
+        drop(loading);
+        assert!(lock_cache(dir.path()).is_ok());
     }
 }

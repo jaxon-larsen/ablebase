@@ -5,7 +5,6 @@
     api,
     buildResume,
     encodeSelectionId,
-    ensureEmbedPreflight,
     FILE_KIND_LABELS,
     libraryInfo,
     matchJob,
@@ -193,22 +192,8 @@
       return;
     }
     busy = true;
-    let preflightWarning = "";
     try {
-      if (mode === "job") {
-        // Warm the embedding model here (first run may download) instead of mid-build. A
-        // failure (e.g. offline) does not block: scoring falls back to lexical-only ranking
-        // and returns a warning the resume page shows.
-        status = "Preparing the ranking model (the first run downloads it)…";
-        try {
-          await ensureEmbedPreflight();
-        } catch (e) {
-          preflightWarning = `Ranking model unavailable (${String(e)}); continuing without it.`;
-        }
-      }
-      status = preflightWarning
-        ? `${preflightWarning} Selecting evidence for your resume…`
-        : "Selecting evidence for your resume…";
+      status = "Selecting evidence for your resume…";
       const label = currentLabel();
       const id = ensureJobId();
       const enforceOverride = !hasLibraryRules
@@ -233,7 +218,7 @@
       stashOmittedSkills(built.selection_id, built.omitted_required_skills ?? []);
       await goto(`/resume/${encodeSelectionId(built.selection_id)}`);
     } catch (e) {
-      error = preflightWarning ? `${String(e)} — ${preflightWarning}` : String(e);
+      error = String(e);
       status = "";
       void loadSaved();
     } finally {

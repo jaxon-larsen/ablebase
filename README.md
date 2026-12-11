@@ -2,7 +2,7 @@
 
 Local tool to **record** your skills, projects, credentials, and experience — then **build a resume** tailored to a job from verified library evidence only.
 
-No in-app LLM; deterministic lexical + local `all-MiniLM-L6-v2` hybrid ranking with offline fallback, calibrated greedy page packing, in-process Typst PDF rendering, and JSON/CLI automation over local SQLite.
+Ablebase uses deterministic lexical ranking with optional local MiniLM, calibrated greedy page packing, in-process Typst PDF rendering, and JSON/CLI automation over local SQLite.
 
 ## Install (end users)
 
@@ -57,7 +57,7 @@ cd apps/desktop
 npm run check && npm run build
 ```
 
-Set `ABLEBASE_LEXICAL_ONLY=1` to skip loading the ONNX embedding model in offline/CI runs. On Windows builds, `crates/ablebase-core/build.rs` caches `onnxruntime.dll` under `%LOCALAPPDATA%\ablebase\onnxruntime\<ver>\` (`ORT_DYLIB_PATH` overrides).
+Ranking starts in lexical mode. Enable **Semantic ranking** in Desktop Settings to prepare the selected MiniLM model. Builds use the local cache. See [CLI model preparation](docs/cli.md#semantic-ranking) for automation. On Windows, builds cache `onnxruntime.dll` under `%LOCALAPPDATA%\ablebase\onnxruntime\<ver>\`. Use `ORT_DYLIB_PATH` to supply an existing runtime.
 
 ## What's new (unreleased)
 

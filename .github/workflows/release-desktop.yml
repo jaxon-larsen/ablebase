@@ -75,13 +75,12 @@ jobs:
             Unsigned installers for Windows, macOS, and Linux.
             Download the artifact for your OS and install locally.
 
-            Desktop installers also ship the ONNX Runtime shared library (under the app's
-            `resources/`) when it was available at build time, so embeddings work out of the box.
+            Desktop installers ship ONNX Runtime in `resources/` when available at build time.
 
             CLI archives (`ablebase-cli-*`) include the ONNX Runtime shared library next to the
-            `ablebase` binary when available. The MiniLM embedding model is not bundled: it downloads
-            on first tailored pack/score and is cached locally.
-            Set `ABLEBASE_LEXICAL_ONLY=1` to skip embeddings entirely.
+            `ablebase` binary when available. Ranking defaults to lexical. Enable semantic ranking
+            in Desktop Settings to download the selected MiniLM model, or opt in through the CLI
+            and run `embed.preflight`. Resume builds use local model files only.
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}

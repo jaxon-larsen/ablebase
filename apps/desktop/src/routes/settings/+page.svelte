@@ -4,6 +4,9 @@
   import {
     api,
     EMBEDDING_MODELS,
+    embedDelete,
+    embedDisable,
+    embedEnable,
     embedPreflight,
     embedStatus,
     exportLibraryJson,
@@ -45,7 +48,7 @@
   let sectionOrder = $state<string[]>([]);
   let sectionTitles = $state<Record<string, string>>({});
 
-  let embedModel = $state("");
+  let embedModel = $derived(settings?.scoring.embedding_model ?? "");
   let embedWeight = $state(0);
   let sparseBlend = $state(0);
   let lexicalFit = $state(1);
@@ -59,6 +62,12 @@
   let maxUmbrellaSkills = $state(3);
   let enforceRules = $state(false);
   let modelInfo = $state<EmbedderInfo | null>(null);
+  let modelActionPending = $state(false);
+  let preparingModel = $state(false);
+  let preparationQueued = false;
+  let preparationError = $state("");
+  let preparationId = 0;
+  let statusRequest = 0;
   let revisions = $state<LibraryRevision[]>([]);
 
   const modelOptions = $derived(
@@ -94,7 +103,6 @@
 
   /** Reload only the Ranking & rules panel, so unsaved edits elsewhere survive its save. */
   function syncRules(s: LibrarySettings) {
-    embedModel = s.scoring.embedding_model;
     embedWeight = s.scoring.embed_weight_pct;
     sparseBlend = s.scoring.sparse_blend_pct;
     lexicalFit = s.scoring.lexical_fit_threshold;
@@ -119,11 +127,15 @@
   }
 
   async function refreshModelStatus() {
+    const request = ++statusRequest;
     try {
-      modelInfo = await embedStatus();
+      const info = await embedStatus();
+      if (request === statusRequest) modelInfo = info;
     } catch (e) {
-      modelInfo = null;
-      error = String(e);
+      if (request === statusRequest) {
+        modelInfo = null;
+        error = String(e);
+      }
     }
   }
 
@@ -171,7 +183,6 @@
       ...settings,
       scoring: {
         ...settings.scoring,
-        embedding_model: embedModel,
         embed_weight_pct: clampPct(embedWeight),
         sparse_blend_pct: clampPct(sparseBlend),
         lexical_fit_threshold: fit,
@@ -200,17 +211,86 @@
     }
   }
 
-  async function checkModel() {
-    busy = true;
-    error = "";
-    status = "";
+  async function prepareModel() {
+    if (!modelInfo?.enabled) return;
+    if (preparingModel) {
+      preparationQueued = true;
+      return;
+    }
+    const id = ++preparationId;
+    preparingModel = true;
+    preparationError = "";
     try {
-      modelInfo = await embedPreflight();
-      status = modelInfo.ready ? "Model is ready." : "Model is not ready.";
+      await embedPreflight();
+    } catch (e) {
+      if (id === preparationId) preparationError = String(e);
+    } finally {
+      preparingModel = false;
+      const queued = preparationQueued;
+      preparationQueued = false;
+      if (queued && !modelActionPending && modelInfo?.enabled) {
+        void prepareModel();
+      } else if (!modelActionPending) {
+        await refreshModelStatus();
+      }
+    }
+  }
+
+  async function toggleSemanticRanking(event: Event & { currentTarget: HTMLInputElement }) {
+    if (!modelInfo || modelActionPending) return;
+    const toggle = event.currentTarget;
+    const enable = !modelInfo.saved_enabled;
+    modelActionPending = true;
+    ++statusRequest;
+    if (!enable) {
+      ++preparationId;
+      preparationQueued = false;
+    }
+    preparationError = "";
+    error = "";
+    try {
+      modelInfo = await (enable ? embedEnable() : embedDisable());
+    } catch (e) {
+      toggle.checked = !enable;
+      error = String(e);
+      return;
+    } finally {
+      modelActionPending = false;
+    }
+    if (enable && !modelInfo.ready) void prepareModel();
+  }
+
+  async function changeEmbeddingModel(select: HTMLSelectElement) {
+    if (!settings || select.value === embedModel) return;
+    modelActionPending = true;
+    preparationError = "";
+    error = "";
+    try {
+      // A custom checksum pins the previous model. The default model still has its built-in pin.
+      settings = await api<LibrarySettings>("settings.patch", {
+        scoring: { embedding_model: select.value, embedding_checksum: null },
+      });
+      await refreshModelStatus();
+    } catch (e) {
+      select.value = embedModel;
+      error = String(e);
+    } finally {
+      modelActionPending = false;
+    }
+  }
+
+  async function deleteDownloadedModels() {
+    modelActionPending = true;
+    ++statusRequest;
+    error = "";
+    try {
+      modelInfo = await embedDelete();
+      status = "Downloaded model files deleted.";
     } catch (e) {
       error = String(e);
     } finally {
-      busy = false;
+      modelActionPending = false;
+      await refreshModelStatus();
     }
   }
 
@@ -465,15 +545,53 @@
   <section class="panel" aria-labelledby="ranking-heading">
     <h2 id="ranking-heading">Ranking</h2>
     {#if settings}
+      <label class="check">
+        <input
+          type="checkbox"
+          role="switch"
+          checked={modelInfo?.saved_enabled ?? false}
+          disabled={busy || modelActionPending || !modelInfo}
+          onchange={toggleSemanticRanking}
+        />
+        <span>Semantic ranking</span>
+      </label>
       <p class="muted" role="status">
         {#if modelInfo === null}
           Model status unavailable.
+        {:else if !modelInfo.enabled}
+          {preparingModel ? "Semantic ranking is off. The current download is finishing." : "Enabling semantic ranking downloads the selected model if needed."}
+        {:else if preparingModel}
+          {modelInfo.cached ? "Preparing model…" : "Downloading model…"}
+        {:else if preparationError}
+          {preparationError}
         {:else if modelInfo.ready}
           Model ready: {modelInfo.model_id}
+        {:else if modelInfo.cached}
+          Model cached: {modelInfo.model_id}
         {:else}
-          Model not ready: {modelInfo.model_id}{modelInfo.error ? ` — ${modelInfo.error}` : ""}
+          {modelInfo.error ?? "Download the selected model to use semantic ranking."}
+        {/if}
+        {#if modelInfo?.override_reason}
+          {modelInfo.override_reason} forces {modelInfo.enabled ? "semantic" : "lexical"} ranking for this session.
         {/if}
       </p>
+      {#if modelInfo && (modelInfo.model_bytes > 0 || modelInfo.enabled || preparingModel)}
+        <div class="actions">
+          {#if modelInfo.model_bytes > 0}
+            <span class="muted">Downloaded model files ({(modelInfo.model_bytes / 1_000_000).toFixed(1)} MB)</span>
+          {/if}
+          {#if modelInfo.enabled && (!modelInfo.ready || preparationError)}
+            <button type="button" disabled={busy || modelActionPending || preparingModel} onclick={prepareModel}>
+              {preparationError || modelInfo.cached ? "Retry" : "Download model"}
+            </button>
+          {/if}
+          {#if modelInfo.can_delete && (modelInfo.model_bytes > 0 || preparingModel)}
+            <button type="button" disabled={busy || modelActionPending} onclick={deleteDownloadedModels}>
+              Delete downloaded models
+            </button>
+          {/if}
+        </div>
+      {/if}
       <form
         class="ranking"
         onsubmit={(event) => {
@@ -483,7 +601,11 @@
       >
         <label>
           <span>Embedding model</span>
-          <select bind:value={embedModel} disabled={busy}>
+          <select
+            value={embedModel}
+            disabled={busy || modelActionPending || preparingModel || !modelInfo?.enabled}
+            onchange={(event) => changeEmbeddingModel(event.currentTarget)}
+          >
             {#each modelOptions as model (model)}
               <option value={model}>{model}</option>
             {/each}
@@ -491,7 +613,7 @@
         </label>
         <label>
           <span>Embedding weight (%)</span>
-          <input type="number" min="0" max="100" step="1" bind:value={embedWeight} disabled={busy} />
+          <input type="number" min="0" max="100" step="1" bind:value={embedWeight} disabled={busy || !modelInfo?.enabled} />
         </label>
         <label>
           <span>Sparse blend (%)</span>
@@ -538,8 +660,7 @@
           <span>Enforce validation rules strictly</span>
         </label>
         <div class="actions wide">
-          <button type="submit" disabled={busy}>Save ranking &amp; rules</button>
-          <button type="button" disabled={busy} onclick={checkModel}>Check model</button>
+          <button type="submit" disabled={busy || modelActionPending}>Save ranking &amp; rules</button>
         </div>
       </form>
     {:else if busy}

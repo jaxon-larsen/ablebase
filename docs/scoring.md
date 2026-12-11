@@ -3,8 +3,9 @@
 Deterministic, no-LLM relevance scoring of library evidence against a job description (JD).
 
 - **Hybrid engine (`hybrid-all-MiniLM-L6-v2-q`):** blends always-on lexical/alias scoring with quantized `all-MiniLM-L6-v2` (INT8 ONNX via `fastembed`) CPU embeddings. Embeddings only rank evidence after confirm; matching stays lexical.
-- **Lexical-only (`local-heuristic`):** used when `ABLEBASE_LEXICAL_ONLY=1` (tests/CI), for general/empty-JD scoring, or as the loud fallback below. `embedding_model` is `None` in this mode.
-- **Loud lexical fallback:** for tailored (job) scoring without `ABLEBASE_LEXICAL_ONLY`, a missing ONNX Runtime, a model load/download failure, or a blend error does not fail the run. Scoring keeps the lexical scores, reports `engine: "local-heuristic"`, appends `Lexical-only fallback: embeddings unavailable (<reason>); evidence ranked by keyword matches only.` to `fit_summary`, and adds the same note to `ScoreResult.warnings`. Pack and build copy it into their `warnings`, so the CLI prints it and Desktop shows it on the resume page. `ABLEBASE_LEXICAL_ONLY=1` stays silent (no warning). The model downloads on first tailored score/pack.
+- **Lexical-only (`local-heuristic`):** the default for fresh installs and upgrades, also used for general/empty-JD scoring and when `ABLEBASE_LEXICAL_ONLY=1`. `embedding_model` is `None`.
+- **Lexical fallback:** when semantic ranking is enabled for tailored scoring, a missing runtime, an incomplete or invalid cache, or a blend error leaves the lexical scores in place. Scoring reports `engine: "local-heuristic"` and adds `Lexical-only fallback: embeddings unavailable (<reason>); evidence ranked by keyword matches only.` to `fit_summary` and `ScoreResult.warnings`. The CLI prints this warning and Desktop shows it on the resume page.
+- **Model downloads:** Desktop downloads can start from **Enable**, **Download model**, or **Retry** in Settings. The CLI exposes the same preparation through `embed.preflight`. Retry can repair an invalid model in the default cache by verifying a fresh download before replacing it. Builds read complete local snapshots without taking the download lock and verify the weights against the configured or built-in checksum when applicable.
 - **Evidence-grounded:** scores only verified claims in the database; surfaces matched and missing terms as diagnostics without rewriting prose.
 
 ## Inputs
@@ -106,10 +107,11 @@ When the embedder loads (`crates/ablebase-core/src/embed.rs`):
 
 | Env | Effect |
 |---|---|
-| `ABLEBASE_LEXICAL_ONLY=1` | Skip embeddings; always use `local-heuristic` |
-| `ORT_DYLIB_PATH` | Explicit path to the ONNX Runtime shared library. `crates/ablebase-core/build.rs` caches it on Windows, Linux, and macOS under `<cache>/ablebase/onnxruntime/<ver>/` (`%LOCALAPPDATA%`, `$XDG_CACHE_HOME`, or `~/.cache`), downloading the NuGet `Microsoft.ML.OnnxRuntime` package via `curl` (needs `unzip`, `bsdtar`, or `python3` on Unix) and falling back to common system paths with a `cargo:warning`. Release CLI archives and Desktop installers ship the library beside the binary / in Tauri resources. |
+| `ABLEBASE_LEXICAL_ONLY=1` | Force lexical ranking even when the host preference or `ABLEBASE_SEMANTIC` enables embeddings |
+| `ABLEBASE_SEMANTIC=1` | Opt this process into semantic ranking without saving a host preference |
+| `ORT_DYLIB_PATH` | Explicit path to the ONNX Runtime shared library. The build script caches the NuGet runtime under `%LOCALAPPDATA%\ablebase\onnxruntime\<ver>\` on Windows and `<cache>/ablebase/onnxruntime/<ver>/` on Linux and macOS. Release CLI archives ship the runtime beside the binary. Desktop installers ship it in Tauri resources. |
 | `ABLEBASE_SKIP_ORT_DOWNLOAD=1` | Build-time only: never download ONNX Runtime in `build.rs` |
-| `ABLEBASE_MODEL_CACHE` | Override MiniLM model cache directory (defaults to `%LOCALAPPDATA%\ablebase\models\fastembed`) |
+| `HF_HOME`, `ABLEBASE_MODEL_CACHE`, `FASTEMBED_CACHE_DIR` | Override the MiniLM cache in this lookup order. The Windows default is `%LOCALAPPDATA%\ablebase\models\fastembed`. Ablebase only deletes managed model files from its default cache. |
 
 ## `ScoreResult`
 

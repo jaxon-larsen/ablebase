@@ -7,7 +7,7 @@ Ablebase is a **local evidence library** and **tailored resume builder**:
 - **Persistence:** `Db::record_render` owns the `render` table; `conn()` is crate-private. Job/selection lists live in `library.rs` with shared row mappers.
 - **Rules (`RuleContext`):** One load from `LibrarySettings` + selection presentation drives pack gates, fit prune/fill, and `validate` / `require_ok` so the three paths agree.
 - **Matching (`ablebase-core::matching`):** One word-boundary matcher; skill `aliases` / `case_sensitive` / `needs_context` flags; the `match` proposal and `resolve_confirmed_skills` that every build goes through ([scoring.md](scoring.md#matching)).
-- **Scoring (`ablebase-core`):** Keyword tiers over the confirmed skill set + low-weight local MiniLM for evidence ranking (falls back to lexical-only with a visible warning when it cannot load; lazy download). Settings own stop terms, model choice, and sparse blend ([scoring.md](scoring.md)).
+- **Scoring (`ablebase-core`):** Keyword tiers over the confirmed skill set, with opt-in local MiniLM for evidence ranking. Enabled semantic ranking falls back to lexical scoring with a visible warning if the local model cannot load. Settings own stop terms, model choice, and sparse blend ([scoring.md](scoring.md)).
 - **Packer (`ablebase-optimize`):** Calibrated greedy page-budget selection emitting `selection` rows; eligibility gates always apply ([packer.md](packer.md)).
 - **Render (`ablebase-render`):** Builds a format-neutral `ResumeDocument` once (`document`), then sinks to Typst PDF/SVG (`typst`) and OOXML DOCX (`docx`); `fit` owns closed-loop page fitting and `output` owns public render entry points. Word determines DOCX pagination. Does not invent content (e.g. GPA scale).
 - **Automation (`ablebase-cli`):** JSON stdin/stdout API plus thin subcommand wrappers ([cli.md](cli.md)).
@@ -61,7 +61,7 @@ Ablebase owns the local skills and evidence library, resume tailoring and editin
 <a id="host-db-discovery"></a>
 ## Configuration & Host Discovery
 
-There is no `ablebase.toml` file. Library preferences travel inside the SQLite database (`meta['library_settings']`), while the host remembers the last active database path.
+Library preferences travel inside the SQLite database (`meta['library_settings']`). Host state remembers the last active database path and the semantic ranking opt-in. A library backup can carry its model choice without enabling semantic ranking on the destination host.
 
 ### Active DB Resolution Order
 
@@ -102,7 +102,7 @@ Settings resolve **later wins**:
 | `presentation` | `min_skills` / `max_skills` | usize / Option | `10` / `16` | Skills section pack/fit bounds. Pack **reserves** `min_skills` of budget and then **tops up** to it from the remaining eligible skills in score order (zero scores allowed; rule gates and budget still apply). If it still falls short, `PackOutput.warnings` / `BuildReport.warnings` carry a note. `max_skills` is ignored above 2 pages |
 | `scoring` | `aliases` | map<string, string> | `{}` | Canonical synonym map |
 | `scoring` | `stop_terms` | string[] | slim neutral list (articles + HR boilerplate) | JD/vocab tokens ignored for match + missing reports. `tech-starter` adds role/domain stops (`data`, `software`, …) |
-| `scoring` | `embedding_model` | string | `all-MiniLM-L6-v2-q` | Allowlisted MiniLM id (lazy download) |
+| `scoring` | `embedding_model` | string | `all-MiniLM-L6-v2-q` | Allowlisted MiniLM model. Preparation can download it explicitly. |
 | `scoring` | `embed_weight_pct` / `sparse_blend_pct` | 0..=100 | `30` / `50` | Hybrid embed weight; sparse→general blend |
 | `scoring` | `semantic_only_floor_pct` / `semantic_only_ceiling_pct` | 0..=100 | `35` / `18` | Zero-lexical promote floor / score ceiling (`floor >= ceiling`) |
 | `scoring` | `sparse_fade_pcts` | `[u8; 3]` | `[100, 60, 30]` | Sparse→general fade at 0 / 1 / 2 direct skill hits (non-increasing) |
@@ -136,7 +136,7 @@ Awards and certifications render library **bullets** that are in `included.bulle
 Opening a library rewrites legacy skill ids (mixed case or non-ASCII) to lowercase ASCII slugs and updates every reference. Before every run that renames anything, a file-backed library is snapshotted to `<db file>.bak-id-migrate-<UTC timestamp>` (for example `library.db.bak-id-migrate-20261203T181500Z`; a `-2`, `-3`, … suffix avoids clobbering). Older snapshots are kept. If the snapshot fails, no ids are renamed and a warning says why. A rename whose target id already exists, or two legacy ids that map to the same slug, is skipped rather than merged: the library still opens, the affected skills keep their legacy ids, and the reason is reported in `Db::migration_warnings()` (printed to stderr by the CLI and returned as `migration_warnings` by the desktop `library_info` command). Desktop shows these warnings in a banner above every page with a **Check again and repair** button. Rename or delete one of the colliding skills, then run `library.repair` (`ablebase library repair`, or the Desktop button) or reopen to finish the migration.
 
 Settings are checked on the same open, but stored values are not rewritten: only the `settings_version` upgrade is saved. Invalid legacy values stay as written, the app uses safe defaults at runtime, and each one adds a `migration_warnings` entry ([cli.md](cli.md)).
-`settings.preset` supports `"neutral"` and `"tech-starter"` through the JSON API. Desktop **Settings** exposes paper size, ranking/embedding controls, and full-library `.zip` backup and restore. Use `embed.preflight` / `embed.status` to check the pinned MiniLM model. Full backups include saved jobs, selections, and library settings.
+`settings.preset` supports `"neutral"` and `"tech-starter"` through the JSON API. Desktop **Settings** exposes paper size, semantic ranking controls, and full-library `.zip` backup and restore. `embed.status` reads model availability and `embed.preflight` prepares the selected model. Full backups include saved jobs, selections, and library settings.
 
 ## Planned: folder-backed library
 

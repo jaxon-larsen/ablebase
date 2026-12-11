@@ -3,15 +3,15 @@
 //! The library is a small synthetic SQLite DB (no personal data). Assertions are ranges /
 //! membership rather than exact score vectors, so tuning weights does not churn the tests.
 //!
-//! Most cases run with `ABLEBASE_LEXICAL_ONLY=1` for CI determinism (no ONNX Runtime /
-//! model download), so `embedding_model` must be `None`. One hybrid golden clears that
-//! flag so a broken model / ORT path fails the suite.
+//! Most cases force lexical ranking for CI determinism (no ONNX Runtime /
+//! model download), so `embedding_model` must be `None`. The opt-in hybrid golden exercises
+//! an already populated cache and forces semantic scoring.
 
 use std::collections::HashSet;
 
 use ablebase_core::models::{Bullet, EntityLink, Experience, Job, LibrarySettings, Project, Skill};
 use ablebase_core::scoring::score_job;
-// Hold for the whole test body whenever scoring/pack may read `ABLEBASE_LEXICAL_ONLY`.
+// Hold the desired scoring override for the whole test body.
 use ablebase_core::test_env::{fail_embeddings_guard, hybrid_embeddings_guard, lexical_only_guard};
 use ablebase_core::Db;
 use ablebase_optimize::{pack_job, PackOutput};
@@ -472,8 +472,9 @@ fn one_page_general_includes_at_least_two_projects() {
     );
 }
 
-/// Hybrid golden: clears lexical-only so a broken ORT / model / checksum path fails CI.
+/// Hybrid golden: exercises the cached ORT / model / checksum path.
 #[test]
+#[ignore = "requires a prepared MiniLM cache and ONNX Runtime"]
 fn dense_jd_hybrid_embeddings_report_model_and_checksum() {
     let _env = hybrid_embeddings_guard();
     let db = fixture_db();

@@ -80,8 +80,8 @@ jobs:
       - name: Build release CLI
         run: cargo build --release -p ablebase-cli
       # ablebase-core/build.rs downloads ONNX Runtime and copies it into target/release;
-      # embed.rs looks for it beside the executable. The MiniLM model is NOT bundled: it is
-      # downloaded on the first tailored pack/score and cached locally.
+      # embed.rs looks for it beside the executable. MiniLM is downloaded only by explicit
+      # model preparation.
       - name: Stage CLI + ONNX Runtime
         shell: bash
         run: |

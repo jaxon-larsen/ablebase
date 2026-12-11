@@ -108,7 +108,7 @@ enum Commands {
         job.{upsert,load,get,list}, match, score, pack, render, validate, links.check,\n\
         selection.{list,get,patch,evidence,apply_evidence}, resume.edit,\n\
         revision.{list,revert}, settings.{get,set,patch,preset}, skill.set_heading,\n\
-        library.{export,import,repair}, site.export, embed.{preflight,status}."
+        library.{export,import,repair}, site.export, embed.{preflight,status,enable,disable,delete}."
     )]
     Json,
     /// Score library evidence against a job using explicit skill confirmation
