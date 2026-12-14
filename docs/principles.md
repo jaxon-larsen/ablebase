@@ -48,7 +48,7 @@ If a person can adjust a resume in the Desktop app, a bot must be able to do the
 
 **Why:** Resumes will be imperfect and need tuning, and apply bots have to make those edits. If bots cannot edit resumes, that is a product gap to fix.
 
-**This means:** Picking or swapping bullets, adding or removing skills, confirming a match proposal, per-build overrides (for example education graduation month), reordering sections, editing library entries, and rebuilding from a saved selection must all work through the JSON/CLI API. See the bot-editable-builds requirement in the finish plan.
+**This means:** Picking or swapping bullets, adding or removing skills, confirming a match proposal, per-build overrides (for example education graduation month), reordering sections, editing library entries, and rebuilding from a saved selection must all work through the JSON/CLI API.
 
 ## 7. Fail loudly; never silently mutate or invent fit
 

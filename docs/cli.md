@@ -145,7 +145,9 @@ Notes:
 - Build/pack reports include `omitted_required_skills` (post-fit in `BuildReport`), plus `embedding_model` and `embedding_checksum` when embeddings ran.
 - `resume.edit` with `scope: "once"` updates `selection.presentation_json` (or `label`); `scope: "library"` requires `confirm_library: true` (`--confirm-library`), logs a `library_revision` entry, updates the evidence row, and clears conflicting one-time text overrides. Valid `field` values: `text`, `name`, `skill_category`, `show_project_type`, `section_order`, `bullet_order` / `entity_order` (`once`; `value` is an ID array or `text` a JSON array, `[]` restores default order; inferred from `target: "bullet_order"` / `"entity_order"`), `hidden`, `unhide` (`once`), `field_override` / `clear_field_override` (`once`; `target` is `education/<id>/graduation`, `text` is the display value), `density` (`once`), `file_kind` (`once`), `label` (`once`). `field_override` accepts only education graduation today; other per-resume field overrides are not supported.
 - `bullet_order` lists bullet refs to print first within their entry; `entity_order` lists entity or skill ids to print first within their section (skills: within their heading). Unlisted items follow in the default order (bullets: library position; experience: most recent first; projects / publications: newest date first; classes: course code; skills: pack order). Overrides live in `presentation` and survive re-packing.
-- `render` uses the DB `render` layout settings (`template`, `paper_size`, `density` unless overridden by `selection.presentation.density`, `font_preset`, `accent_color`), records SHA-256 hashes in `render.typst_hash`, and writes `*.map.json` beside PDFs.
+- `render` uses the DB `render` layout settings (`template`, `paper_size`, `density` unless overridden by `selection.presentation.density`, `font_preset`, `accent_color`), records SHA-256 hashes in `render.typst_hash` (PDF as `render/{selection_id}` with `page_count`; DOCX as `render/{selection_id}:docx` with `template_id = "docx"` and `page_count = null`), and writes `*.map.json` beside PDFs.
+- JSON `validate` takes `selection_id` and optional `strict`; CLI `ablebase validate` also accepts `--check-links` to run `links.check` and merge `broken_link` errors.
+- `links.check` with `selection_id` probes active HTTP(S) URLs on `profile`, `project`, and `publication` entries in the selection; without `selection_id`, it probes all library `profile`, `project`, `certification`, and `publication` URLs (including excluded entries only when `include_excluded: true`).
 
 ```json
 {
@@ -169,7 +171,7 @@ Notes:
 
 A tailored build settles the skill set before ranking evidence. Desktop and the CLI call the same three steps.
 
-1. **Match:** `match` (`ablebase match --job <id>`, accepting `job/<slug>` or bare `<slug>`) returns a proposal:
+1. **Match:** `match` (`ablebase match --job <id>`, accepting `job/<slug>` or bare `<slug>`, as do `score`, `pack`, and `job.get`) returns a proposal:
    - `matched`: skills the matcher accepts, each with `skill_id`, `name`, `term` (text found in the JD), `priority` (`required` / `preferred` / `context`), and `reason` (`name`, `skill alias '…'`, or `library alias '…'`).
    - `unresolved`: skills whose spelling appears but whose `case_sensitive` / `needs_context` flags rejected every occurrence. They are never dropped silently; confirm them to count them.
    - `unmatched_jd_terms`: JD terms from library vocabulary or `common_missing_terms` that no skill claims (candidates to add as skills).

@@ -88,7 +88,7 @@ Evidence links (`entity_link`) are a **pack/validate gate** via `rules.require_e
 
 For each scorable entity (`experience`, `project`, `education`, `award`, `certification`, `class`, `publication`):
 
-- **Entity text** = title/name (+ `code`/institution/degree/minor/venue/coauthors/semester/issuer/notes where present) + keywords
+- **Entity text** = title/name (+ `organization`/`code`/institution/degree/minor/venue/coauthors/semester/issuer/notes where present) + keywords
 - **Entity raw** = `Σ(matched JD term weights in entity text)` (no tier bonus, no recency nudge)
 - **Bullet raw** = `1.5 × Σ(weights of terms in bullet)` + `min(0.1 × entity_raw, 1.0)` inheritance from the parent entity
 - **Skill raw** = a confirmed (direct) skill uses its passage weight (`4` / `2` / `1`; see [Confirmation and fit](#confirmation)) + `0.1 × (keyword-weight sum + 0.25 × notes-weight sum)` for auxiliary hits. Direct hits always outrank pure aux hits before normalization.
