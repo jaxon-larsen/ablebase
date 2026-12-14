@@ -1,10 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ablebase_core::interchange::{export_zip, import_zip, ImportMode};
 use ablebase_core::{
-    app_data_db_path, app_local_output_dir, App, Config, Density, HostState, Job, Request,
-    ResumeFileKind, SCHEMA_VERSION,
+    app_data_db_path, app_local_output_dir, App, Config, HostState, Request, ResumeFileKind,
+    SCHEMA_VERSION,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -64,48 +63,6 @@ fn open_db(state: tauri::State<'_, Arc<AppState>>, path: String) -> Result<Value
 }
 
 #[tauri::command]
-fn export_library_zip(
-    state: tauri::State<'_, Arc<AppState>>,
-    path: String,
-    include_jobs: Option<bool>,
-) -> Result<Value, String> {
-    with_app(&state, |h| {
-        export_zip(&h.app.db, Path::new(&path), include_jobs.unwrap_or(false))?;
-        Ok(json!({ "path": path }))
-    })
-}
-
-#[tauri::command]
-fn export_library_json(state: tauri::State<'_, Arc<AppState>>, path: String) -> Result<(), String> {
-    let path = Path::new(&path);
-    if !path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
-    {
-        return Err("Choose a filename ending in .json.".into());
-    }
-    with_app(&state, |h| {
-        ablebase_core::site_export::write_site_export(&h.app.db, path, false)?;
-        Ok(())
-    })
-}
-
-#[tauri::command]
-fn import_library_zip(
-    state: tauri::State<'_, Arc<AppState>>,
-    path: String,
-    mode: String,
-    include_settings: Option<bool>,
-) -> Result<Value, String> {
-    with_app(&state, |h| {
-        let parsed_mode = ImportMode::parse(&mode)?;
-        let upserted = import_zip(&h.app.db, Path::new(&path), parsed_mode, include_settings)?;
-        Ok(json!({ "upserted": upserted }))
-    })
-}
-
-#[tauri::command]
 async fn api(
     state: tauri::State<'_, Arc<AppState>>,
     command: String,
@@ -135,58 +92,6 @@ async fn api(
     })
     .await
     .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-fn build_resume(
-    state: tauri::State<'_, Arc<AppState>>,
-    job: Job,
-    page_target: u8,
-    density: Density,
-    label: Option<String>,
-    file_kind: ResumeFileKind,
-    enforce_rules: Option<bool>,
-    accept_matches: Option<bool>,
-    confirmed_skills: Option<Vec<String>>,
-) -> Result<Value, String> {
-    let options = ablebase_optimize::PackOptions {
-        density: Some(density),
-        label,
-        file_kind: Some(file_kind),
-        enforce_rules,
-        accept_matches: accept_matches.unwrap_or(false),
-        confirmed_skills,
-    };
-    let guard = state.inner.lock();
-    let report = build_resume_draft(&guard.app.db, job, page_target, options)?;
-    Ok(json!({
-        "selection_id": report.selection_id,
-        "warnings": report.warnings,
-        "omitted_required_skills": report.omitted_required_skills,
-    }))
-}
-
-fn build_resume_draft(
-    db: &ablebase_core::Db,
-    job: Job,
-    page_target: u8,
-    options: ablebase_optimize::PackOptions,
-) -> Result<ablebase_build::BuildReport, String> {
-    ablebase_build::build_resume(
-        db,
-        ablebase_build::BuildRequest {
-            job: ablebase_build::JobSource::Upsert(job),
-            page_target: f32::from(page_target),
-            selection_id: None,
-            options,
-            strict_page_target: true,
-        },
-    )
-    .map_err(|e| match e {
-        ablebase_core::Error::InvalidParams(msg) => msg,
-        other => other.to_string(),
-    })
 }
 
 #[tauri::command]
@@ -270,11 +175,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             library_info,
             open_db,
-            export_library_zip,
-            export_library_json,
-            import_library_zip,
             api,
-            build_resume,
             render_selection,
             preview_docx,
             save_resume,
@@ -301,6 +202,18 @@ mod tests {
         for line in include_str!("../../../../fixtures/demo/seed.jsonl").lines() {
             app.handle(serde_json::from_str(line).unwrap()).unwrap();
         }
+    }
+
+    fn pack_via_api(app: &mut App, params: Value) -> ablebase_core::Result<Value> {
+        ablebase_build::handle_request(
+            app,
+            Request {
+                schema_version: SCHEMA_VERSION,
+                id: None,
+                command: "pack".into(),
+                params,
+            },
+        )
     }
 
     #[test]
@@ -350,26 +263,34 @@ mod tests {
                 .unwrap();
         }
 
-        let mut job: Job = serde_json::from_value(json!({ "id": "job/comprehensive" })).unwrap();
-        assert_eq!(
-            build_resume_draft(&app.db, job.clone(), 1, Default::default()).unwrap_err(),
-            "Paste a job description first."
-        );
-        job.mode = "general".into();
-        let selection_id = build_resume_draft(
-            &app.db,
-            job,
-            4,
-            ablebase_optimize::PackOptions {
-                density: Some(Density::Standard),
-                file_kind: Some(ResumeFileKind::Pdf),
-                label: Some("Comprehensive resume".into()),
-                enforce_rules: None,
-                ..Default::default()
-            },
+        let mut job: ablebase_core::Job =
+            serde_json::from_value(json!({ "id": "job/comprehensive" })).unwrap();
+        let err = pack_via_api(
+            &mut app,
+            json!({
+                "job": job,
+                "page_target": 1,
+                "strict_page_target": true,
+            }),
         )
-        .unwrap()
-        .selection_id;
+        .unwrap_err();
+        assert!(err.to_string().contains("Paste a job description first."), "{err}");
+        job.mode = "general".into();
+        let selection_id = pack_via_api(
+            &mut app,
+            json!({
+                "job": job,
+                "page_target": 4,
+                "density": "standard",
+                "file_kind": "pdf",
+                "label": "Comprehensive resume",
+                "strict_page_target": true,
+            }),
+        )
+        .unwrap()["selection_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
         let selection = app.db.get_selection(&selection_id).unwrap();
         assert_eq!(selection.presentation.enforce_rules, Some(false));
         let lang_count = selection
@@ -512,26 +433,26 @@ mod tests {
         assert_eq!(saved["presentation"]["show_gpa"], false);
 
         // Build + validate + per-resume field_override (Build / Editor UI)
-        let report = build_resume_draft(
-            &handle.app.db,
-            serde_json::from_value(json!({
-                "id": "job/tailored",
-                "title": "Engineer",
-                "jd_text": "Requirements: Python.",
-                "mode": "job"
-            }))
-            .unwrap(),
-            1,
-            ablebase_optimize::PackOptions {
-                accept_matches: true,
-                ..Default::default()
-            },
+        let report = pack_via_api(
+            &mut handle.app,
+            json!({
+                "job": {
+                    "id": "job/tailored",
+                    "title": "Engineer",
+                    "jd_text": "Requirements: Python.",
+                    "mode": "job"
+                },
+                "page_target": 1,
+                "accept_matches": true,
+                "strict_page_target": true
+            }),
         )
         .unwrap();
+        let selection_id = report["selection_id"].as_str().unwrap().to_string();
         let val = call(
             &mut handle.app,
             "validate",
-            json!({ "selection_id": report.selection_id }),
+            json!({ "selection_id": selection_id }),
         );
         assert_eq!(val["ok"], true);
 
@@ -539,14 +460,14 @@ mod tests {
             &mut handle.app,
             "resume.edit",
             json!({
-                "selection_id": report.selection_id,
+                "selection_id": selection_id,
                 "target": "education/cascade-bs/graduation",
                 "scope": "once",
                 "field": "field_override",
                 "text": "Dec 2027"
             }),
         );
-        let sel_after_override = handle.app.db.get_selection(&report.selection_id).unwrap();
+        let sel_after_override = handle.app.db.get_selection(&selection_id).unwrap();
         assert_eq!(
             sel_after_override
                 .presentation
@@ -559,7 +480,7 @@ mod tests {
             &mut handle.app,
             "resume.edit",
             json!({
-                "selection_id": report.selection_id,
+                "selection_id": selection_id,
                 "target": "education/cascade-bs/graduation",
                 "scope": "once",
                 "field": "clear_field_override"
@@ -568,7 +489,7 @@ mod tests {
         assert!(!handle
             .app
             .db
-            .get_selection(&report.selection_id)
+            .get_selection(&selection_id)
             .unwrap()
             .presentation
             .fields

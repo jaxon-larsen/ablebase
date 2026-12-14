@@ -35,6 +35,25 @@ pub fn execute(app: &mut App, cmd: Command) -> Result<Value> {
 }
 
 pub fn pack(app: &mut App, params: PackParams) -> Result<Value> {
+    if params.job.is_some() && params.job_id.is_some() {
+        return Err(Error::InvalidParams(
+            "pass either job or job_id, not both".into(),
+        ));
+    }
+    let job = match params.job {
+        Some(job) => {
+            if params.general && job.mode != "general" {
+                return Err(Error::InvalidParams(
+                    "general: true conflicts with non-general inline job".into(),
+                ));
+            }
+            JobSource::Upsert(job)
+        }
+        None => JobSource::Existing {
+            job_id: params.job_id,
+            general: params.general,
+        },
+    };
     let page_target = match params.page_target {
         Some(f) => f,
         None => app.db.get_settings()?.pack.page_target,
@@ -50,14 +69,11 @@ pub fn pack(app: &mut App, params: PackParams) -> Result<Value> {
     let report = build_resume(
         &app.db,
         BuildRequest {
-            job: JobSource::Existing {
-                job_id: params.job_id,
-                general: params.general,
-            },
+            job,
             page_target,
             selection_id: params.selection_id,
             options,
-            strict_page_target: false,
+            strict_page_target: params.strict_page_target,
         },
     )?;
     Ok(serde_json::to_value(report)?)

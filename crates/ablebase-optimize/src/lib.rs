@@ -3,7 +3,10 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-use ablebase_core::models::{Density, Included, PaperSize, ResumeFileKind, ScoreResult, Skill};
+use ablebase_core::models::{
+    Density, Included, LibrarySettings, PaperSize, ResumeFileKind, ScoreResult, Selection, Skill,
+};
+use ablebase_core::presentation::resolve_skill_heading;
 use ablebase_core::{Db, Error, Result};
 use thiserror::Error;
 
@@ -635,6 +638,63 @@ pub fn pack_job_with_options(
     selection_id: Option<&str>,
     options: PackOptions,
 ) -> Result<PackOutput> {
+    Ok(pack_and_fit(db, job_id, page_target, selection_id, options, None::<fn(&LibrarySettings, &Selection) -> Result<NoopOracle>>)?.pack)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageMetrics {
+    pub page_count: usize,
+    pub fill_ratio: Option<f32>,
+}
+
+/// Layout measurement seam implemented by the renderer (`ablebase-render`) and bridged by
+/// `ablebase-build` (or mocked in `ablebase-optimize` tests).
+pub trait PageOracle {
+    fn measure(&self, included: &Included) -> Result<PageMetrics>;
+}
+
+struct NoopOracle;
+impl PageOracle for NoopOracle {
+    fn measure(&self, _included: &Included) -> Result<PageMetrics> {
+        Ok(PageMetrics {
+            page_count: 1,
+            fill_ratio: None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FitReport {
+    pub page_count: usize,
+    pub overflow_pages: usize,
+    pub fill_ratio: Option<f32>,
+    pub trimmed: Vec<String>,
+    pub added: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PackAndFitOutput {
+    pub pack: PackOutput,
+    pub fit: Option<FitReport>,
+    pub selection: Selection,
+    pub scores: ScoreResult,
+    pub rule_ctx: ablebase_core::validate::RuleContext,
+}
+
+/// Pack a job into a selection and, when `make_oracle` is provided and the draft is not
+/// Word-only, run closed-loop PDF fitting and merge `added` / `trimmed` into `pack.dropped`.
+pub fn pack_and_fit<O, F>(
+    db: &Db,
+    job_id: &str,
+    page_target: f32,
+    selection_id: Option<&str>,
+    options: PackOptions,
+    make_oracle: Option<F>,
+) -> Result<PackAndFitOutput>
+where
+    O: PageOracle,
+    F: FnOnce(&LibrarySettings, &Selection) -> Result<O>,
+{
     let settings = db.get_settings()?;
     let job = db.get_job(job_id)?;
     let confirmed_skills = ablebase_core::matching::resolve_confirmed_skills(
@@ -713,7 +773,7 @@ pub fn pack_job_with_options(
         .map(|s| s.created_at.clone())
         .unwrap_or_default();
     let now = ablebase_core::timeutil::now_iso();
-    let sel = ablebase_core::Selection {
+    let mut sel = Selection {
         id,
         job_id: job_id.into(),
         label: options
@@ -731,8 +791,460 @@ pub fn pack_job_with_options(
         Error::Conflict(msg) => Error::Pack(msg),
         other => other,
     })?;
-    db.upsert_selection(sel)?;
-    Ok(output)
+
+    let fit = if let Some(build_oracle) = make_oracle {
+        if sel.presentation.file_kind == Some(ResumeFileKind::Docx) {
+            None
+        } else {
+            let oracle = build_oracle(&settings, &sel)?;
+            let general_job = ablebase_core::matching::is_general_job(&job);
+            let (report, _) = fit_selection_inner(
+                db,
+                &mut sel,
+                &scores,
+                &settings,
+                &rule_ctx,
+                general_job,
+                &oracle,
+            )?;
+            if !report.added.is_empty() {
+                let added_set: HashSet<&str> = report.added.iter().map(String::as_str).collect();
+                output.dropped.retain(|d| !added_set.contains(d.id.as_str()));
+            }
+            for trimmed_id in &report.trimmed {
+                if !output.dropped.iter().any(|d| d.id == *trimmed_id) {
+                    output.dropped.push(DroppedItem {
+                        id: trimmed_id.clone(),
+                        reason: "over_budget".into(),
+                    });
+                }
+            }
+            output.included = sel.included.clone();
+            Some(report)
+        }
+    } else {
+        None
+    };
+
+    db.upsert_selection(sel.clone())?;
+
+    Ok(PackAndFitOutput {
+        pack: output,
+        fit,
+        selection: sel,
+        scores,
+        rule_ctx,
+    })
+}
+
+/// Binary-search trim non-pinned bullets using `oracle` while pruning orphaned entities.
+pub fn binary_search_trim_bullets(
+    base_included: &Included,
+    pinned_bullets: &[String],
+    target_pages: usize,
+    oracle: &dyn PageOracle,
+    max_compiles: usize,
+) -> (Included, Vec<String>) {
+    let pinned_set: HashSet<&str> = pinned_bullets.iter().map(String::as_str).collect();
+    let mut kept_pinned = Vec::new();
+    let mut trimmable = Vec::new();
+    for b in &base_included.bullets {
+        if pinned_set.contains(b.as_str()) {
+            kept_pinned.push(b.clone());
+        } else {
+            trimmable.push(b.clone());
+        }
+    }
+    if trimmable.is_empty() {
+        return (base_included.clone(), Vec::new());
+    }
+
+    let make_candidate = |keep_count: usize| -> Included {
+        let keep_set: HashSet<&str> = trimmable
+            .iter()
+            .take(keep_count)
+            .map(String::as_str)
+            .chain(kept_pinned.iter().map(String::as_str))
+            .collect();
+        let mut inc = base_included.clone();
+        inc.bullets.retain(|b| keep_set.contains(b.as_str()));
+        inc.prune_orphaned_parents();
+        inc
+    };
+
+    let mut lo = 0usize;
+    let mut hi = trimmable.len();
+    let mut best = 0usize;
+    let mut compiles = 0usize;
+
+    while lo <= hi && compiles < max_compiles {
+        let mid = lo + (hi - lo) / 2;
+        if mid == trimmable.len() {
+            if hi == 0 {
+                break;
+            }
+            hi = mid.saturating_sub(1);
+            continue;
+        }
+        let candidate = make_candidate(mid);
+        compiles += 1;
+        let fits = oracle
+            .measure(&candidate)
+            .is_ok_and(|m| m.page_count <= target_pages);
+        if fits {
+            best = mid;
+            lo = mid + 1;
+        } else {
+            if mid == 0 {
+                break;
+            }
+            hi = mid - 1;
+        }
+    }
+
+    let trimmed = trimmable[best..].to_vec();
+    (make_candidate(best), trimmed)
+}
+
+/// Fit an existing saved selection against `oracle` (overflow trim or headroom fill), persisting
+/// any `included` changes back to `db`.
+pub fn fit_selection_with_oracle(
+    db: &Db,
+    selection_id: &str,
+    scores: &ScoreResult,
+    oracle: &dyn PageOracle,
+) -> Result<FitReport> {
+    let settings = db.get_settings()?;
+    let mut sel = db.get_selection(selection_id)?;
+    let rule_ctx = ablebase_core::validate::RuleContext::load(db, &settings, &sel.presentation)?;
+    // A selection whose job was deleted keeps its stored confirmation.
+    let general_job = match db.get_job(&sel.job_id) {
+        Ok(job) => ablebase_core::matching::is_general_job(&job),
+        Err(Error::NotFound(_)) => false,
+        Err(error) => return Err(error),
+    };
+    let (report, changed) = fit_selection_inner(
+        db,
+        &mut sel,
+        scores,
+        &settings,
+        &rule_ctx,
+        general_job,
+        oracle,
+    )?;
+    if changed {
+        db.upsert_selection(sel)?;
+    }
+    Ok(report)
+}
+
+fn fit_selection_inner(
+    db: &Db,
+    sel: &mut Selection,
+    scores: &ScoreResult,
+    settings: &LibrarySettings,
+    rule_ctx: &ablebase_core::validate::RuleContext,
+    general_job: bool,
+    oracle: &dyn PageOracle,
+) -> Result<(FitReport, bool)> {
+    let target_pages = sel.page_target.ceil().max(1.0) as usize;
+    let mut doc = oracle.measure(&sel.included)?;
+
+    let mut trimmed = Vec::new();
+    let mut added = Vec::new();
+    let mut changed = false;
+
+    if doc.page_count > target_pages {
+        // Order bullets by score descending so binary search keeps the highest-scoring prefix.
+        let mut scored_bullets = sel.included.bullets.clone();
+        scored_bullets.sort_by(|a, b| {
+            let sa = scores.bullet_scores.get(a).copied().unwrap_or(0.0);
+            let sb = scores.bullet_scores.get(b).copied().unwrap_or(0.0);
+            sb.partial_cmp(&sa)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.cmp(b))
+        });
+        let mut ordered = sel.included.clone();
+        ordered.bullets = scored_bullets;
+
+        let (mut fitted, dropped) = binary_search_trim_bullets(
+            &ordered,
+            &sel.presentation.pinned_bullets,
+            target_pages,
+            oracle,
+            10,
+        );
+        trimmed.extend(dropped);
+        doc = oracle.measure(&fitted)?;
+
+        // If still overflowing, trim trailing non-pinned entities (awards/certs/classes/pubs).
+        if doc.page_count > target_pages {
+            let pinned_ent: HashSet<&str> = sel
+                .presentation
+                .pinned_entities
+                .iter()
+                .map(String::as_str)
+                .collect();
+            let mut trailing: Vec<(String, f32)> = fitted
+                .entities
+                .iter()
+                .filter(|id| {
+                    !pinned_ent.contains(id.as_str())
+                        && ablebase_core::EntityKind::from_id(id)
+                            .is_some_and(|k| k.is_fit_trailing())
+                })
+                .map(|id| {
+                    (
+                        id.clone(),
+                        scores.entity_scores.get(id).copied().unwrap_or(0.0),
+                    )
+                })
+                .collect();
+            trailing.sort_by(|a, b| {
+                a.1.partial_cmp(&b.1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| b.0.cmp(&a.0))
+            });
+            for (eid, _) in trailing.into_iter().take(6) {
+                if doc.page_count <= target_pages {
+                    break;
+                }
+                fitted.entities.retain(|x| x != &eid);
+                trimmed.push(eid);
+                if let Ok(next_doc) = oracle.measure(&fitted) {
+                    doc = next_doc;
+                }
+            }
+        }
+        sel.included = fitted;
+        changed = !trimmed.is_empty();
+    } else if doc.page_count <= target_pages && doc.fill_ratio.is_some_and(|r| r < 0.84) {
+        // Headroom fill: add ranked remaining eligible bullets, then eligible rule-compliant skills.
+        let existing_bullets: HashSet<String> = sel.included.bullets.iter().cloned().collect();
+        let existing_skills: HashSet<String> = sel.included.skills.iter().cloned().collect();
+        let hidden: HashSet<&str> = sel.presentation.hidden.iter().map(String::as_str).collect();
+
+        let mut extra_bullets: Vec<(String, f32)> = scores
+            .bullet_scores
+            .iter()
+            .filter(|(id, s)| {
+                let eid = ablebase_core::BulletRef::entity_id_of(id);
+                let parent_ok = eid.is_some_and(|e| {
+                    let kind_ok = ablebase_core::EntityKind::from_id(e).is_some_and(|k| {
+                        matches!(
+                            k,
+                            ablebase_core::EntityKind::Experience
+                                | ablebase_core::EntityKind::Project
+                                | ablebase_core::EntityKind::Publication
+                        )
+                    });
+                    let pinned = sel.presentation.pinned_entities.iter().any(|p| p == e);
+                    kind_ok && !hidden.contains(e) && rule_ctx.is_class_allowed(e, pinned)
+                });
+                **s > 0.0
+                    && !existing_bullets.contains(*id)
+                    && !hidden.contains(id.as_str())
+                    && parent_ok
+            })
+            .map(|(id, s)| (id.clone(), *s))
+            .collect();
+        extra_bullets.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        let candidate_bullets: Vec<String> = extra_bullets
+            .into_iter()
+            .take(12)
+            .map(|(id, _)| id)
+            .collect();
+
+        let push_bullet = |base: &Included, bref: &str| -> Included {
+            let mut next = base.clone();
+            if let Some(eid) = ablebase_core::BulletRef::entity_id_of(bref) {
+                if !next.entities.iter().any(|e| e == eid) {
+                    next.entities.push(eid.to_string());
+                }
+            }
+            next.bullets.push(bref.to_string());
+            next
+        };
+
+        if !candidate_bullets.is_empty() {
+            let mut lo = 0usize;
+            let mut hi = candidate_bullets.len();
+            let mut best = 0usize;
+            let mut best_doc: Option<PageMetrics> = None;
+            let mut compiles = 0usize;
+            while lo <= hi && compiles < 4 {
+                let mid = lo + (hi - lo) / 2;
+                if mid == 0 {
+                    lo = 1;
+                    continue;
+                }
+                let mut cand = sel.included.clone();
+                for bref in candidate_bullets.iter().take(mid) {
+                    cand = push_bullet(&cand, bref);
+                }
+                compiles += 1;
+                if let Ok(d) = oracle.measure(&cand) {
+                    if d.page_count <= target_pages {
+                        best = mid;
+                        best_doc = Some(d);
+                        lo = mid + 1;
+                        continue;
+                    }
+                }
+                hi = mid - 1;
+            }
+            if let Some(next_doc) = best_doc {
+                for bref in candidate_bullets.iter().take(best) {
+                    sel.included = push_bullet(&sel.included, bref);
+                    added.push(bref.clone());
+                }
+                doc = next_doc;
+                changed = true;
+            }
+            let skip_to = if lo > hi && best < candidate_bullets.len() {
+                best + 1
+            } else {
+                best
+            };
+            for bref in candidate_bullets.iter().skip(skip_to) {
+                if compiles >= 8 {
+                    break;
+                }
+                let cand = push_bullet(&sel.included, bref);
+                compiles += 1;
+                if let Ok(next_doc) = oracle.measure(&cand) {
+                    if next_doc.page_count <= target_pages {
+                        doc = next_doc;
+                        sel.included = cand;
+                        added.push(bref.clone());
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        // Fill remaining space with skill chips independently of bullet overflows, obeying all rules.
+        let mut skill_heading_counts: HashMap<String, usize> = HashMap::new();
+        let mut existing_skill_objs = Vec::new();
+        for sid in &sel.included.skills {
+            if let Ok(sk) = db.get_skill(sid) {
+                let h = resolve_skill_heading(&sk, &sel.presentation, &settings.presentation);
+                *skill_heading_counts.entry(h).or_insert(0) += 1;
+                existing_skill_objs.push(sk);
+            }
+        }
+
+        let tailored_confirmed_set = ablebase_core::matching::confirmed_skill_filter(
+            general_job,
+            scores,
+            sel.confirmed_skills.as_deref(),
+        );
+
+        let mut extra_skills: Vec<(String, f32)> = scores
+            .skill_scores
+            .iter()
+            .filter(|(id, s)| {
+                **s > 0.0
+                    && !existing_skills.contains(*id)
+                    && !hidden.contains(id.as_str())
+                    && tailored_confirmed_set
+                        .as_ref()
+                        .is_none_or(|allowed| allowed.contains(id.as_str()))
+            })
+            .map(|(id, s)| (id.clone(), *s))
+            .collect();
+        extra_skills.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.0.cmp(&b.0))
+        });
+
+        let (_, max_skills) = ablebase_core::presentation::skill_section_bounds_from_prefs(
+            &settings.presentation,
+            sel.page_target,
+        );
+        let mut eligible_skills = Vec::new();
+        for (sid, _) in extra_skills {
+            if max_skills
+                .is_some_and(|cap| sel.included.skills.len() + eligible_skills.len() >= cap)
+            {
+                break;
+            }
+            let Ok(sk) = db.get_skill(&sid) else {
+                continue;
+            };
+            if sk.exclude {
+                continue;
+            }
+            let h = resolve_skill_heading(&sk, &sel.presentation, &settings.presentation);
+            let heading_count = skill_heading_counts.get(&h).copied().unwrap_or(0);
+            let refs: Vec<&Skill> = existing_skill_objs.iter().collect();
+            match rule_ctx.gate_skill(&sid, &refs, heading_count, &scores.matched_terms, false) {
+                ablebase_core::validate::SkillGate::Allow => {}
+                _ => continue,
+            }
+            *skill_heading_counts.entry(h).or_insert(0) += 1;
+            existing_skill_objs.push(sk);
+            eligible_skills.push(sid);
+        }
+
+        if !eligible_skills.is_empty() && doc.page_count <= target_pages {
+            let mut lo = 0usize;
+            let mut hi = eligible_skills.len();
+            let mut best = 0usize;
+            let mut best_doc: Option<PageMetrics> = None;
+            let mut compiles = 0usize;
+            while lo <= hi && compiles < 6 {
+                let mid = lo + (hi - lo) / 2;
+                if mid == 0 {
+                    lo = 1;
+                    continue;
+                }
+                let mut cand = sel.included.clone();
+                cand.skills
+                    .extend(eligible_skills.iter().take(mid).cloned());
+                compiles += 1;
+                if let Ok(d) = oracle.measure(&cand) {
+                    if d.page_count <= target_pages {
+                        best = mid;
+                        best_doc = Some(d);
+                        lo = mid + 1;
+                        continue;
+                    }
+                }
+                hi = mid - 1;
+            }
+            if let Some(next_doc) = best_doc {
+                for sid in eligible_skills.into_iter().take(best) {
+                    sel.included.skills.push(sid.clone());
+                    added.push(sid);
+                }
+                doc = next_doc;
+                changed = true;
+            }
+        }
+    }
+
+    rule_ctx.require_ok(db, sel).map_err(|e| match e {
+        Error::Conflict(msg) => Error::Pack(msg),
+        other => other,
+    })?;
+
+    let overflow_pages = doc.page_count.saturating_sub(target_pages);
+    Ok((
+        FitReport {
+            page_count: doc.page_count,
+            overflow_pages,
+            fill_ratio: doc.fill_ratio,
+            trimmed,
+            added,
+        },
+        changed,
+    ))
 }
 
 #[cfg(test)]
@@ -1226,5 +1738,247 @@ mod tests {
             .dropped
             .iter()
             .any(|d| d.id == "tools/platforms/linux" && d.reason == "rule_duplicate_skill"));
+    }
+
+    struct MockOracle {
+        heavy_bullets: HashSet<String>,
+        max_bullets: usize,
+        base_fill: Option<f32>,
+    }
+
+    impl PageOracle for MockOracle {
+        fn measure(&self, included: &Included) -> Result<PageMetrics> {
+            let has_heavy = included
+                .bullets
+                .iter()
+                .any(|b| self.heavy_bullets.contains(b));
+            let over = has_heavy || included.bullets.len() > self.max_bullets;
+            let page_count = if over { 2 } else { 1 };
+            let fill_ratio = self.base_fill.map(|base| {
+                let extra = included.bullets.len() as f32 * 0.05 + included.skills.len() as f32 * 0.02;
+                (base + extra).min(0.98)
+            });
+            Ok(PageMetrics {
+                page_count,
+                fill_ratio,
+            })
+        }
+    }
+
+    #[test]
+    fn mock_oracle_trims_overflow_and_prunes_orphan_parents() {
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_job(ablebase_core::models::Job {
+            id: "job/m".into(),
+            title: Some("Dev".into()),
+            company: None,
+            source_url: None,
+            jd_text: "rust".into(),
+            mode: "job".into(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+        db.upsert_selection(Selection {
+            id: "selection/m".into(),
+            job_id: "job/m".into(),
+            label: None,
+            page_target: 1.0,
+            included: Included {
+                section_order: vec!["experience".into(), "projects".into()],
+                entities: vec!["experience/a".into(), "projects/b".into()],
+                bullets: vec![
+                    "experience/a:0".into(),
+                    "projects/b:0".into(),
+                    "projects/b:1".into(),
+                ],
+                skills: vec![],
+            },
+            score_snapshot: None,
+            presentation: ablebase_core::models::PresentationOverrides {
+                pinned_bullets: vec!["experience/a:0".into()],
+                ..Default::default()
+            },
+            confirmed_skills: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+
+        let mut bullet_scores = BTreeMap::new();
+        bullet_scores.insert("experience/a:0".into(), 0.9);
+        bullet_scores.insert("projects/b:0".into(), 0.5);
+        bullet_scores.insert("projects/b:1".into(), 0.4);
+        let scores = ScoreResult {
+            engine: "test".into(),
+            schema_version: 1,
+            bullet_scores,
+            entity_scores: BTreeMap::new(),
+            skill_scores: BTreeMap::new(),
+            required_skills: vec![],
+            matched_terms: vec![],
+            missing_critical_terms: vec![],
+            fit_summary: String::new(),
+            low_fit_fallback: false,
+            confirmed_none: false,
+            embedding_model: None,
+            embedding_checksum: None,
+            warnings: vec![],
+        };
+
+        let oracle = MockOracle {
+            heavy_bullets: HashSet::new(),
+            max_bullets: 1,
+            base_fill: Some(0.9),
+        };
+        let report = fit_selection_with_oracle(&db, "selection/m", &scores, &oracle).unwrap();
+        assert_eq!(report.page_count, 1);
+        assert_eq!(report.trimmed, vec!["projects/b:0", "projects/b:1"]);
+        let saved = db.get_selection("selection/m").unwrap();
+        assert_eq!(saved.included.bullets, vec!["experience/a:0"]);
+        // Orphaned `projects/b` was pruned when both of its bullets were trimmed.
+        assert_eq!(saved.included.entities, vec!["experience/a"]);
+    }
+
+    #[test]
+    fn mock_oracle_headroom_fill_respects_confirmed_skills_and_updates_dropped() {
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_experience(ablebase_core::models::Experience {
+            id: "experience/eng".into(),
+            title: "Engineer".into(),
+            organization: "Acme".into(),
+            location: None,
+            start_date: None,
+            end_date: None,
+            employment_type: None,
+            notes: None,
+            keywords: vec!["rust".into()],
+            tags: vec![],
+            exclude: false,
+            exclude_from_portfolio: None,
+            sort_hint: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+        db.upsert_bullet(ablebase_core::models::Bullet {
+            id: "experience/eng:0".into(),
+            entity_id: "experience/eng".into(),
+            entity_kind: "experience".into(),
+            position: 0,
+            text: "Built Rust APIs".into(),
+            exclude: false,
+            exclude_from_portfolio: None,
+        })
+        .unwrap();
+        db.upsert_bullet(ablebase_core::models::Bullet {
+            id: "experience/eng:1".into(),
+            entity_id: "experience/eng".into(),
+            entity_kind: "experience".into(),
+            position: 1,
+            text: "Added Rust CLI tests".into(),
+            exclude: false,
+            exclude_from_portfolio: None,
+        })
+        .unwrap();
+        for (id, name) in [
+            ("skills/rust", "Rust"),
+            ("skills/python", "Python"),
+        ] {
+            db.upsert_skill(Skill {
+                id: id.into(),
+                name: name.into(),
+                category: None,
+                skill_kind: "skill".into(),
+                years: None,
+                started: None,
+                notes: None,
+                keywords: vec![],
+                tags: vec![],
+                aliases: vec![],
+                case_sensitive: false,
+                needs_context: vec![],
+                exclude: false,
+                exclude_from_portfolio: None,
+                sort_hint: 0,
+                created_at: String::new(),
+                updated_at: String::new(),
+            })
+            .unwrap();
+        }
+        db.upsert_job(ablebase_core::models::Job {
+            id: "job/r".into(),
+            title: Some("Dev".into()),
+            company: None,
+            source_url: None,
+            jd_text: "Requirements: Rust.".into(),
+            mode: "job".into(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+
+        let out = pack_and_fit(
+            &db,
+            "job/r",
+            1.0,
+            None,
+            PackOptions {
+                accept_matches: true,
+                ..Default::default()
+            },
+            Some(|_: &LibrarySettings, _: &Selection| {
+                Ok(MockOracle {
+                    heavy_bullets: HashSet::new(),
+                    max_bullets: 5,
+                    base_fill: Some(0.5),
+                })
+            }),
+        )
+        .unwrap();
+        // Python was not confirmed for this tailored job, so headroom fill must not inject it.
+        assert_eq!(out.selection.included.skills, vec!["skills/rust"]);
+        assert!(out
+            .selection
+            .included
+            .bullets
+            .contains(&"experience/eng:0".to_string()));
+        assert!(out.fit.is_some());
+    }
+
+    struct FailingOracle;
+
+    impl PageOracle for FailingOracle {
+        fn measure(&self, _included: &Included) -> Result<PageMetrics> {
+            Err(Error::Pack("oracle failed".into()))
+        }
+    }
+
+    #[test]
+    fn pack_and_fit_does_not_persist_selection_when_oracle_errors() {
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_job(ablebase_core::models::Job {
+            id: "job/fail".into(),
+            title: None,
+            company: None,
+            source_url: None,
+            jd_text: String::new(),
+            mode: "general".into(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+
+        let err = pack_and_fit(
+            &db,
+            "job/fail",
+            1.0,
+            None,
+            PackOptions::default(),
+            Some(|_: &LibrarySettings, _: &Selection| Ok(FailingOracle)),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("oracle failed"), "{err}");
+        assert!(db.get_selection("selection/job/fail").is_err());
     }
 }

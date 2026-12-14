@@ -354,17 +354,7 @@ pub fn apply_evidence(db: &Db, selection_id: &str, patch: &Value) -> Result<Valu
         let (pin_bullets, pin_entities) = apply_selection_patch_fields(&mut sel, patch)?;
 
         // Prune orphaned parent entities whose kind requires bullets (e.g., if user unchecked all bullets).
-        let active_bullet_parents: HashSet<&str> = sel
-            .included
-            .bullets
-            .iter()
-            .filter_map(|b| crate::BulletRef::entity_id_of(b))
-            .collect();
-        sel.included.entities.retain(|id| {
-            let needs_bullets =
-                EntityKind::from_id(id).is_some_and(|k| k.requires_included_bullets());
-            !needs_bullets || active_bullet_parents.contains(id.as_str())
-        });
+        sel.included.prune_orphaned_parents();
 
         let pinned = &mut sel.presentation.pinned_bullets;
         pinned.retain(|id| sel.included.bullets.contains(id));

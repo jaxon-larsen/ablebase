@@ -28,8 +28,11 @@ mod phase4_tests;
 
 pub use api::{App, Request, Response, SCHEMA_VERSION};
 pub use command::{
-    Command, LibraryExportParams, LibraryImportParams, PackParams, RenderParams, SiteExportParams,
-    SiteResumeSpec,
+    Command, EntityGetParams, EntityListParams, EntityUpsertParams, IdParams, JobIdParams,
+    JobLoadParams, JobUpsertParams, LibraryExportParams, LibraryImportParams, LinkDeleteParams,
+    LinkListParams, LinkUpsertParams, LinksCheckParams, PackParams, RenderParams, ResumeEditParams,
+    RevisionListParams, RevisionRevertParams, ScoreParams, SettingsPresetParams, SiteExportParams,
+    SiteResumeSpec, SkillSetHeadingParams, ValidateParams,
 };
 pub use config::{app_data_db_path, app_local_output_dir, app_state_path, Config, HostState};
 pub use db::Db;

@@ -54,7 +54,6 @@ version = "0.1.0"
 dependencies = [
  "ablebase-build",
  "ablebase-core",
- "ablebase-optimize",
  "ablebase-render",
  "libloading 0.9.1",
  "parking_lot",

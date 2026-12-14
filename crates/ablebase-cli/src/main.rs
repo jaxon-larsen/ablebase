@@ -300,32 +300,16 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             job,
             accept_matches,
             skills,
-        } => {
-            let req = Request {
-                schema_version: SCHEMA_VERSION,
-                id: None,
-                command: "score".into(),
-                params: json!({
-                    "job_id": job,
-                    "accept_matches": accept_matches,
-                    "confirmed_skills": skill_list(skills),
-                }),
-            };
-            let (resp, exit) = ablebase_build::dispatch(&mut app, req);
-            println!("{}", serde_json::to_string_pretty(&resp)?);
-            Ok(ExitCode::from(exit as u8))
-        }
-        Commands::Match { job } => {
-            let req = Request {
-                schema_version: SCHEMA_VERSION,
-                id: None,
-                command: "match".into(),
-                params: json!({ "job_id": job }),
-            };
-            let (resp, exit) = ablebase_build::dispatch(&mut app, req);
-            println!("{}", serde_json::to_string_pretty(&resp)?);
-            Ok(ExitCode::from(exit as u8))
-        }
+        } => dispatch_print(
+            &mut app,
+            "score",
+            json!({
+                "job_id": job,
+                "accept_matches": accept_matches,
+                "confirmed_skills": skill_list(skills),
+            }),
+        ),
+        Commands::Match { job } => dispatch_print(&mut app, "match", json!({ "job_id": job })),
         Commands::Pack {
             job,
             general,
@@ -348,6 +332,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             };
             let params = PackParams {
                 job_id: job,
+                job: None,
                 general,
                 page_target: pages,
                 selection_id: selection,
@@ -365,6 +350,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 enforce_rules: rule_override,
                 accept_matches,
                 confirmed_skills: skill_list(skills),
+                strict_page_target: false,
             };
             print_result(ablebase_build::pack(&mut app, params))
         }
@@ -452,122 +438,38 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             selection,
             strict,
             check_links,
-        } => {
-            let res = ablebase_core::validate::validate_selection(&app.db, &selection, strict);
-            match res {
-                Ok(mut v) => {
-                    let mut links_ok = true;
-                    let mut links_report = None;
-                    if check_links {
-                        let report = match ablebase_core::links::check_links(
-                            &app.db,
-                            Some(&selection),
-                            false,
-                            strict,
-                        ) {
-                            Ok(r) => r,
-                            Err(e) => {
-                                println!(
-                                    "{}",
-                                    serde_json::to_string_pretty(&Response::err(None, &e))?
-                                );
-                                return Ok(ExitCode::from(e.exit_code() as u8));
-                            }
-                        };
-                        links_ok = report.ok;
-                        if !report.ok {
-                            for item in report.items.iter().filter(|i| {
-                                i.status == ablebase_core::links::LinkStatus::Broken
-                                    || (strict
-                                        && i.status
-                                            == ablebase_core::links::LinkStatus::Inconclusive)
-                            }) {
-                                v.errors.push(ablebase_core::validate::ValidationIssue {
-                                    code: "broken_link".into(),
-                                    message: format!(
-                                        "{} ({}) failed link check ({}): {}",
-                                        item.target,
-                                        item.field,
-                                        item.http_status
-                                            .map(|c| c.to_string())
-                                            .unwrap_or_else(|| "network error".into()),
-                                        item.url
-                                    ),
-                                    target: Some(item.target.clone()),
-                                });
-                            }
-                            v.ok = false;
-                        }
-                        links_report = Some(report);
-                    }
-                    let ok = v.ok && links_ok;
-                    let mut json = serde_json::to_value(&v)?;
-                    if let (Some(obj), Some(report)) = (json.as_object_mut(), links_report) {
-                        obj.insert("links".into(), serde_json::to_value(report)?);
-                    }
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&Response::ok(None, json))?
-                    );
-                    if !ok {
-                        Ok(ExitCode::from(1))
-                    } else {
-                        Ok(ExitCode::SUCCESS)
-                    }
-                }
-                Err(e) => {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&Response::err(None, &e))?
-                    );
-                    Ok(ExitCode::from(e.exit_code() as u8))
-                }
-            }
-        }
+        } => dispatch_check(
+            &mut app,
+            "validate",
+            json!({
+                "selection_id": selection,
+                "strict": strict,
+                "check_links": check_links,
+            }),
+        ),
         Commands::CheckLinks {
             selection,
             include_excluded,
             strict,
-        } => {
-            match ablebase_core::links::check_links(
-                &app.db,
-                selection.as_deref(),
-                include_excluded,
-                strict,
-            ) {
-                Ok(report) => {
-                    let ok = report.ok;
-                    let json = serde_json::to_value(&report)?;
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&Response::ok(None, json))?
-                    );
-                    if !ok {
-                        Ok(ExitCode::from(1))
-                    } else {
-                        Ok(ExitCode::SUCCESS)
-                    }
-                }
-                Err(e) => {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&Response::err(None, &e))?
-                    );
-                    Ok(ExitCode::from(e.exit_code() as u8))
-                }
-            }
-        }
+        } => dispatch_check(
+            &mut app,
+            "links.check",
+            json!({
+                "selection_id": selection,
+                "include_excluded": include_excluded,
+                "strict": strict,
+            }),
+        ),
         Commands::Revision { action } => match action {
             RevisionAction::List { target, limit } => {
-                let res = app
-                    .db
-                    .list_revisions(target.as_deref(), limit)
-                    .map(|items| json!({ "items": items }));
-                print_result(res)
+                let mut params = json!({ "limit": limit });
+                if let Some(tid) = target {
+                    params["target_id"] = json!(tid);
+                }
+                dispatch_print(&mut app, "revision.list", params)
             }
             RevisionAction::Revert { id } => {
-                let res = app.db.revert_revision(id);
-                print_result(res)
+                dispatch_print(&mut app, "revision.revert", json!({ "id": id }))
             }
         },
         Commands::Job { action } => match action {
@@ -587,50 +489,14 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 if let Some(st) = status {
                     params["status"] = json!(st);
                 }
-                let req = Request {
-                    schema_version: SCHEMA_VERSION,
-                    id: None,
-                    command: "job.load".into(),
-                    params,
-                };
-                let (resp, exit) = ablebase_build::dispatch(&mut app, req);
-                println!("{}", serde_json::to_string_pretty(&resp)?);
-                Ok(ExitCode::from(exit as u8))
+                dispatch_print(&mut app, "job.load", params)
             }
-            JobAction::List => {
-                let req = Request {
-                    schema_version: SCHEMA_VERSION,
-                    id: None,
-                    command: "job.list".into(),
-                    params: json!({}),
-                };
-                let (resp, exit) = ablebase_build::dispatch(&mut app, req);
-                println!("{}", serde_json::to_string_pretty(&resp)?);
-                Ok(ExitCode::from(exit as u8))
-            }
+            JobAction::List => dispatch_print(&mut app, "job.list", json!({})),
         },
         Commands::Selection { action } => match action {
-            SelectionAction::List => {
-                let req = Request {
-                    schema_version: SCHEMA_VERSION,
-                    id: None,
-                    command: "selection.list".into(),
-                    params: json!({}),
-                };
-                let (resp, exit) = ablebase_build::dispatch(&mut app, req);
-                println!("{}", serde_json::to_string_pretty(&resp)?);
-                Ok(ExitCode::from(exit as u8))
-            }
+            SelectionAction::List => dispatch_print(&mut app, "selection.list", json!({})),
             SelectionAction::Get { id } => {
-                let req = Request {
-                    schema_version: SCHEMA_VERSION,
-                    id: None,
-                    command: "selection.get".into(),
-                    params: json!({ "id": id }),
-                };
-                let (resp, exit) = ablebase_build::dispatch(&mut app, req);
-                println!("{}", serde_json::to_string_pretty(&resp)?);
-                Ok(ExitCode::from(exit as u8))
+                dispatch_print(&mut app, "selection.get", json!({ "id": id }))
             }
             SelectionAction::Patch {
                 id,
@@ -664,30 +530,12 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 if let Some(items) = skill_list(entity_order) {
                     params["entity_order"] = json!(items);
                 }
-                let req = Request {
-                    schema_version: SCHEMA_VERSION,
-                    id: None,
-                    command: "selection.patch".into(),
-                    params,
-                };
-                let (resp, exit) = ablebase_build::dispatch(&mut app, req);
-                println!("{}", serde_json::to_string_pretty(&resp)?);
-                Ok(ExitCode::from(exit as u8))
+                dispatch_print(&mut app, "selection.patch", params)
             }
         },
         Commands::Library {
             action: LibraryAction::Repair,
-        } => {
-            let req = Request {
-                schema_version: SCHEMA_VERSION,
-                id: None,
-                command: "library.repair".into(),
-                params: json!({}),
-            };
-            let (resp, exit) = ablebase_build::dispatch(&mut app, req);
-            println!("{}", serde_json::to_string_pretty(&resp)?);
-            Ok(ExitCode::from(exit as u8))
-        }
+        } => dispatch_print(&mut app, "library.repair", json!({})),
     }
 }
 
@@ -699,6 +547,49 @@ fn skill_list(skills: Option<Vec<String>>) -> Option<Vec<String>> {
             .filter(|s| !s.is_empty())
             .collect()
     })
+}
+
+fn dispatch_print(
+    app: &mut App,
+    command: &str,
+    params: Value,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let req = Request {
+        schema_version: SCHEMA_VERSION,
+        id: None,
+        command: command.into(),
+        params,
+    };
+    let (resp, exit) = ablebase_build::dispatch(app, req);
+    println!("{}", serde_json::to_string_pretty(&resp)?);
+    Ok(ExitCode::from(exit as u8))
+}
+
+fn dispatch_check(
+    app: &mut App,
+    command: &str,
+    params: Value,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let req = Request {
+        schema_version: SCHEMA_VERSION,
+        id: None,
+        command: command.into(),
+        params,
+    };
+    let (resp, exit) = ablebase_build::dispatch(app, req);
+    println!("{}", serde_json::to_string_pretty(&resp)?);
+    if exit == 0
+        && resp
+            .result
+            .as_ref()
+            .and_then(|r| r.get("ok"))
+            .and_then(Value::as_bool)
+            == Some(false)
+    {
+        Ok(ExitCode::from(1))
+    } else {
+        Ok(ExitCode::from(exit as u8))
+    }
 }
 
 fn print_result(res: Result<Value, Error>) -> Result<ExitCode, Box<dyn std::error::Error>> {

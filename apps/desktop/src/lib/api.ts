@@ -257,11 +257,14 @@ export async function exportLibraryZip(
   path: string,
   includeJobs = false,
 ): Promise<{ path: string }> {
-  return tauriInvoke("export_library_zip", { path, includeJobs });
+  return api<{ path: string }>("library.export", { path, include_jobs: includeJobs });
 }
 
 export async function exportLibraryJson(path: string): Promise<void> {
-  return tauriInvoke("export_library_json", { path });
+  if (!path.toLowerCase().endsWith(".json")) {
+    throw "Choose a filename ending in .json.";
+  }
+  await api("site.export", { out: path, include_excluded: false });
 }
 
 export async function importLibraryZip(
@@ -269,10 +272,10 @@ export async function importLibraryZip(
   mode: "merge" | "replace",
   includeSettings?: boolean,
 ): Promise<{ upserted: number }> {
-  return tauriInvoke("import_library_zip", {
+  return api<{ upserted: number }>("library.import", {
     path,
     mode,
-    includeSettings: includeSettings ?? null,
+    include_settings: includeSettings ?? null,
   });
 }
 
@@ -352,7 +355,30 @@ export async function buildResume(options: {
   /** Exact confirmed skill ids (same as CLI `pack --skills`). Tailored builds need this or `acceptMatches`. */
   confirmedSkills?: string[] | null;
 }): Promise<{ selection_id: string; warnings: string[]; omitted_required_skills?: OmittedSkill[] }> {
-  return tauriInvoke("build_resume", options);
+  try {
+    const res = await api<{
+      selection_id: string;
+      warnings?: string[];
+      omitted_required_skills?: OmittedSkill[];
+    }>("pack", {
+      job: options.job,
+      page_target: options.pageTarget,
+      density: options.density,
+      label: options.label,
+      file_kind: options.fileKind,
+      enforce_rules: options.enforceRules ?? null,
+      accept_matches: options.acceptMatches ?? false,
+      confirmed_skills: options.confirmedSkills ?? null,
+      strict_page_target: true,
+    });
+    return {
+      selection_id: res.selection_id,
+      warnings: res.warnings ?? [],
+      omitted_required_skills: res.omitted_required_skills,
+    };
+  } catch (e) {
+    throw String(e).replace(/^invalid params:\s*/i, "");
+  }
 }
 
 const BUILD_WARNINGS_KEY = "ablebase:build-warnings:";

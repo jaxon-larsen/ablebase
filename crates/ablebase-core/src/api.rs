@@ -3,7 +3,12 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::command::{Command, JobLoadParams, LibraryExportParams, LibraryImportParams};
+use crate::command::{
+    Command, EntityGetParams, EntityListParams, EntityUpsertParams, IdParams, JobIdParams,
+    JobLoadParams, JobUpsertParams, LibraryExportParams, LibraryImportParams, LinkDeleteParams,
+    LinkListParams, LinkUpsertParams, LinksCheckParams, ResumeEditParams, RevisionListParams, RevisionRevertParams, ScoreParams, SettingsPresetParams,
+    SkillSetHeadingParams, ValidateParams,
+};
 use crate::config::Config;
 use crate::db::Db;
 use crate::error::{Error, Result};
@@ -103,34 +108,34 @@ impl App {
     /// must go through `ablebase_build::handle_request`.
     pub fn execute(&mut self, cmd: Command) -> Result<Value> {
         match cmd {
-            Command::EntityGet(p) => self.entity_get(&p),
-            Command::EntityList(p) => self.entity_list(&p),
-            Command::EntityUpsert(p) => self.entity_upsert(&p),
-            Command::EntityDelete(p) => self.entity_delete(&p),
-            Command::LinkList(p) => self.link_list(&p),
-            Command::LinkUpsert(p) => self.link_upsert(&p),
-            Command::LinkDelete(p) => self.link_delete(&p),
-            Command::JobUpsert(p) => self.job_upsert(&p),
+            Command::EntityGet(p) => self.entity_get(p),
+            Command::EntityList(p) => self.entity_list(p),
+            Command::EntityUpsert(p) => self.entity_upsert(p),
+            Command::EntityDelete(p) => self.entity_delete(p),
+            Command::LinkList(p) => self.link_list(p),
+            Command::LinkUpsert(p) => self.link_upsert(p),
+            Command::LinkDelete(p) => self.link_delete(p),
+            Command::JobUpsert(p) => self.job_upsert(p),
             Command::JobLoad(p) => self.job_load(&p),
-            Command::JobGet(p) => self.job_get(&p),
+            Command::JobGet(p) => self.job_get(p),
             Command::JobList => self.job_list(),
-            Command::Match(p) => self.match_job(&p),
-            Command::Score(p) => self.score(&p),
-            Command::SelectionGet(p) => self.selection_get(&p),
+            Command::Match(p) => self.match_job(p),
+            Command::Score(p) => self.score(p),
+            Command::SelectionGet(p) => self.selection_get(p),
             Command::SelectionList => self.selection_list(),
             Command::SelectionPatch(p) => self.selection_patch(&p),
-            Command::SelectionEvidence(p) => self.selection_evidence(&p),
+            Command::SelectionEvidence(p) => self.selection_evidence(p),
             Command::SelectionApplyEvidence(p) => self.selection_apply_evidence(&p),
-            Command::ResumeEdit(p) => self.resume_edit(&p),
-            Command::Validate(p) => self.validate(&p),
-            Command::LinksCheck(p) => self.links_check(&p),
-            Command::RevisionList(p) => self.revision_list(&p),
-            Command::RevisionRevert(p) => self.revision_revert(&p),
+            Command::ResumeEdit(p) => self.resume_edit(p),
+            Command::Validate(p) => self.validate(p),
+            Command::LinksCheck(p) => self.links_check(p),
+            Command::RevisionList(p) => self.revision_list(p),
+            Command::RevisionRevert(p) => self.revision_revert(p),
             Command::SettingsGet => self.settings_get(),
             Command::SettingsSet(p) => self.settings_set(&p),
-            Command::SettingsPreset(p) => self.settings_preset(&p),
+            Command::SettingsPreset(p) => self.settings_preset(p),
             Command::SettingsPatch(p) => self.settings_patch(&p),
-            Command::SkillSetHeading(p) => self.skill_set_heading(&p),
+            Command::SkillSetHeading(p) => self.skill_set_heading(p),
             Command::EntityKinds => self.entity_kinds(),
             Command::LibraryExport(p) => self.library_export(&p),
             Command::LibraryImport(p) => self.library_import(&p),
@@ -179,10 +184,10 @@ impl App {
         }))
     }
 
-    fn selection_evidence(&self, params: &Value) -> Result<Value> {
-        let id = param_str(params, "id")?;
+    fn selection_evidence(&self, params: IdParams) -> Result<Value> {
         Ok(serde_json::to_value(crate::evidence::selection_evidence(
-            &self.db, id,
+            &self.db,
+            &params.id,
         )?)?)
     }
 
@@ -191,18 +196,8 @@ impl App {
         crate::evidence::apply_evidence(&self.db, id, params)
     }
 
-    fn skill_set_heading(&self, params: &Value) -> Result<Value> {
-        let skill_id = param_str(params, "skill_id")?;
-        let heading = match params.get("heading") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) => Some(s.as_str()),
-            Some(_) => {
-                return Err(Error::InvalidParams(
-                    "heading must be a string or null".into(),
-                ))
-            }
-        };
-        crate::evidence::skill_set_heading(&self.db, skill_id, heading)
+    fn skill_set_heading(&self, params: SkillSetHeadingParams) -> Result<Value> {
+        crate::evidence::skill_set_heading(&self.db, &params.skill_id, params.heading.as_deref())
     }
 
     fn settings_patch(&self, params: &Value) -> Result<Value> {
@@ -239,42 +234,65 @@ impl App {
         Ok(serde_json::to_value(crate::embed::status(&opts))?)
     }
 
-    fn validate(&self, params: &Value) -> Result<Value> {
-        let selection_id = param_str(params, "selection_id")?;
-        let strict = params
-            .get("strict")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let result = crate::validate::validate_selection(&self.db, selection_id, strict)?;
-        Ok(serde_json::to_value(result)?)
+    fn validate(&self, params: ValidateParams) -> Result<Value> {
+        let mut result =
+            crate::validate::validate_selection(&self.db, &params.selection_id, params.strict)?;
+        let links_report = if params.check_links {
+            let report = crate::links::check_links(
+                &self.db,
+                Some(&params.selection_id),
+                false,
+                params.strict,
+            )?;
+            if !report.ok {
+                for item in report.items.iter().filter(|i| {
+                    i.status == crate::links::LinkStatus::Broken
+                        || (params.strict && i.status == crate::links::LinkStatus::Inconclusive)
+                }) {
+                    result.errors.push(crate::validate::ValidationIssue {
+                        code: "broken_link".into(),
+                        message: format!(
+                            "{} ({}) failed link check ({}): {}",
+                            item.target,
+                            item.field,
+                            item.http_status
+                                .map(|c| c.to_string())
+                                .unwrap_or_else(|| "network error".into()),
+                            item.url
+                        ),
+                        target: Some(item.target.clone()),
+                    });
+                }
+                result.ok = false;
+            }
+            Some(report)
+        } else {
+            None
+        };
+        let mut json = serde_json::to_value(&result)?;
+        if let (Some(obj), Some(report)) = (json.as_object_mut(), links_report) {
+            obj.insert("links".into(), serde_json::to_value(report)?);
+        }
+        Ok(json)
     }
 
-    fn links_check(&self, params: &Value) -> Result<Value> {
-        let selection_id = params.get("selection_id").and_then(|v| v.as_str());
-        let include_excluded = params
-            .get("include_excluded")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let strict = params
-            .get("strict")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let report = crate::links::check_links(&self.db, selection_id, include_excluded, strict)?;
+    fn links_check(&self, params: LinksCheckParams) -> Result<Value> {
+        let report = crate::links::check_links(
+            &self.db,
+            params.selection_id.as_deref(),
+            params.include_excluded,
+            params.strict,
+        )?;
         Ok(serde_json::to_value(report)?)
     }
 
-    fn revision_list(&self, params: &Value) -> Result<Value> {
-        let target_id = params.get("target_id").and_then(|v| v.as_str());
-        let limit = params.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
-        Ok(json!({ "items": self.db.list_revisions(target_id, limit)? }))
+    fn revision_list(&self, params: RevisionListParams) -> Result<Value> {
+        let limit = params.limit.unwrap_or(50);
+        Ok(json!({ "items": self.db.list_revisions(params.target_id.as_deref(), limit)? }))
     }
 
-    fn revision_revert(&self, params: &Value) -> Result<Value> {
-        let id = params
-            .get("id")
-            .and_then(|v| v.as_i64())
-            .ok_or_else(|| Error::InvalidParams("missing integer param: id".into()))?;
-        self.db.revert_revision(id)
+    fn revision_revert(&self, params: RevisionRevertParams) -> Result<Value> {
+        self.db.revert_revision(params.id)
     }
 
     fn settings_get(&self) -> Result<Value> {
@@ -297,9 +315,8 @@ impl App {
         })
     }
 
-    fn settings_preset(&self, params: &Value) -> Result<Value> {
-        let name = param_str(params, "preset")?;
-        let preset = LibrarySettings::preset(name)?;
+    fn settings_preset(&self, params: SettingsPresetParams) -> Result<Value> {
+        let preset = LibrarySettings::preset(&params.preset)?;
         self.db.with_immediate_tx(|| {
             let saved = self.db.upsert_settings(&preset)?;
             Ok(serde_json::to_value(saved)?)
@@ -314,43 +331,35 @@ impl App {
         Ok(json!({ "items": self.db.list_selections()? }))
     }
 
-    fn link_list(&self, params: &Value) -> Result<Value> {
-        let entity_id = params.get("entity_id").and_then(|v| v.as_str());
-        Ok(json!({ "items": self.db.list_entity_links(entity_id)? }))
+    fn link_list(&self, params: LinkListParams) -> Result<Value> {
+        Ok(json!({ "items": self.db.list_entity_links(params.entity_id.as_deref())? }))
     }
 
-    fn link_upsert(&self, params: &Value) -> Result<Value> {
-        let from_id = param_str(params, "from_id")?.to_string();
-        let to_id = param_str(params, "to_id")?.to_string();
-        let rel = params
-            .get("rel")
-            .and_then(|v| v.as_str())
-            .unwrap_or("related")
-            .to_string();
+    fn link_upsert(&self, params: LinkUpsertParams) -> Result<Value> {
         self.db.upsert_entity_link(EntityLink {
-            from_id,
-            to_id,
-            rel,
+            from_id: params.from_id,
+            to_id: params.to_id,
+            rel: params.rel.unwrap_or_else(|| "related".into()),
         })?;
         Ok(json!({ "ok": true }))
     }
 
-    fn link_delete(&self, params: &Value) -> Result<Value> {
-        let from_id = param_str(params, "from_id")?;
-        let to_id = param_str(params, "to_id")?;
-        let rel = params.get("rel").and_then(|v| v.as_str());
-        let deleted = self.db.delete_entity_link(from_id, to_id, rel)?;
+    fn link_delete(&self, params: LinkDeleteParams) -> Result<Value> {
+        let deleted = self.db.delete_entity_link(
+            &params.from_id,
+            &params.to_id,
+            params.rel.as_deref(),
+        )?;
         Ok(json!({ "deleted": deleted }))
     }
 
-    fn entity_get(&self, params: &Value) -> Result<Value> {
-        let kind = param_kind(params)?;
-        let id = param_str(params, "id")?;
-        self.db.get_entity(kind, id)?.to_value()
+    fn entity_get(&self, params: EntityGetParams) -> Result<Value> {
+        let kind = parse_kind(&params.kind)?;
+        self.db.get_entity(kind, &params.id)?.to_value()
     }
 
-    fn entity_list(&self, params: &Value) -> Result<Value> {
-        let kind = param_kind(params)?;
+    fn entity_list(&self, params: EntityListParams) -> Result<Value> {
+        let kind = parse_kind(&params.kind)?;
         let items = match kind {
             EntityKind::Profile => {
                 let p = self.db.get_profile().ok();
@@ -365,18 +374,15 @@ impl App {
             EntityKind::Class => serde_json::to_value(self.db.list_classes()?)?,
             EntityKind::Publication => serde_json::to_value(self.db.list_publications()?)?,
             EntityKind::Bullet => {
-                let eid = params.get("entity_id").and_then(|v| v.as_str());
-                serde_json::to_value(self.db.list_bullets(eid)?)?
+                serde_json::to_value(self.db.list_bullets(params.entity_id.as_deref())?)?
             }
         };
         Ok(json!({ "items": items }))
     }
 
-    fn entity_upsert(&self, params: &Value) -> Result<Value> {
-        let kind = param_kind(params)?;
-        let entity = params
-            .get("entity")
-            .ok_or_else(|| Error::InvalidParams("missing entity".into()))?;
+    fn entity_upsert(&self, params: EntityUpsertParams) -> Result<Value> {
+        let kind = parse_kind(&params.kind)?;
+        let entity = &params.entity;
         // Resolve the same way upsert does so bullet updates that omit composite `id`
         // (entity_id + position only) still snapshot old_json and record a revision.
         let target_id_hint = if kind == EntityKind::Profile {
@@ -408,9 +414,9 @@ impl App {
         })
     }
 
-    fn entity_delete(&self, params: &Value) -> Result<Value> {
-        let kind = param_kind(params)?;
-        let id = param_str(params, "id")?;
+    fn entity_delete(&self, params: EntityGetParams) -> Result<Value> {
+        let kind = parse_kind(&params.kind)?;
+        let id = params.id.as_str();
         self.db.with_immediate_tx(|| {
             let linked_skill_ids: Vec<String> =
                 if kind != EntityKind::Bullet && kind != EntityKind::Skill {
@@ -499,26 +505,9 @@ impl App {
         })
     }
 
-    fn job_upsert(&self, params: &Value) -> Result<Value> {
-        let job_v = params
-            .get("job")
-            .cloned()
-            .ok_or_else(|| Error::InvalidParams("missing job".into()))?;
-        let mut job: Job =
-            serde_json::from_value(job_v).map_err(|e| Error::InvalidParams(e.to_string()))?;
-        if job.id.trim().is_empty() || job.id.chars().any(char::is_whitespace) {
-            return Err(Error::InvalidParams(
-                "job id must be non-empty without whitespace".into(),
-            ));
-        }
-        if job.mode.trim().is_empty() {
-            job.mode = "job".into();
-        } else if job.mode != "job" && job.mode != "general" {
-            return Err(Error::InvalidParams(format!(
-                "job mode must be job|general, got {}",
-                job.mode
-            )));
-        }
+    fn job_upsert(&self, params: JobUpsertParams) -> Result<Value> {
+        let mut job = params.job;
+        job.validate_and_normalize()?;
         let id = self.db.upsert_job(job)?;
         Ok(json!({ "id": id }))
     }
@@ -687,37 +676,32 @@ impl App {
         }))
     }
 
-    fn job_get(&self, params: &Value) -> Result<Value> {
-        let raw_id = param_str(params, "id")?;
-        let id = self.db.resolve_job_id(raw_id)?;
+    fn job_get(&self, params: IdParams) -> Result<Value> {
+        let id = self.db.resolve_job_id(&params.id)?;
         Ok(serde_json::to_value(self.db.get_job(&id)?)?)
     }
 
-    fn match_job(&self, params: &Value) -> Result<Value> {
-        let raw_id = param_str(params, "job_id")?;
-        let job_id = self.db.resolve_job_id(raw_id)?;
+    fn match_job(&self, params: JobIdParams) -> Result<Value> {
+        let job_id = self.db.resolve_job_id(&params.job_id)?;
         Ok(serde_json::to_value(crate::matching::match_job(
             &self.db, &job_id,
         )?)?)
     }
 
-    fn score(&self, params: &Value) -> Result<Value> {
-        let raw_id = param_str(params, "job_id")?;
-        let job_id = self.db.resolve_job_id(raw_id)?;
-        let (accept_matches, confirmed) = confirmation_params(params)?;
+    fn score(&self, params: ScoreParams) -> Result<Value> {
+        let job_id = self.db.resolve_job_id(&params.job_id)?;
         let confirmed = crate::matching::resolve_confirmed_skills(
             &self.db,
             &job_id,
-            accept_matches,
-            confirmed.as_deref(),
+            params.accept_matches,
+            params.confirmed_skills.as_deref(),
         )?;
         let result = scoring::score_job_confirmed(&self.db, &job_id, confirmed.as_deref())?;
         Ok(serde_json::to_value(result)?)
     }
 
-    fn selection_get(&self, params: &Value) -> Result<Value> {
-        let id = param_str(params, "id")?;
-        Ok(serde_json::to_value(self.db.get_selection(id)?)?)
+    fn selection_get(&self, params: IdParams) -> Result<Value> {
+        Ok(serde_json::to_value(self.db.get_selection(&params.id)?)?)
     }
 
     fn selection_patch(&self, params: &Value) -> Result<Value> {
@@ -753,39 +737,42 @@ impl App {
         })
     }
 
-    fn resume_edit(&self, params: &Value) -> Result<Value> {
-        let selection_id = param_str(params, "selection_id")?;
-        let target = param_str(params, "target")?;
-        let scope = param_str(params, "scope")?;
+    fn resume_edit(&self, params: ResumeEditParams) -> Result<Value> {
+        let selection_id = params.selection_id.as_str();
+        let target = params.target.as_str();
+        let scope = params.scope.as_str();
         let field = params
-            .get("field")
-            .and_then(|v| v.as_str())
+            .field
+            .as_deref()
             .unwrap_or_else(|| infer_edit_field(target));
 
-        let text = params
-            .get("text")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .or_else(|| {
-                params.get("value").and_then(|v| match v {
-                    Value::String(s) => Some(s.clone()),
-                    Value::Bool(b) => Some(b.to_string()),
-                    Value::Number(n) => Some(n.to_string()),
-                    Value::Array(_) | Value::Object(_) => Some(v.to_string()),
-                    _ => None,
-                })
-            });
+        let text = params.text.clone().or_else(|| {
+            params.value.as_ref().and_then(|v| match v {
+                Value::String(s) => Some(s.clone()),
+                Value::Bool(b) => Some(b.to_string()),
+                Value::Number(n) => Some(n.to_string()),
+                Value::Array(_) | Value::Object(_) => Some(v.to_string()),
+                _ => None,
+            })
+        });
 
         self.db.with_immediate_tx(|| {
             let mut sel = self.db.get_selection(selection_id)?;
 
             match scope {
                 "once" => {
-                    apply_once_edit(&self.db, &mut sel, target, field, text.as_deref(), params)?;
+                    apply_once_edit(
+                        &self.db,
+                        &mut sel,
+                        target,
+                        field,
+                        text.as_deref(),
+                        params.value.as_ref(),
+                    )?;
                     self.db.upsert_selection(sel.clone())?;
                 }
                 "library" => {
-                    if params.get("confirm_library").and_then(|v| v.as_bool()) != Some(true) {
+                    if !params.confirm_library {
                         return Err(Error::InvalidParams(
                             "library scope requires confirm_library: true (--confirm-library)"
                                 .into(),
@@ -826,28 +813,6 @@ impl App {
             }))
         })
     }
-}
-
-/// `accept_matches` / `confirmed_skills` from score params (same fields as `pack`).
-fn confirmation_params(params: &Value) -> Result<(bool, Option<Vec<String>>)> {
-    let accept = match params.get("accept_matches") {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(_) => {
-            return Err(Error::InvalidParams(
-                "accept_matches must be a boolean".into(),
-            ))
-        }
-    };
-    let confirmed = match params.get("confirmed_skills") {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(
-            serde_json::from_value::<Vec<String>>(v.clone()).map_err(|_| {
-                Error::InvalidParams("confirmed_skills must be an array of skill ids".into())
-            })?,
-        ),
-    };
-    Ok((accept, confirmed))
 }
 
 fn infer_edit_field(target: &str) -> &'static str {
@@ -893,7 +858,7 @@ fn apply_once_edit(
     target: &str,
     field: &str,
     text: Option<&str>,
-    params: &Value,
+    value: Option<&Value>,
 ) -> Result<()> {
     match field {
         "text" => {
@@ -949,24 +914,21 @@ fn apply_once_edit(
                         "show_project_type must be bool, got {other}"
                     )));
                 }
-                None => params
-                    .get("value")
-                    .and_then(|v| v.as_bool())
-                    .ok_or_else(|| {
-                        Error::InvalidParams("missing value for show_project_type".into())
-                    })?,
+                None => value.and_then(|v| v.as_bool()).ok_or_else(|| {
+                    Error::InvalidParams("missing value for show_project_type".into())
+                })?,
             };
             sel.presentation.labels.show_project_type = Some(v);
         }
         "section_order" => {
-            sel.presentation.section_order = Some(id_list_value(params, text, field)?);
+            sel.presentation.section_order = Some(id_list_value(value, text, field)?);
         }
         // Manual print order within a section; `[]` restores the default order.
         "bullet_order" => {
-            sel.presentation.bullet_order = id_list_value(params, text, field)?;
+            sel.presentation.bullet_order = id_list_value(value, text, field)?;
         }
         "entity_order" => {
-            sel.presentation.entity_order = id_list_value(params, text, field)?;
+            sel.presentation.entity_order = id_list_value(value, text, field)?;
         }
         "hidden" => {
             if !sel.presentation.hidden.iter().any(|h| h == target) {
@@ -1009,8 +971,8 @@ fn apply_once_edit(
 }
 
 /// An id list from `value` (JSON array) or `text` (JSON array string).
-fn id_list_value(params: &Value, text: Option<&str>, field: &str) -> Result<Vec<String>> {
-    if let Some(arr) = params.get("value").and_then(|v| v.as_array()) {
+fn id_list_value(value: Option<&Value>, text: Option<&str>, field: &str) -> Result<Vec<String>> {
+    if let Some(arr) = value.and_then(|v| v.as_array()) {
         return Ok(arr
             .iter()
             .filter_map(|v| v.as_str().map(|s| s.to_string()))
@@ -1025,8 +987,7 @@ fn apply_library_edit(db: &crate::Db, target: &str, field: &str, new_text: &str)
     db.apply_entity_primary_edit(target, field, &new_text)
 }
 
-fn param_kind(params: &Value) -> Result<EntityKind> {
-    let s = param_str(params, "kind")?;
+fn parse_kind(s: &str) -> Result<EntityKind> {
     EntityKind::parse(s).ok_or_else(|| Error::InvalidParams(format!("unknown kind: {s}")))
 }
 
@@ -1778,5 +1739,85 @@ mod tests {
             "old_value should capture prior bullet text: {:?}",
             revs[0].old_value
         );
+    }
+
+    #[test]
+    fn json_validate_supports_check_links_over_command_seam() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+            }
+        });
+
+        let mut app = App {
+            db: Db::open_in_memory().unwrap(),
+        };
+        app.db
+            .upsert_profile(Profile {
+                id: "profile".into(),
+                full_name: "Link Tester".into(),
+                headline: None,
+                email: None,
+                phone: None,
+                location: None,
+                links: json!({ "website": format!("http://{addr}/missing") }),
+                summary: None,
+                updated_at: String::new(),
+            })
+            .unwrap();
+        app.db
+            .upsert_job(Job {
+                id: "job/v".into(),
+                title: None,
+                company: None,
+                source_url: None,
+                jd_text: String::new(),
+                mode: "general".into(),
+                created_at: String::new(),
+                updated_at: String::new(),
+            })
+            .unwrap();
+        app.db
+            .upsert_selection(Selection {
+                id: "selection/v".into(),
+                job_id: "job/v".into(),
+                label: None,
+                page_target: 1.0,
+                included: Included::default(),
+                score_snapshot: None,
+                presentation: PresentationOverrides::default(),
+                confirmed_skills: None,
+                created_at: String::new(),
+                updated_at: String::new(),
+            })
+            .unwrap();
+
+        let res = app
+            .handle(Request {
+                schema_version: SCHEMA_VERSION,
+                id: None,
+                command: "validate".into(),
+                params: json!({
+                    "selection_id": "selection/v",
+                    "check_links": true,
+                }),
+            })
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(res["ok"], false);
+        assert_eq!(res["links"]["broken"], 1);
+        assert!(res["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["code"] == "broken_link"));
     }
 }

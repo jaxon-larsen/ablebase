@@ -8,8 +8,8 @@ Ablebase is a **local evidence library** and **tailored resume builder**:
 - **Rules (`RuleContext`):** One load from `LibrarySettings` + selection presentation drives pack gates, fit prune/fill, and `validate` / `require_ok` so the three paths agree.
 - **Matching (`ablebase-core::matching`):** One word-boundary matcher; skill `aliases` / `case_sensitive` / `needs_context` flags; the `match` proposal and `resolve_confirmed_skills` that every build goes through ([scoring.md](scoring.md#matching)).
 - **Scoring (`ablebase-core`):** Keyword tiers over the confirmed skill set, with opt-in local MiniLM for evidence ranking. Enabled semantic ranking falls back to lexical scoring with a visible warning if the local model cannot load. Settings own stop terms, model choice, and sparse blend ([scoring.md](scoring.md)).
-- **Packer (`ablebase-optimize`):** Calibrated greedy page-budget selection emitting `selection` rows; eligibility gates always apply ([packer.md](packer.md)).
-- **Render (`ablebase-render`):** Builds a format-neutral `ResumeDocument` once (`document`), then sinks to Typst PDF/SVG (`typst`) and OOXML DOCX (`docx`); `fit` owns closed-loop page fitting and `output` owns public render entry points. Word determines DOCX pagination. Does not invent content (e.g. GPA scale).
+- **Packer (`ablebase-optimize`):** Calibrated greedy page-budget selection (`pack_greedy`) plus closed-loop selection fitting (`pack_and_fit` / `fit_selection_with_oracle`) over an abstract `PageOracle` seam; eligibility gates always apply ([packer.md](packer.md)).
+- **Render (`ablebase-render`):** Builds a format-neutral `ResumeDocument` once (`document`), then sinks to Typst PDF/SVG (`typst`) and OOXML DOCX (`docx`); `fit` provides `TypstPageOracle` page measurement plus structural render-time overflow trimming (`--no-trim`), and `output` owns public render entry points. Word determines DOCX pagination. Does not invent content (e.g. GPA scale).
 - **Automation (`ablebase-cli`):** JSON stdin/stdout API plus thin subcommand wrappers ([cli.md](cli.md)).
 - **Desktop (`apps/desktop`):** Tauri 2 + SvelteKit shell calling the same engine.
 - **Seams:** Content → library vocabulary → job → ranking policy → eligibility rules → selection → presentation → render. Keep concerns on the right seam.
@@ -26,7 +26,6 @@ flowchart TB
 
   Desktop --> Build
   Desktop --> Core
-  Desktop --> Opt
   Desktop --> Rend
   CLI --> Build
   CLI --> Core
@@ -38,7 +37,7 @@ flowchart TB
   Rend --> Core
 ```
 
-- **Build (`ablebase-build`):** Shared `build_resume` orchestration — job resolve/upsert, skill confirmation (`accept_matches` / `confirmed_skills`, see [cli.md](cli.md#match-confirm-pack)), pack, optional PDF fit, dropped/trimmed merge — used by Desktop and CLI. Also owns unified JSON protocol dispatch (`handle_request` / `dispatch`) for `pack`, `render`, `site.export`, plus core commands.
+- **Build (`ablebase-build`):** Shared `build_resume` orchestration — job resolve/upsert, skill confirmation (`accept_matches` / `confirmed_skills`, see [cli.md](cli.md#match-confirm-pack)), and `pack_and_fit` bridged to `ablebase-render::TypstPageOracle` — used by Desktop and CLI. Also owns unified JSON protocol dispatch (`handle_request` / `dispatch`) for `pack`, `render`, `site.export`, plus core commands.
 - **Protocol (`ablebase-core::command`):** Typed `Command` + params (`PackParams`, `RenderParams`, …). CLI JSON and Tauri `api` share one dispatch path.
 - **Desktop seams:** `entity.kinds` form descriptors; `selection.evidence` / `selection.apply_evidence` (eligibility + pin coupling); `skill.set_heading` (used by `EntityForm`) and `settings.patch` (partial settings updates).
 

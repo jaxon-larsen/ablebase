@@ -388,6 +388,26 @@ fn default_job_mode() -> String {
     "job".into()
 }
 
+impl Job {
+    /// Validate `id` and `mode` for upserts, normalizing blank `mode` to `"job"`.
+    pub fn validate_and_normalize(&mut self) -> crate::error::Result<()> {
+        if self.id.trim().is_empty() || self.id.chars().any(char::is_whitespace) {
+            return Err(crate::error::Error::InvalidParams(
+                "job id must be non-empty without whitespace".into(),
+            ));
+        }
+        if self.mode.trim().is_empty() {
+            self.mode = default_job_mode();
+        } else if self.mode != "job" && self.mode != "general" {
+            return Err(crate::error::Error::InvalidParams(format!(
+                "job mode must be job|general, got {}",
+                self.mode
+            )));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Included {
     #[serde(default)]
@@ -398,6 +418,23 @@ pub struct Included {
     pub bullets: Vec<String>,
     #[serde(default)]
     pub skills: Vec<String>,
+}
+
+impl Included {
+    /// Drop included entities whose kind requires bullets (`experience` / `project`) when no
+    /// bullet for that entity remains in `self.bullets`.
+    pub fn prune_orphaned_parents(&mut self) {
+        let active_parents: std::collections::HashSet<&str> = self
+            .bullets
+            .iter()
+            .filter_map(|b| crate::BulletRef::entity_id_of(b))
+            .collect();
+        self.entities.retain(|id| {
+            let needs_bullets =
+                EntityKind::from_id(id).is_some_and(|k| k.requires_included_bullets());
+            !needs_bullets || active_parents.contains(id.as_str())
+        });
+    }
 }
 
 /// One-resume presentation overrides (`selection.presentation_json`).

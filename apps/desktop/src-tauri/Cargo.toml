@@ -21,7 +21,6 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 ablebase-core = { workspace = true }
-ablebase-optimize = { workspace = true }
 ablebase-render = { workspace = true }
 ablebase-build = { workspace = true }
 serde = { workspace = true }
