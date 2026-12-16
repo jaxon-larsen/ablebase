@@ -2,7 +2,7 @@
 
 ## Storage in version 9
 
-The migration in [009_entries.sql](../crates/ablebase-core/migrations/009_entries.sql) replaces the individual evidence tables shown in the version 8 reference below. `entry` stores each record once, with its preset, JSON data, additional fields and separate public description. The typed interfaces project built-in presets from these records. `entity_link` retains the existing directed edges and relation names. `bullet.position` controls order. New bullets use `parent:uuid` IDs. `identity_registry` tracks original aliases and retired identities. `builder_state` stores presets, reports, draft history and export records.
+The migration in [009_entries.sql](../crates/ablebase-core/migrations/009_entries.sql) replaces the individual evidence tables shown in the version 8 reference below. `entry` stores each record once, with its preset, JSON data, additional fields and separate public description. The typed interfaces project built-in presets from these records. `entity_link` treats links as undirected and stores one canonical row per unordered `{from_id, to_id}` pair (skill/tool ID first when present, otherwise lexicographically smaller ID first). `bullet.position` controls order. New bullets use `parent:uuid` IDs. `identity_registry` tracks original aliases and retired identities. `builder_state` stores presets, reports, draft history and export records.
 
 See [builder operations and migration](builder.md). The CLI envelope and library archive both use version 2, independently of the SQLite schema.
 
@@ -214,6 +214,8 @@ CREATE TABLE entity_link (
   rel       TEXT NOT NULL DEFAULT 'related',
   PRIMARY KEY (from_id, to_id, rel)
 );
+-- Undirected at runtime: writes store at most one row per unordered {from_id, to_id} pair
+-- (skills/... or tools/... as from_id when one side is a skill/tool; otherwise smaller id first).
 ```
 
 ### Jobs, Selections, & Renders

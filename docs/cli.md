@@ -115,9 +115,9 @@ Kinds: `experience`, `education`, `project`, `skill`, `award`, `certification`, 
 | `entity.list` | `kind`, optional filters | `{ "items": [...] }` |
 | `entity.upsert` | `kind`, `entity` (`id` fixed to `"profile"` for profile) | `{ "id": "..." }` (merges omitted fields on existing ids; rejects unknown fields, bad ids, blank required fields, and duplicate/aliased skills) |
 | `entity.delete` | `kind`, `id` | `{ "deleted": true, "orphaned_skills": [...], "warnings": [...] }` |
-| `link.list` | optional `entity_id` | `{ "items": [{ "from_id", "to_id", "rel" }] }` |
-| `link.upsert` | `from_id`, `to_id`, optional `rel` | `{ "ok": true }` (rejects self-links and missing target ids) |
-| `link.delete` | `from_id`, `to_id`, optional `rel` | `{ "deleted": n }` |
+| `link.list` | optional `entity_id` | `{ "items": [{ "from_id", "to_id", "rel" }] }` (deduplicated per unordered pair, canonical direction) |
+| `link.upsert` | `from_id`, `to_id`, optional `rel` | `{ "ok": true }` (stores one canonical undirected row per pair; rejects self-links, skill-to-skill links, and missing target ids) |
+| `link.delete` | `from_id`, `to_id`, optional `rel` (ignored; deletes both directions and all `rel` values) | `{ "deleted": n }` |
 
 Entity JSON uses [schema.md](schema.md) field names in snake_case with friendly collection names (`keywords`, `tags`, `links`, `coauthors`). `exclude` controls resume selection. `exclude_from_portfolio` controls public library export. When an upsert omits `exclude_from_portfolio`, existing records keep their portfolio setting and new records inherit `exclude`.
 

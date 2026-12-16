@@ -1026,7 +1026,7 @@ fn migrate_skill_ids_rewrites_refs_and_skips_collisions_with_warning() {
         .any(|l| l.from_id == "skills/languages/rust" && l.to_id == "projects/demo"));
     assert!(links
         .iter()
-        .any(|l| l.from_id == "projects/demo" && l.to_id == "tools/git"));
+        .any(|l| l.from_id == "tools/git" && l.to_id == "projects/demo"));
 
     let sel = db.get_selection("selection/s").unwrap();
     assert_eq!(
@@ -1365,4 +1365,84 @@ fn corrupt_import_zip_is_invalid_params() {
         );
         assert!(is_invalid_params(&res), "{}: {res:?}", path.display());
     }
+}
+
+#[test]
+fn undirected_links_revision_revert_and_skill_migration_dedup() {
+    let db = Db::open_in_memory().unwrap();
+    db.upsert_entity_from_value_with_options(
+        EntityKind::Skill,
+        &json!({ "id": "skills/Languages/Rust", "name": "Rust" }),
+        false,
+    )
+    .unwrap();
+    db.upsert_entity_from_value(
+        EntityKind::Project,
+        &json!({ "id": "projects/demo", "name": "Demo" }),
+    )
+    .unwrap();
+
+    // Inject raw dual-direction links before running skill ID migration.
+    db.conn()
+        .execute_batch(
+            "INSERT INTO entity_link (from_id, to_id, rel) VALUES
+             ('skills/Languages/Rust', 'projects/demo', 'skills'),
+             ('projects/demo', 'skills/Languages/Rust', 'tools');",
+        )
+        .unwrap();
+
+    let report = db.migrate_skill_ids().unwrap();
+    assert!(report.warnings.is_empty());
+    let raw_count: i64 = db
+        .conn()
+        .query_row("SELECT COUNT(*) FROM entity_link", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(raw_count, 1);
+    assert_eq!(
+        db.list_entity_links(None).unwrap(),
+        vec![EntityLink {
+            from_id: "skills/languages/rust".into(),
+            to_id: "projects/demo".into(),
+            rel: "skills".into(),
+        }]
+    );
+
+    // Reverting a legacy DeleteSnapshot with dual-direction links stores 1 canonical row.
+    db.delete_entity(EntityKind::Project, "projects/demo")
+        .unwrap();
+    let legacy_snap = json!({
+        "entity": { "id": "projects/demo", "name": "Demo" },
+        "bullets": [],
+        "links": [
+            { "from_id": "projects/demo", "to_id": "skills/languages/rust", "rel": "tools" },
+            { "from_id": "skills/languages/rust", "to_id": "projects/demo", "rel": "skills" }
+        ]
+    })
+    .to_string();
+    let rev_id = db
+        .record_revision(crate::revision::NewRevision {
+            action: "delete",
+            target_kind: "project",
+            target_id: "projects/demo",
+            field: None,
+            old_value: Some(&legacy_snap),
+            new_value: None,
+            source: "test",
+        })
+        .unwrap();
+    db.revert_revision(rev_id).unwrap();
+
+    let after_revert_count: i64 = db
+        .conn()
+        .query_row("SELECT COUNT(*) FROM entity_link", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(after_revert_count, 1);
+    assert_eq!(
+        db.list_entity_links(None).unwrap(),
+        vec![EntityLink {
+            from_id: "skills/languages/rust".into(),
+            to_id: "projects/demo".into(),
+            rel: "skills".into(),
+        }]
+    );
 }

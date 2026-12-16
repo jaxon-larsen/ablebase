@@ -415,8 +415,10 @@ impl Db {
                     for b in snap.bullets {
                         self.upsert_bullet(b)?;
                     }
-                    for l in snap.links {
-                        match self.upsert_entity_link(l) {
+                    let mut links = snap.links;
+                    Self::sort_links_canonical_first(&mut links);
+                    for l in links {
+                        match self.insert_canonical_link(l, true) {
                             Ok(()) | Err(Error::NotFound(_)) => {}
                             Err(e) => return Err(e),
                         }
@@ -903,17 +905,45 @@ impl Db {
                     params![new_id, old_id],
                 )?;
                 conn.execute(
-                    "UPDATE entity_link SET from_id = ?1 WHERE from_id = ?2",
-                    params![new_id, old_id],
-                )?;
-                conn.execute(
-                    "UPDATE entity_link SET to_id = ?1 WHERE to_id = ?2",
-                    params![new_id, old_id],
-                )?;
-                conn.execute(
                     "UPDATE bullet SET id = ?1 || ':' || position, entity_id = ?1 WHERE entity_id = ?2",
                     params![new_id, old_id],
                 )?;
+            }
+
+            let affected_links: Vec<EntityLink> = {
+                let mut stmt = conn.prepare(
+                    "SELECT from_id, to_id, rel FROM entity_link ORDER BY from_id, rel, to_id",
+                )?;
+                let rows = stmt.query_map([], |r| {
+                    Ok(EntityLink {
+                        from_id: r.get(0)?,
+                        to_id: r.get(1)?,
+                        rel: r.get(2)?,
+                    })
+                })?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()?
+                    .into_iter()
+                    .filter(|l| map.contains_key(&l.from_id) || map.contains_key(&l.to_id))
+                    .collect()
+            };
+            if !affected_links.is_empty() {
+                for (old_id, _) in &renames {
+                    conn.execute(
+                        "DELETE FROM entity_link WHERE from_id = ?1 OR to_id = ?1",
+                        params![old_id],
+                    )?;
+                }
+                let rewritten: Vec<EntityLink> = affected_links
+                    .into_iter()
+                    .map(|raw| EntityLink {
+                        from_id: map.get(&raw.from_id).cloned().unwrap_or(raw.from_id),
+                        to_id: map.get(&raw.to_id).cloned().unwrap_or(raw.to_id),
+                        rel: raw.rel,
+                    })
+                    .collect();
+                for link in Self::dedup_canonical_links(rewritten) {
+                    Self::insert_link_if_pair_absent(conn, &link.from_id, &link.to_id, &link.rel)?;
+                }
             }
 
             let rows: Vec<(String, String, Option<String>, String)> = {

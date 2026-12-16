@@ -111,7 +111,7 @@
     busy = true;
     error = "";
     try {
-      await api("link.delete", { from_id: link.from_id, to_id: link.to_id, rel: link.rel });
+      await api("link.delete", { from_id: link.from_id, to_id: link.to_id });
       await loadAll();
     } catch (e) {
       error = String(e);

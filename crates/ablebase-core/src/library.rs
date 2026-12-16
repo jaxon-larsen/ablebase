@@ -162,35 +162,63 @@ impl Db {
     pub fn list_publications(&self) -> Result<Vec<Publication>> {
         self.read_entries("publication")
     }
+    /// Canonical unordered endpoint ordering for `entity_link` storage:
+    /// if one endpoint is a skill or tool (`skills/` / `tools/`), it is `from_id`;
+    /// otherwise the lexicographically smaller ID is `from_id`.
+    pub(crate) fn canonical_link_pair(a: &str, b: &str) -> (String, String) {
+        let a_skill = EntityKind::Skill.id_matches(a);
+        let b_skill = EntityKind::Skill.id_matches(b);
+        if a_skill && !b_skill {
+            (a.to_string(), b.to_string())
+        } else if b_skill && !a_skill {
+            (b.to_string(), a.to_string())
+        } else if a <= b {
+            (a.to_string(), b.to_string())
+        } else {
+            (b.to_string(), a.to_string())
+        }
+    }
+
     pub fn upsert_entity_link(&self, link: EntityLink) -> Result<()> {
-        let from_id = link.from_id.trim();
-        let to_id = link.to_id.trim();
-        if from_id.is_empty() || to_id.is_empty() {
+        self.insert_canonical_link(link, false)
+    }
+
+    pub(crate) fn insert_canonical_link(
+        &self,
+        link: EntityLink,
+        allow_skill_to_skill: bool,
+    ) -> Result<()> {
+        let from_raw = link.from_id.trim();
+        let to_raw = link.to_id.trim();
+        if from_raw.is_empty() || to_raw.is_empty() {
             return Err(Error::InvalidParams(
                 "link from_id and to_id must not be empty".into(),
             ));
         }
-        if from_id.chars().any(char::is_whitespace) || to_id.chars().any(char::is_whitespace) {
+        if from_raw.chars().any(char::is_whitespace) || to_raw.chars().any(char::is_whitespace) {
             return Err(Error::InvalidParams(
                 "link ids must not contain whitespace".into(),
             ));
         }
-        if from_id == to_id {
+        if from_raw == to_raw {
             return Err(Error::InvalidParams(
                 "cannot link an entity to itself".into(),
             ));
         }
-        if from_id.contains("//") || to_id.contains("//") {
+        if from_raw.contains("//") || to_raw.contains("//") {
             return Err(Error::InvalidParams(
                 "link ids must not contain '//'".into(),
             ));
         }
-        if EntityKind::Skill.id_matches(from_id) && EntityKind::Skill.id_matches(to_id) {
+        if !allow_skill_to_skill
+            && EntityKind::Skill.id_matches(from_raw)
+            && EntityKind::Skill.id_matches(to_raw)
+        {
             return Err(Error::InvalidParams(format!(
-                "skill-to-skill links are not supported ({from_id} ↔ {to_id}); link skills to evidence entities"
+                "skill-to-skill links are not supported ({from_raw} ↔ {to_raw}); link skills to evidence entities"
             )));
         }
-        for target in [from_id, to_id] {
+        for target in [from_raw, to_raw] {
             let Some(kind) = EntityKind::from_id(target) else {
                 return Err(Error::InvalidParams(format!(
                     "invalid link target id: {target}"
@@ -200,15 +228,43 @@ impl Db {
                 return Err(Error::NotFound(format!("link target:{target}")));
             }
         }
+        let (from_id, to_id) = Self::canonical_link_pair(from_raw, to_raw);
         let rel = if link.rel.trim().is_empty() {
             "related".to_string()
         } else {
             link.rel.trim().to_string()
         };
-        self.conn().execute(
-            "INSERT OR IGNORE INTO entity_link (from_id, to_id, rel) VALUES (?1, ?2, ?3)",
-            params![from_id, to_id, rel],
+        Self::insert_link_if_pair_absent(self.conn(), &from_id, &to_id, &rel)?;
+        Ok(())
+    }
+
+    /// Sort links so rows already stored in canonical direction come before reverse-direction rows.
+    pub(crate) fn sort_links_canonical_first(links: &mut [EntityLink]) {
+        links.sort_by_key(|l| {
+            let (cf, ct) = Self::canonical_link_pair(&l.from_id, &l.to_id);
+            let is_canonical = l.from_id == cf && l.to_id == ct;
+            (!is_canonical, l.rel.clone(), cf, ct)
+        });
+    }
+
+    /// Insert an `entity_link` row only if neither direction already exists in SQLite.
+    pub(crate) fn insert_link_if_pair_absent(
+        conn: &rusqlite::Connection,
+        from_id: &str,
+        to_id: &str,
+        rel: &str,
+    ) -> Result<()> {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM entity_link WHERE (from_id=?1 AND to_id=?2) OR (from_id=?2 AND to_id=?1))",
+            params![from_id, to_id],
+            |r| r.get(0),
         )?;
+        if !exists {
+            conn.execute(
+                "INSERT OR IGNORE INTO entity_link (from_id, to_id, rel) VALUES (?1, ?2, ?3)",
+                params![from_id, to_id, rel],
+            )?;
+        }
         Ok(())
     }
 
@@ -216,20 +272,60 @@ impl Db {
         &self,
         from_id: &str,
         to_id: &str,
-        rel: Option<&str>,
+        _rel: Option<&str>,
     ) -> Result<usize> {
-        let n = if let Some(r) = rel {
-            self.conn().execute(
-                "DELETE FROM entity_link WHERE from_id=?1 AND to_id=?2 AND rel=?3",
-                params![from_id, to_id, r],
-            )?
-        } else {
-            self.conn().execute(
-                "DELETE FROM entity_link WHERE from_id=?1 AND to_id=?2",
-                params![from_id, to_id],
-            )?
-        };
+        let a = from_id.trim();
+        let b = to_id.trim();
+        let n = self.conn().execute(
+            "DELETE FROM entity_link WHERE (from_id=?1 AND to_id=?2) OR (from_id=?2 AND to_id=?1)",
+            params![a, b],
+        )?;
         Ok(n)
+    }
+
+    /// Canonicalize and deduplicate raw `entity_link` rows by unordered `{from_id, to_id}` pair,
+    /// preferring rows already stored in canonical direction (and lexicographically smallest `rel`).
+    pub(crate) fn dedup_canonical_links(raw_links: Vec<EntityLink>) -> Vec<EntityLink> {
+        let mut deduped: std::collections::BTreeMap<(String, String), (bool, EntityLink)> =
+            std::collections::BTreeMap::new();
+        for raw in raw_links {
+            if raw.from_id == raw.to_id {
+                continue;
+            }
+            let key = Self::canonical_link_pair(&raw.from_id, &raw.to_id);
+            let is_canonical = raw.from_id == key.0 && raw.to_id == key.1;
+            let rel = if raw.rel.trim().is_empty() {
+                "related".to_string()
+            } else {
+                raw.rel.trim().to_string()
+            };
+            let candidate = EntityLink {
+                from_id: key.0.clone(),
+                to_id: key.1.clone(),
+                rel,
+            };
+            match deduped.get_mut(&key) {
+                Some((prev_canonical, prev)) => {
+                    if (!*prev_canonical && is_canonical)
+                        || (*prev_canonical == is_canonical && candidate.rel < prev.rel)
+                    {
+                        *prev_canonical = is_canonical;
+                        *prev = candidate;
+                    }
+                }
+                None => {
+                    deduped.insert(key, (is_canonical, candidate));
+                }
+            }
+        }
+        let mut out: Vec<EntityLink> = deduped.into_values().map(|(_, link)| link).collect();
+        out.sort_by(|a, b| {
+            a.from_id
+                .cmp(&b.from_id)
+                .then_with(|| a.rel.cmp(&b.rel))
+                .then_with(|| a.to_id.cmp(&b.to_id))
+        });
+        out
     }
 
     pub fn list_entity_links(&self, entity_id: Option<&str>) -> Result<Vec<EntityLink>> {
@@ -240,21 +336,22 @@ impl Db {
                 rel: r.get(2)?,
             })
         };
-        if let Some(id) = entity_id {
+        let raw_links = if let Some(id) = entity_id {
             let mut stmt = self.conn().prepare(
                 "SELECT from_id, to_id, rel FROM entity_link WHERE from_id=?1 OR to_id=?1 ORDER BY from_id, rel, to_id",
             )?;
             let rows = stmt.query_map(params![id], row_to_link)?;
-            return rows
-                .collect::<std::result::Result<Vec<_>, _>>()
-                .map_err(Error::from);
-        }
-        let mut stmt = self
-            .conn()
-            .prepare("SELECT from_id, to_id, rel FROM entity_link ORDER BY from_id, rel, to_id")?;
-        let rows = stmt.query_map([], row_to_link)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(Error::from)
+            rows.collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(Error::from)?
+        } else {
+            let mut stmt = self.conn().prepare(
+                "SELECT from_id, to_id, rel FROM entity_link ORDER BY from_id, rel, to_id",
+            )?;
+            let rows = stmt.query_map([], row_to_link)?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(Error::from)?
+        };
+        Ok(Self::dedup_canonical_links(raw_links))
     }
 
     pub fn upsert_bullet(&self, b: Bullet) -> Result<String> {
@@ -916,5 +1013,122 @@ mod tests {
         let mut empty_headings = saved;
         empty_headings.presentation.skill_headings.clear();
         assert!(db.upsert_settings(&empty_headings).is_err());
+    }
+
+    #[test]
+    fn undirected_links_canonical_dedup_and_delete() {
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_entity_from_value(
+            EntityKind::Skill,
+            &serde_json::json!({ "id": "skills/tools/powershell", "name": "PowerShell" }),
+        )
+        .unwrap();
+        db.upsert_entity_from_value(
+            EntityKind::Project,
+            &serde_json::json!({ "id": "projects/demo", "name": "Demo" }),
+        )
+        .unwrap();
+        db.upsert_entity_from_value(
+            EntityKind::Experience,
+            &serde_json::json!({
+                "id": "experience/helpdesk",
+                "organization": "IT Desk",
+                "title": "Support"
+            }),
+        )
+        .unwrap();
+        db.upsert_entity_from_value(
+            EntityKind::Class,
+            &serde_json::json!({
+                "id": "classes/cs3520",
+                "code": "CS 3520",
+                "name": "Database Theory"
+            }),
+        )
+        .unwrap();
+        db.upsert_entity_from_value(
+            EntityKind::Publication,
+            &serde_json::json!({ "id": "publications/demo", "title": "Paper" }),
+        )
+        .unwrap();
+
+        // Reverse insert still canonicalizes to skill -> evidence, and opposite repeat keeps 1 row.
+        db.upsert_entity_link(EntityLink {
+            from_id: "projects/demo".into(),
+            to_id: "skills/tools/powershell".into(),
+            rel: "skills".into(),
+        })
+        .unwrap();
+        db.upsert_entity_link(EntityLink {
+            from_id: "skills/tools/powershell".into(),
+            to_id: "projects/demo".into(),
+            rel: "tools".into(),
+        })
+        .unwrap();
+        // Evidence-to-evidence picks smaller alphabetical ID as from_id.
+        db.upsert_entity_link(EntityLink {
+            from_id: "publications/demo".into(),
+            to_id: "classes/cs3520".into(),
+            rel: "classes".into(),
+        })
+        .unwrap();
+
+        let raw_count: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM entity_link", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(raw_count, 2);
+
+        let links = db.list_entity_links(None).unwrap();
+        assert_eq!(
+            links,
+            vec![
+                EntityLink {
+                    from_id: "classes/cs3520".into(),
+                    to_id: "publications/demo".into(),
+                    rel: "classes".into(),
+                },
+                EntityLink {
+                    from_id: "skills/tools/powershell".into(),
+                    to_id: "projects/demo".into(),
+                    rel: "skills".into(),
+                },
+            ]
+        );
+
+        // Legacy dual-direction rows with differing rels ("skills" vs "tools") deduplicate on read
+        // and both rows are removed on delete from either endpoint.
+        db.conn()
+            .execute_batch(
+                "INSERT INTO entity_link (from_id, to_id, rel) VALUES
+                 ('skills/tools/powershell', 'experience/helpdesk', 'skills'),
+                 ('experience/helpdesk', 'skills/tools/powershell', 'tools');",
+            )
+            .unwrap();
+        let ps_links = db
+            .list_entity_links(Some("skills/tools/powershell"))
+            .unwrap();
+        assert_eq!(ps_links.len(), 2);
+        let helpdesk = ps_links
+            .iter()
+            .find(|l| l.to_id == "experience/helpdesk")
+            .unwrap();
+        assert_eq!(helpdesk.from_id, "skills/tools/powershell");
+        assert_eq!(helpdesk.rel, "skills");
+
+        let deleted = db
+            .delete_entity_link(
+                "experience/helpdesk",
+                "skills/tools/powershell",
+                Some("skills"),
+            )
+            .unwrap();
+        assert_eq!(deleted, 2);
+        assert_eq!(
+            db.list_entity_links(Some("experience/helpdesk"))
+                .unwrap()
+                .len(),
+            0
+        );
     }
 }

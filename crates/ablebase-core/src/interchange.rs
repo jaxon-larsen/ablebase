@@ -275,11 +275,10 @@ impl Db {
                 }
                 self.conn().execute("UPDATE entry SET fields=?2,portfolio_description=?3 WHERE id=?1",rusqlite::params![id,fields,description])?;
             }
-            for l in &bundle.links {
-                if EntityKind::Skill.id_matches(&l.from_id) && EntityKind::Skill.id_matches(&l.to_id) {
-                    self.get_skill(&l.from_id)?;self.get_skill(&l.to_id)?;
-                    self.conn().execute("INSERT OR IGNORE INTO entity_link VALUES(?1,?2,?3)",rusqlite::params![l.from_id,l.to_id,l.rel])?;
-                } else { self.upsert_entity_link(l.clone())?; }
+            let mut sorted_links = bundle.links.clone();
+            Db::sort_links_canonical_first(&mut sorted_links);
+            for l in sorted_links {
+                self.insert_canonical_link(l, true)?;
                 n += 1;
             }
             let preserve_updated_at = mode == ImportMode::Replace;
@@ -593,6 +592,74 @@ mod tests {
                 .unwrap()
                 .updated_at,
             "2025-04-04T00:00:00Z"
+        );
+    }
+
+    #[test]
+    fn zip_import_deduplicates_two_direction_links_including_skill_pairs() {
+        let dir = tempdir().unwrap();
+        let zip_path = dir.path().join("dual-links.zip");
+        let manifest = serde_json::json!({
+            "format_version": 2,
+            "exported_at": "2026-01-01T00:00:00Z",
+            "profile": {
+                "id": "profile",
+                "full_name": "Alex",
+                "email": null,
+                "phone": null,
+                "location": null,
+                "links": [],
+                "summary": null
+            },
+            "skills": [
+                { "id": "skills/b", "name": "B" },
+                { "id": "skills/a", "name": "A" }
+            ],
+            "projects": [
+                { "id": "projects/demo", "name": "Demo" }
+            ],
+            "links": [
+                { "from_id": "projects/demo", "to_id": "skills/a", "rel": "tools" },
+                { "from_id": "skills/a", "to_id": "projects/demo", "rel": "skills" },
+                { "from_id": "skills/b", "to_id": "skills/a", "rel": "related" },
+                { "from_id": "skills/a", "to_id": "skills/b", "rel": "skills" }
+            ]
+        });
+        {
+            use std::io::Write;
+            let file = std::fs::File::create(&zip_path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            zip.start_file(
+                "ablebase-library.json",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(manifest.to_string().as_bytes()).unwrap();
+            zip.finish().unwrap();
+        }
+
+        let db = Db::open_in_memory().unwrap();
+        import_zip(&db, &zip_path, ImportMode::Replace, None).unwrap();
+
+        let raw_count: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM entity_link", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(raw_count, 2);
+        assert_eq!(
+            db.list_entity_links(None).unwrap(),
+            vec![
+                EntityLink {
+                    from_id: "skills/a".into(),
+                    to_id: "projects/demo".into(),
+                    rel: "skills".into(),
+                },
+                EntityLink {
+                    from_id: "skills/a".into(),
+                    to_id: "skills/b".into(),
+                    rel: "skills".into(),
+                },
+            ]
         );
     }
 }

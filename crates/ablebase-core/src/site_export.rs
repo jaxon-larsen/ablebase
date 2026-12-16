@@ -492,17 +492,32 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
         let Some(to_ref) = refs.get(&link.to_id).cloned() else {
             continue;
         };
-        let group = to_ref.collection.clone();
-        if let Some(from_ent) = entities.get_mut(&link.from_id) {
-            if seen_forward.insert((link.from_id.clone(), group.clone(), link.to_id.clone())) {
-                from_ent.links.entry(group).or_default().push(to_ref);
+        for (owner_id, other_id, owner_ref, other_ref) in [
+            (&link.from_id, &link.to_id, &from_ref, &to_ref),
+            (&link.to_id, &link.from_id, &to_ref, &from_ref),
+        ] {
+            let group = &other_ref.collection;
+            if let Some(owner_ent) = entities.get_mut(owner_id) {
+                if seen_forward.insert((owner_id.clone(), group.clone(), other_id.clone())) {
+                    owner_ent
+                        .links
+                        .entry(group.clone())
+                        .or_default()
+                        .push(other_ref.clone());
+                }
+            }
+            if let Some(other_ent) = entities.get_mut(other_id) {
+                if seen_backlinks.insert((other_id.clone(), owner_id.clone())) {
+                    other_ent.backlinks.push(owner_ref.clone());
+                }
             }
         }
-        if let Some(to_ent) = entities.get_mut(&link.to_id) {
-            if seen_backlinks.insert((link.to_id.clone(), link.from_id.clone())) {
-                to_ent.backlinks.push(from_ref);
-            }
+    }
+    for ent in entities.values_mut() {
+        for group_refs in ent.links.values_mut() {
+            group_refs.sort_by(|a, b| a.id.cmp(&b.id));
         }
+        ent.backlinks.sort_by(|a, b| a.id.cmp(&b.id));
     }
 
     Ok(SiteExport {
@@ -730,5 +745,107 @@ mod tests {
         assert!(!scores.skill_scores.contains_key("skills/portfolio-only"));
         assert!(scores.bullet_scores.contains_key("projects/demo:0"));
         assert!(!scores.bullet_scores.contains_key("projects/demo:1"));
+    }
+
+    #[test]
+    fn site_export_bidirectional_and_parity_with_single_canonical_rows() {
+        let populate = |db: &Db, dual_sql: bool| {
+            db.upsert_entity_from_value(
+                EntityKind::Skill,
+                &json!({ "id": "skills/languages/rust", "name": "Rust" }),
+            )
+            .unwrap();
+            db.upsert_entity_from_value(
+                EntityKind::Skill,
+                &json!({ "id": "tools/powershell", "name": "PowerShell" }),
+            )
+            .unwrap();
+            db.upsert_entity_from_value(
+                EntityKind::Project,
+                &json!({ "id": "projects/demo", "name": "Demo" }),
+            )
+            .unwrap();
+            db.upsert_entity_from_value(
+                EntityKind::Class,
+                &json!({
+                    "id": "classes/cs3520",
+                    "code": "CS 3520",
+                    "name": "Database Theory"
+                }),
+            )
+            .unwrap();
+
+            if dual_sql {
+                db.conn()
+                    .execute_batch(
+                        "INSERT INTO entity_link (from_id, to_id, rel) VALUES
+                         ('skills/languages/rust', 'projects/demo', 'skills'),
+                         ('projects/demo', 'skills/languages/rust', 'skills'),
+                         ('tools/powershell', 'projects/demo', 'skills'),
+                         ('projects/demo', 'tools/powershell', 'tools'),
+                         ('projects/demo', 'classes/cs3520', 'classes'),
+                         ('classes/cs3520', 'projects/demo', 'projects');",
+                    )
+                    .unwrap();
+            } else {
+                db.upsert_entity_link(EntityLink {
+                    from_id: "skills/languages/rust".into(),
+                    to_id: "projects/demo".into(),
+                    rel: "skills".into(),
+                })
+                .unwrap();
+                db.upsert_entity_link(EntityLink {
+                    from_id: "tools/powershell".into(),
+                    to_id: "projects/demo".into(),
+                    rel: "skills".into(),
+                })
+                .unwrap();
+                db.upsert_entity_link(EntityLink {
+                    from_id: "classes/cs3520".into(),
+                    to_id: "projects/demo".into(),
+                    rel: "classes".into(),
+                })
+                .unwrap();
+            }
+        };
+
+        let db_dual = Db::open_in_memory().unwrap();
+        populate(&db_dual, true);
+        let db_single = Db::open_in_memory().unwrap();
+        populate(&db_single, false);
+
+        let dual_export = build_site_export(&db_dual, false).unwrap();
+        let single_export = build_site_export(&db_single, false).unwrap();
+        assert_eq!(
+            serde_json::to_value(&dual_export.entities).unwrap(),
+            serde_json::to_value(&single_export.entities).unwrap(),
+        );
+
+        let demo = &single_export.entities["projects/demo"];
+        let demo_skill_ids: Vec<&str> =
+            demo.links["skills"].iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(demo_skill_ids, ["skills/languages/rust"]);
+        let demo_tool_ids: Vec<&str> = demo.links["tools"].iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(demo_tool_ids, ["tools/powershell"]);
+        let demo_class_ids: Vec<&str> = demo.links["classes"]
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect();
+        assert_eq!(demo_class_ids, ["classes/cs3520"]);
+        let demo_backlink_ids: Vec<&str> = demo.backlinks.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(
+            demo_backlink_ids,
+            [
+                "classes/cs3520",
+                "skills/languages/rust",
+                "tools/powershell"
+            ]
+        );
+
+        let rust = &single_export.entities["skills/languages/rust"];
+        assert_eq!(rust.links["projects"].len(), 1);
+        assert_eq!(rust.links["projects"][0].id, "projects/demo");
+        assert_eq!(rust.backlinks.len(), 1);
+        assert_eq!(rust.backlinks[0].id, "projects/demo");
     }
 }
