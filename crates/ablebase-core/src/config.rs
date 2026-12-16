@@ -8,12 +8,45 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 
 /// Host-local state shared across Desktop and CLI (`%LOCALAPPDATA%\ablebase\state.json`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MlTier {
+    #[default]
+    Off,
+    Lightweight,
+    Medium,
+    Heavy,
+}
+
+impl MlTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Lightweight => "lightweight",
+            Self::Medium => "medium",
+            Self::Heavy => "heavy",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "off" => Ok(Self::Off),
+            "lightweight" => Ok(Self::Lightweight),
+            "medium" => Ok(Self::Medium),
+            "heavy" => Ok(Self::Heavy),
+            other => Err(crate::Error::InvalidParams(format!(
+                "unknown ML tier '{other}' (expected off, lightweight, medium, or heavy)"
+            ))),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct HostState {
     pub last_db_path: Option<String>,
-    pub semantic_ranking: bool,
-    pub(crate) semantic_generation: u64,
+    pub ml_tier: MlTier,
+    pub generation: u64,
 }
 
 impl HostState {
@@ -53,15 +86,16 @@ impl HostState {
         Ok(())
     }
 
-    pub(crate) fn save_semantic_ranking(enabled: bool) -> Result<()> {
-        Self::save_semantic_ranking_to(&app_state_path(), enabled)
+    pub(crate) fn save_ml_tier(tier: MlTier) -> Result<()> {
+        Self::save_ml_tier_to(&app_state_path(), tier)
     }
 
-    fn save_semantic_ranking_to(path: &Path, enabled: bool) -> Result<()> {
+    fn save_ml_tier_to(path: &Path, tier: MlTier) -> Result<()> {
         Self::update(path, |state| {
-            state.semantic_ranking = enabled;
-            if !enabled {
-                state.semantic_generation = state.semantic_generation.wrapping_add(1);
+            let changed = state.ml_tier != tier;
+            state.ml_tier = tier;
+            if changed || tier == MlTier::Off {
+                state.generation = state.generation.wrapping_add(1);
             }
         })
     }
@@ -229,19 +263,30 @@ mod tests {
         fs::write(&db_path, b"").unwrap();
 
         HostState::save_last_db_path_to(&state_path, &db_path).unwrap();
-        assert!(!HostState::load_from(&state_path).semantic_ranking);
-        HostState::save_semantic_ranking_to(&state_path, true).unwrap();
+        assert_eq!(HostState::load_from(&state_path).ml_tier, MlTier::Off);
+        HostState::save_ml_tier_to(&state_path, MlTier::Lightweight).unwrap();
         let loaded = HostState::load_last_db_path_from(&state_path).unwrap();
         assert_eq!(
             fs::canonicalize(&loaded).unwrap(),
             fs::canonicalize(&db_path).unwrap()
         );
         HostState::save_last_db_path_to(&state_path, &db_path).unwrap();
-        assert!(HostState::load_from(&state_path).semantic_ranking);
-        HostState::save_semantic_ranking_to(&state_path, false).unwrap();
+        assert_eq!(
+            HostState::load_from(&state_path).ml_tier,
+            MlTier::Lightweight
+        );
+        HostState::save_ml_tier_to(&state_path, MlTier::Off).unwrap();
         let state = HostState::load_from(&state_path);
-        assert!(!state.semantic_ranking);
-        assert_eq!(state.semantic_generation, 1);
+        assert_eq!(state.ml_tier, MlTier::Off);
+        assert_eq!(state.generation, 2);
+
+        // Old `semantic_ranking: true` host state resets cleanly to `Off` under Principle §13.
+        fs::write(
+            &state_path,
+            r#"{"semantic_ranking":true,"semantic_generation":9}"#,
+        )
+        .unwrap();
+        assert_eq!(HostState::load_from(&state_path).ml_tier, MlTier::Off);
 
         fs::remove_file(&db_path).unwrap();
         assert!(HostState::load_last_db_path_from(&state_path).is_none());

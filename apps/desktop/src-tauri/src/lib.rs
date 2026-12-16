@@ -69,7 +69,12 @@ async fn api(
     params: Value,
 ) -> Result<Value, String> {
     if command == "embed.preflight" {
-        let preflight = with_app(&state, |h| h.app.prepare_embed_preflight())?;
+        let tier_params: ablebase_core::command::EmbedTierParams = if params.is_null() {
+            Default::default()
+        } else {
+            serde_json::from_value(params).map_err(|e| e.to_string())?
+        };
+        let preflight = with_app(&state, |h| h.app.prepare_embed_preflight(tier_params))?;
         return tauri::async_runtime::spawn_blocking(move || {
             preflight.run().map_err(|e| e.to_string())
         })

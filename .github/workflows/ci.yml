@@ -82,7 +82,7 @@ jobs:
       - name: Build release CLI
         run: cargo build --release -p ablebase-cli
       # Stage ONNX Runtime beside the executable from the build cache.
-      # MiniLM is downloaded only by explicit model preparation.
+      # ML models are downloaded only by explicit model preparation.
       - name: Stage CLI + ONNX Runtime
         shell: bash
         run: |

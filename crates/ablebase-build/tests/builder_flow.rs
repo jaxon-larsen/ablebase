@@ -298,3 +298,145 @@ fn rank_order_keeps_unranked_after_ranked_and_manual_section_keeps_budget() {
         .iter()
         .any(|v| v == &grant_id));
 }
+
+#[test]
+fn functional_starter_ranks_bullets_across_entries_and_keeps_manual() {
+    let mut app = App {
+        db: Db::open_in_memory().unwrap(),
+    };
+    let skill = call(
+        &mut app,
+        "entry.create",
+        json!({"preset":"skill","data":{"name":"Rust"}}),
+    )
+    .unwrap();
+    let role_a = call(
+        &mut app,
+        "entry.create",
+        json!({"preset":"experience","data":{"title":"Engineer A","organization":"Alpha","start_date":"2024-01","end_date":"2025-01"}}),
+    )
+    .unwrap();
+    let mut role_a_bullets = Vec::new();
+    for line in [
+        "Wrote internal docs",
+        "Attended sprint planning",
+        "Reviewed pull requests",
+        "Architected low-latency Rust payment engine",
+    ] {
+        role_a_bullets.push(
+            call(
+                &mut app,
+                "bullet.create",
+                json!({"entity_id":role_a["id"],"text":line}),
+            )
+            .unwrap(),
+        );
+    }
+    let role_b = call(
+        &mut app,
+        "entry.create",
+        json!({"preset":"experience","data":{"title":"Engineer B","organization":"Beta","start_date":"2022-01","end_date":"2023-01"}}),
+    )
+    .unwrap();
+    let role_b_top = call(
+        &mut app,
+        "bullet.create",
+        json!({"entity_id":role_b["id"],"text":"Maintained Rust CLI tooling"}),
+    )
+    .unwrap();
+    let pinned = call(
+        &mut app,
+        "bullet.create",
+        json!({"entity_id":role_b["id"],"text":"Led cross-team onboarding"}),
+    )
+    .unwrap();
+
+    call(
+        &mut app,
+        "job.upsert",
+        json!({"job":{"id":"job/rust","title":"Rust Engineer","jd_text":"Requirements: Rust","mode":"job"}}),
+    )
+    .unwrap();
+    call(
+        &mut app,
+        "resume.build",
+        json!({
+            "selection_id":"selection/functional",
+            "job_id":"job/rust",
+            "accept_matches":true,
+            "starter":"functional",
+            "page_target":1
+        }),
+    )
+    .unwrap();
+
+    let mut sel = app.db.get_selection("selection/functional").unwrap();
+    let mut outline = sel.presentation.outline.clone().unwrap();
+    let highlight_idx = outline
+        .sections
+        .iter()
+        .position(|s| s.sources == vec!["bullet".to_string()])
+        .unwrap();
+    let bullet_section = &outline.sections[highlight_idx];
+    assert_eq!(bullet_section.order, "rank");
+    let placements: Vec<&str> = bullet_section
+        .placements
+        .iter()
+        .map(|p| p.source.as_str())
+        .collect();
+    let b4 = role_a_bullets[3]["id"].as_str().unwrap();
+    let rb = role_b_top["id"].as_str().unwrap();
+    assert!(
+        placements.starts_with(&[b4, rb]) || (placements[0] == rb && placements[1] == b4),
+        "expected top-ranked bullets ({b4}, {rb}) first across entries, got {placements:?}"
+    );
+    assert_ne!(
+        skill["id"], "",
+        "confirmed skill kept alongside functional highlights"
+    );
+
+    // Manually pin an extra bullet first in the highlights section and verify rebuild preserves it
+    // and honors per_entry (3 total across manual + automatic for Role A when Role A is pinned).
+    let manual_role_a = role_a_bullets[0]["id"].as_str().unwrap().to_string();
+    outline.sections[highlight_idx].placements.insert(
+        0,
+        ablebase_core::builder::Placement {
+            id: "manual/pin".into(),
+            source: pinned["id"].as_str().unwrap().into(),
+            manual: true,
+            ..Default::default()
+        },
+    );
+    outline.sections[highlight_idx].placements.insert(
+        1,
+        ablebase_core::builder::Placement {
+            id: "manual/pin-a".into(),
+            source: manual_role_a.clone(),
+            manual: true,
+            ..Default::default()
+        },
+    );
+    sel.presentation.outline = Some(outline);
+    app.db.upsert_selection(sel).unwrap();
+    call(
+        &mut app,
+        "resume.build",
+        json!({"selection_id":"selection/functional","job_id":"job/rust","accept_matches":true,"page_target":1}),
+    )
+    .unwrap();
+    let rebuilt_sel = app.db.get_selection("selection/functional").unwrap();
+    let rebuilt_places =
+        &rebuilt_sel.presentation.outline.unwrap().sections[highlight_idx].placements;
+    assert_eq!(rebuilt_places[0].id, "manual/pin");
+    assert_eq!(rebuilt_places[0].source, pinned["id"].as_str().unwrap());
+    assert!(rebuilt_places[0].manual);
+    let role_a_prefix = format!("{}:", role_a["id"].as_str().unwrap());
+    let role_a_placed_count = rebuilt_places
+        .iter()
+        .filter(|pl| pl.source.starts_with(&role_a_prefix))
+        .count();
+    assert!(
+        role_a_placed_count <= 3,
+        "manual placement must count toward per_entry cap (3), got {role_a_placed_count}"
+    );
+}

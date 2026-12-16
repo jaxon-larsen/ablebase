@@ -225,6 +225,11 @@ pub fn starter(name: &str) -> Result<(Outline, u32)> {
                 ("functional", "bullet") => Some(3),
                 _ => None,
             },
+            order: if matches!((name, key), ("functional", "bullet")) {
+                "rank".into()
+            } else {
+                String::new()
+            },
             ..Default::default()
         })
         .collect();
@@ -622,35 +627,95 @@ impl Outline {
                     })
                 })
             }
+            let accepts_bullets = s.sources.iter().any(|k| k == "bullet");
+            let mut per_entry_counts: HashMap<String, usize> = HashMap::new();
+            for x in &s.placements {
+                if let Some(eid) = crate::BulletRef::entity_id_of(&x.source) {
+                    *per_entry_counts.entry(eid.to_string()).or_insert(0) += 1;
+                } else {
+                    *per_entry_counts.entry(x.source.clone()).or_insert(0) += x.bullets.len();
+                }
+            }
+            let push_bullet = |placements: &mut Vec<Placement>,
+                               count: &mut usize,
+                               taken: &mut HashSet<String>,
+                               bullet_id: &str| {
+                if taken.insert(bullet_id.to_string()) {
+                    *count += 1;
+                    placements.push(previous.get(bullet_id).cloned().unwrap_or_else(|| {
+                        Placement {
+                            id: new_id(),
+                            source: bullet_id.to_string(),
+                            ..Default::default()
+                        }
+                    }));
+                }
+            };
+            let select_entry_bullets =
+                |e: &Record, limit: usize, taken: &HashSet<String>| -> Vec<String> {
+                    let chosen: HashSet<_> = picks
+                        .bullets
+                        .iter()
+                        .filter(|id| {
+                            !p.hidden.contains(id)
+                                && !taken.contains(*id)
+                                && e.bullets.iter().any(|b| !b.exclude && b.id == **id)
+                        })
+                        .take(limit)
+                        .collect();
+                    e.bullets
+                        .iter()
+                        .filter(|b| chosen.contains(&b.id))
+                        .map(|b| b.id.clone())
+                        .collect()
+                };
+
+            if accepts_bullets && s.order == "rank" {
+                for bullet_id in &picks.bullets {
+                    if s.max_bullets.is_some_and(|n| count >= n)
+                        || s.max_entries.is_some_and(|n| s.placements.len() >= n)
+                    {
+                        break;
+                    }
+                    if p.hidden.contains(bullet_id) || taken.contains(bullet_id) {
+                        continue;
+                    }
+                    let Some(entry) = candidates.iter().find(|e| {
+                        !s.sources.contains(&e.preset)
+                            && e.bullets.iter().any(|b| !b.exclude && b.id == *bullet_id)
+                    }) else {
+                        continue;
+                    };
+                    let entry_count = per_entry_counts.entry(entry.id.clone()).or_insert(0);
+                    if s.per_entry.is_some_and(|n| *entry_count >= n) {
+                        continue;
+                    }
+                    *entry_count += 1;
+                    push_bullet(&mut s.placements, &mut count, &mut taken, bullet_id);
+                }
+            }
             for e in candidates {
                 if s.max_entries.is_some_and(|n| s.placements.len() >= n) {
                     break;
                 }
-                if s.sources.iter().any(|k| k == "bullet") && !s.sources.contains(&e.preset) {
-                    for bullet in e
-                        .bullets
-                        .iter()
-                        .filter(|b| {
-                            !b.exclude && !p.hidden.contains(&b.id) && picks.bullets.contains(&b.id)
-                        })
-                        .take(s.per_entry.unwrap_or(usize::MAX))
-                    {
+                if accepts_bullets && !s.sources.contains(&e.preset) {
+                    if s.order == "rank" {
+                        continue;
+                    }
+                    let existing = per_entry_counts.get(&e.id).copied().unwrap_or(0);
+                    let limit = s
+                        .per_entry
+                        .map(|n| n.saturating_sub(existing))
+                        .unwrap_or(usize::MAX)
+                        .min(s.max_bullets.unwrap_or(usize::MAX).saturating_sub(count));
+                    for bullet_id in select_entry_bullets(e, limit, &taken) {
                         if s.max_bullets.is_some_and(|n| count >= n)
                             || s.max_entries.is_some_and(|n| s.placements.len() >= n)
                         {
                             break;
                         }
-                        if taken.insert(bullet.id.clone()) {
-                            count += 1;
-                            s.placements
-                                .push(previous.get(&bullet.id).cloned().unwrap_or_else(|| {
-                                    Placement {
-                                        id: new_id(),
-                                        source: bullet.id.clone(),
-                                        ..Default::default()
-                                    }
-                                }));
-                        }
+                        *per_entry_counts.entry(e.id.clone()).or_insert(0) += 1;
+                        push_bullet(&mut s.placements, &mut count, &mut taken, &bullet_id);
                     }
                     continue;
                 }
@@ -662,22 +727,7 @@ impl Outline {
                     .unwrap_or(usize::MAX)
                     .min(s.max_bullets.unwrap_or(usize::MAX).saturating_sub(count));
                 // Select in ranking order, then display in the author's order.
-                let chosen: HashSet<_> = picks
-                    .bullets
-                    .iter()
-                    .filter(|id| {
-                        !p.hidden.contains(id)
-                            && !taken.contains(*id)
-                            && e.bullets.iter().any(|b| !b.exclude && b.id == **id)
-                    })
-                    .take(limit)
-                    .collect();
-                let bullets = e
-                    .bullets
-                    .iter()
-                    .filter(|b| chosen.contains(&b.id))
-                    .map(|b| b.id.clone())
-                    .collect::<Vec<_>>();
+                let bullets = select_entry_bullets(e, limit, &taken);
                 count += bullets.len();
                 taken.extend(bullets.iter().cloned());
                 let mut place = previous.get(&e.id).cloned().unwrap_or_else(|| Placement {

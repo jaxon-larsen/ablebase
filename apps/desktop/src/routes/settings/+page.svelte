@@ -3,7 +3,6 @@
   import { ask, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
   import {
     api,
-    EMBEDDING_MODELS,
     embedDelete,
     embedDisable,
     embedEnable,
@@ -19,6 +18,7 @@
     type FontPreset,
     type LibraryRevision,
     type LibrarySettings,
+    type MlTier,
     type PaperSize,
   } from "$lib/api";
 
@@ -48,7 +48,6 @@
   let sectionOrder = $state<string[]>([]);
   let sectionTitles = $state<Record<string, string>>({});
 
-  let embedModel = $derived(settings?.scoring.embedding_model ?? "");
   let embedWeight = $state(0);
   let sparseBlend = $state(0);
   let lexicalFit = $state(1);
@@ -70,11 +69,7 @@
   let statusRequest = 0;
   let revisions = $state<LibraryRevision[]>([]);
 
-  const modelOptions = $derived(
-    embedModel && !(EMBEDDING_MODELS as readonly string[]).includes(embedModel)
-      ? [embedModel, ...EMBEDDING_MODELS]
-      : [...EMBEDDING_MODELS],
-  );
+  const selectedTier = $derived<MlTier>(modelInfo?.saved_tier ?? "off");
 
   /** Reload every panel from saved settings (initial load, revert, restore). */
   function syncRanking(s: LibrarySettings) {
@@ -203,7 +198,6 @@
       settings = await saveSettings(draft);
       syncRules(settings);
       status = "Ranking settings saved.";
-      await refreshModelStatus();
     } catch (e) {
       error = String(e);
     } finally {
@@ -211,8 +205,9 @@
     }
   }
 
-  async function prepareModel() {
-    if (!modelInfo?.enabled) return;
+  async function prepareModel(tier?: MlTier) {
+    const target = tier ?? modelInfo?.tier;
+    if (!target || target === "off") return;
     if (preparingModel) {
       preparationQueued = true;
       return;
@@ -221,7 +216,7 @@
     preparingModel = true;
     preparationError = "";
     try {
-      await embedPreflight();
+      modelInfo = await embedPreflight(target);
     } catch (e) {
       if (id === preparationId) preparationError = String(e);
     } finally {
@@ -229,53 +224,41 @@
       const queued = preparationQueued;
       preparationQueued = false;
       if (queued && !modelActionPending && modelInfo?.enabled) {
-        void prepareModel();
+        void prepareModel(modelInfo.tier);
       } else if (!modelActionPending) {
         await refreshModelStatus();
       }
     }
   }
 
-  async function toggleSemanticRanking(event: Event & { currentTarget: HTMLInputElement }) {
-    if (!modelInfo || modelActionPending) return;
-    const toggle = event.currentTarget;
-    const enable = !modelInfo.saved_enabled;
+  async function selectMlTier(tier: MlTier, select?: HTMLSelectElement) {
+    if (!modelInfo || modelActionPending || tier === selectedTier) return;
     modelActionPending = true;
     ++statusRequest;
-    if (!enable) {
+    if (tier === "off") {
       ++preparationId;
       preparationQueued = false;
     }
     preparationError = "";
     error = "";
     try {
-      modelInfo = await (enable ? embedEnable() : embedDisable());
+      modelInfo = await (tier === "off" ? embedDisable() : embedEnable(tier));
     } catch (e) {
-      toggle.checked = !enable;
+      if (select) select.value = selectedTier;
       error = String(e);
       return;
     } finally {
       modelActionPending = false;
     }
-    if (enable && !modelInfo.ready) void prepareModel();
+    if (tier !== "off" && !modelInfo.ready) void prepareModel(tier);
   }
 
-  async function changeEmbeddingModel(select: HTMLSelectElement) {
-    if (!settings || select.value === embedModel) return;
-    modelActionPending = true;
-    preparationError = "";
-    error = "";
-    try {
-      // A custom checksum pins the previous model. The default model still has its built-in pin.
-      settings = await api<LibrarySettings>("settings.patch", {
-        scoring: { embedding_model: select.value, embedding_checksum: null },
-      });
-      await refreshModelStatus();
-    } catch (e) {
-      select.value = embedModel;
-      error = String(e);
-    } finally {
-      modelActionPending = false;
+  async function downloadLightweightNow() {
+    if (!modelInfo || modelActionPending) return;
+    if (selectedTier !== "lightweight") {
+      await selectMlTier("lightweight");
+    } else {
+      await prepareModel("lightweight");
     }
   }
 
@@ -545,49 +528,71 @@
   <section class="panel" aria-labelledby="ranking-heading">
     <h2 id="ranking-heading">Ranking</h2>
     {#if settings}
-      <label class="check">
-        <input
-          type="checkbox"
-          role="switch"
-          checked={modelInfo?.saved_enabled ?? false}
-          disabled={busy || modelActionPending || !modelInfo}
-          onchange={toggleSemanticRanking}
-        />
-        <span>Semantic ranking</span>
-      </label>
+      <div class="ranking">
+        <label>
+          <span>ML resume-generation tools</span>
+          <select
+            value={selectedTier}
+            disabled={busy || modelActionPending || !modelInfo || modelInfo.override_reason === "ABLEBASE_LEXICAL_ONLY"}
+            onchange={(event) => selectMlTier(event.currentTarget.value as MlTier, event.currentTarget)}
+          >
+            {#if modelInfo}
+              {#each modelInfo.available_tiers as option (option.tier)}
+                <option value={option.tier} disabled={!option.available}>
+                  {option.label}
+                </option>
+              {/each}
+            {:else}
+              <option value="off">Off (Lexical + BM25 only)</option>
+            {/if}
+          </select>
+        </label>
+      </div>
       <p class="muted" role="status">
         {#if modelInfo === null}
-          Model status unavailable.
+          ML model status unavailable.
         {:else if !modelInfo.enabled}
-          {preparingModel ? "Semantic ranking is off. The current download is finishing." : "Enabling semantic ranking downloads the selected model if needed."}
+          {preparingModel
+            ? "ML ranking is off. The current download is finishing."
+            : "Off: fast local lexical + BM25 ranking with zero downloads."}
         {:else if preparingModel}
-          {modelInfo.cached ? "Preparing model…" : "Downloading model…"}
+          {modelInfo.cached ? "Preparing Lightweight model…" : "Downloading Lightweight model (~40 MB)…"}
         {:else if preparationError}
           {preparationError}
         {:else if modelInfo.ready}
-          Model ready: {modelInfo.model_id}
+          Ready: {modelInfo.model_id}
         {:else if modelInfo.cached}
-          Model cached: {modelInfo.model_id}
+          Cached locally: {modelInfo.model_id}
         {:else}
-          {modelInfo.error ?? "Download the selected model to use semantic ranking."}
+          Download the Lightweight model (~40 MB) to enable local ML reranking.
         {/if}
         {#if modelInfo?.override_reason}
-          {modelInfo.override_reason} forces {modelInfo.enabled ? "semantic" : "lexical"} ranking for this session.
+          {" "}({modelInfo.override_reason} active for this session.)
         {/if}
       </p>
-      {#if modelInfo && (modelInfo.model_bytes > 0 || modelInfo.enabled || preparingModel)}
+      {#if modelInfo}
         <div class="actions">
+          {#if !modelInfo.ready && (!modelInfo.enabled || preparationError || !preparingModel)}
+            <button
+              type="button"
+              disabled={busy || modelActionPending || preparingModel || modelInfo.override_reason === "ABLEBASE_LEXICAL_ONLY"}
+              onclick={downloadLightweightNow}
+            >
+              {#if preparationError || (modelInfo.enabled && modelInfo.cached)}
+                Retry download
+              {:else if modelInfo.enabled}
+                Download Lightweight (~40 MB)
+              {:else}
+                Download &amp; enable ML resume-generation tools (~40 MB)
+              {/if}
+            </button>
+          {/if}
           {#if modelInfo.model_bytes > 0}
             <span class="muted">Downloaded model files ({(modelInfo.model_bytes / 1_000_000).toFixed(1)} MB)</span>
           {/if}
-          {#if modelInfo.enabled && (!modelInfo.ready || preparationError)}
-            <button type="button" disabled={busy || modelActionPending || preparingModel} onclick={prepareModel}>
-              {preparationError || modelInfo.cached ? "Retry" : "Download model"}
-            </button>
-          {/if}
           {#if modelInfo.can_delete && (modelInfo.model_bytes > 0 || preparingModel)}
             <button type="button" disabled={busy || modelActionPending} onclick={deleteDownloadedModels}>
-              Delete downloaded models
+              Remove downloaded models
             </button>
           {/if}
         </div>
@@ -600,19 +605,7 @@
         }}
       >
         <label>
-          <span>Embedding model</span>
-          <select
-            value={embedModel}
-            disabled={busy || modelActionPending || preparingModel || !modelInfo?.enabled}
-            onchange={(event) => changeEmbeddingModel(event.currentTarget)}
-          >
-            {#each modelOptions as model (model)}
-              <option value={model}>{model}</option>
-            {/each}
-          </select>
-        </label>
-        <label>
-          <span>Embedding weight (%)</span>
+          <span>ML blend weight (%)</span>
           <input type="number" min="0" max="100" step="1" bind:value={embedWeight} disabled={busy || !modelInfo?.enabled} />
         </label>
         <label>

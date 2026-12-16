@@ -140,14 +140,18 @@ impl App {
             Command::LibraryExport(p) => self.library_export(&p),
             Command::LibraryImport(p) => self.library_import(&p),
             Command::LibraryRepair => self.library_repair(),
-            Command::EmbedPreflight => self.prepare_embed_preflight()?.run(),
+            Command::EmbedPreflight(p) => self.prepare_embed_preflight(p)?.run(),
             Command::EmbedStatus => self.embed_status(),
-            Command::EmbedEnable => {
-                crate::embed::set_enabled(true)?;
+            Command::EmbedEnable(p) => {
+                let tier = match p.tier.as_deref() {
+                    Some(raw) => crate::config::MlTier::parse(raw)?,
+                    None => crate::config::MlTier::Lightweight,
+                };
+                crate::embed::set_tier(tier)?;
                 self.embed_status()
             }
             Command::EmbedDisable => {
-                crate::embed::set_enabled(false)?;
+                crate::embed::set_tier(crate::config::MlTier::Off)?;
                 self.embed_status()
             }
             Command::EmbedDelete => {
@@ -218,19 +222,21 @@ impl App {
         Ok(json!({ "upserted": upserted }))
     }
 
-    fn embed_load_opts(&self) -> Result<crate::embed::EmbedLoadOptions> {
-        let settings = self.db.get_settings()?;
-        Ok(crate::embed::load_opts_from_scoring(&settings.scoring))
-    }
-
-    /// Snapshot the current model and opt-in before dispatching the long-running work.
-    pub fn prepare_embed_preflight(&self) -> Result<crate::embed::Preflight> {
-        Ok(crate::embed::Preflight::new(self.embed_load_opts()?))
+    /// Snapshot the active tier and opt-in before dispatching the long-running work.
+    pub fn prepare_embed_preflight(
+        &self,
+        params: crate::command::EmbedTierParams,
+    ) -> Result<crate::embed::Preflight> {
+        let tier = params
+            .tier
+            .as_deref()
+            .map(crate::config::MlTier::parse)
+            .transpose()?;
+        crate::embed::Preflight::new(tier)
     }
 
     fn embed_status(&self) -> Result<Value> {
-        let opts = self.embed_load_opts()?;
-        Ok(serde_json::to_value(crate::embed::status(&opts))?)
+        Ok(serde_json::to_value(crate::embed::status())?)
     }
 
     fn validate(&self, params: ValidateParams) -> Result<Value> {

@@ -97,3 +97,11 @@ v0.1 is ready when dogfood builds on real postings are at least as good as Skill
 **Why:** A useful cutover is output quality on real applications, not a frozen Skillsbase clone.
 
 **This means:** Tune on the local dogfood library through the shared confirm-and-edit path, not by patching the engine for one posting. Ship when that path is trusted, not when a golden file matches an old PDF.
+
+## 13. Pre-release: tear out bad designs instead of carrying legacy shims
+
+Ablebase is unreleased. Do not keep legacy model fallbacks, compatibility aliases, dual code paths, or protocol/settings shims just to preserve pre-release APIs or old configurations. Only user library data migrations are preserved.
+
+**Why:** Supporting discarded designs and legacy fallbacks while building the product adds bloat, hides bugs, and slows iteration. Backward compatibility for external callers starts after release.
+
+**This means:** Replace old engines, models, settings fields, and UI/API paths directly when a better design wins. Keep SQLite migrations only as needed to retain existing user evidence and drafts; delete legacy model IDs, compatibility branches, and unused knobs cleanly.

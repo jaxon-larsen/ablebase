@@ -251,6 +251,12 @@ pub struct SiteExportParams {
     pub resumes: Vec<SiteResumeSpec>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EmbedTierParams {
+    pub tier: Option<String>,
+}
+
 /// Protocol commands. Host-only variants (`Pack`, `Render`, `SiteExport`) need
 /// [`ablebase_build::handle_request`]; the rest run in [`crate::api::App::handle`].
 #[derive(Debug, Clone)]
@@ -287,9 +293,9 @@ pub enum Command {
     LibraryExport(LibraryExportParams),
     LibraryImport(LibraryImportParams),
     LibraryRepair,
-    EmbedPreflight,
+    EmbedPreflight(EmbedTierParams),
     EmbedStatus,
-    EmbedEnable,
+    EmbedEnable(EmbedTierParams),
     EmbedDisable,
     EmbedDelete,
     Pack(PackParams),
@@ -332,9 +338,17 @@ impl Command {
             "library.export" => Self::LibraryExport(parse_params(params)?),
             "library.import" => Self::LibraryImport(parse_params(params)?),
             "library.repair" => Self::LibraryRepair,
-            "embed.preflight" => Self::EmbedPreflight,
+            "embed.preflight" => Self::EmbedPreflight(if params.is_null() {
+                Default::default()
+            } else {
+                parse_params(params)?
+            }),
             "embed.status" => Self::EmbedStatus,
-            "embed.enable" => Self::EmbedEnable,
+            "embed.enable" => Self::EmbedEnable(if params.is_null() {
+                Default::default()
+            } else {
+                parse_params(params)?
+            }),
             "embed.disable" => Self::EmbedDisable,
             "embed.delete" => Self::EmbedDelete,
             "pack" | "resume.build" => Self::Pack(parse_params(params)?),

@@ -790,24 +790,12 @@ pub struct ScoringSettings {
     /// Vocabulary / JD tokens ignored for matching and missing-term reports.
     #[serde(default = "default_stop_terms")]
     pub stop_terms: Vec<String>,
-    /// Allowlisted embedding model id (`all-MiniLM-L6-v2-q`, …).
-    #[serde(default = "default_embedding_model")]
-    pub embedding_model: String,
-    /// Expected SHA-256 (hex) of the model weights. Unset: default model uses the built-in pin.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub embedding_checksum: Option<String>,
-    /// Percent weight for embedding similarity in hybrid blend (0..=100). Lexical gets the rest.
+    /// Percent weight for ML reranker score in hybrid blend (0..=100). Lexical gets the rest.
     #[serde(default = "default_embed_weight_pct")]
     pub embed_weight_pct: u8,
     /// When few skills match the JD directly, blend this percent of general-mode ranking (0..=100).
     #[serde(default = "default_sparse_blend_pct")]
     pub sparse_blend_pct: u8,
-    /// Minimum cosine ×100 for promoting a zero-lexical hit (default 35 → 0.35).
-    #[serde(default = "default_semantic_only_floor_pct")]
-    pub semantic_only_floor_pct: u8,
-    /// Cap ×100 on promoted zero-lexical scores (default 18 → 0.18).
-    #[serde(default = "default_semantic_only_ceiling_pct")]
-    pub semantic_only_ceiling_pct: u8,
     /// Sparse→general fade percents at 0 / 1 / 2 direct skill-name hits (3+ → 0).
     #[serde(default = "default_sparse_fade_pcts")]
     pub sparse_fade_pcts: [u8; 3],
@@ -815,10 +803,12 @@ pub struct ScoringSettings {
     /// Below this, pack uses general-mode order. `0` disables the fallback.
     #[serde(default = "default_lexical_fit_threshold")]
     pub lexical_fit_threshold: u8,
-}
-
-fn default_embedding_model() -> String {
-    crate::embed::DEFAULT_MODEL_ID.to_string()
+    /// Short heading lines marking HR boilerplate passages (weight 0).
+    #[serde(default = "default_boilerplate_headings")]
+    pub boilerplate_headings: Vec<String>,
+    /// Short heading lines resetting passage priority to context (weight 1).
+    #[serde(default = "default_intro_headings")]
+    pub intro_headings: Vec<String>,
 }
 
 fn default_embed_weight_pct() -> u8 {
@@ -829,14 +819,6 @@ fn default_sparse_blend_pct() -> u8 {
     50
 }
 
-fn default_semantic_only_floor_pct() -> u8 {
-    35
-}
-
-fn default_semantic_only_ceiling_pct() -> u8 {
-    18
-}
-
 fn default_sparse_fade_pcts() -> [u8; 3] {
     [100, 60, 30]
 }
@@ -845,20 +827,42 @@ fn default_lexical_fit_threshold() -> u8 {
     1
 }
 
+fn default_boilerplate_headings() -> Vec<String> {
+    [
+        "equal opportunity",
+        "eeo",
+        "compensation",
+        "salary",
+        "perks",
+        "how to apply",
+        "who we are",
+        "why join",
+        "benefits",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect()
+}
+
+fn default_intro_headings() -> Vec<String> {
+    ["responsibilities", "what you", "about"]
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+}
+
 impl Default for ScoringSettings {
     fn default() -> Self {
         Self {
             aliases: BTreeMap::new(),
             common_missing_terms: Vec::new(),
             stop_terms: default_stop_terms(),
-            embedding_model: default_embedding_model(),
-            embedding_checksum: None,
             embed_weight_pct: default_embed_weight_pct(),
             sparse_blend_pct: default_sparse_blend_pct(),
-            semantic_only_floor_pct: default_semantic_only_floor_pct(),
-            semantic_only_ceiling_pct: default_semantic_only_ceiling_pct(),
             sparse_fade_pcts: default_sparse_fade_pcts(),
             lexical_fit_threshold: default_lexical_fit_threshold(),
+            boilerplate_headings: default_boilerplate_headings(),
+            intro_headings: default_intro_headings(),
         }
     }
 }
@@ -1187,32 +1191,10 @@ impl LibrarySettings {
         // Empty stop_terms is intentional (neutral "no stops"); do not reset to defaults.
         self.scoring.stop_terms =
             dedup_preserve_trimmed(std::mem::take(&mut self.scoring.stop_terms), true);
-        if self.scoring.embedding_model.trim().is_empty() {
-            self.scoring.embedding_model = default_embedding_model();
-        } else {
-            self.scoring.embedding_model = self.scoring.embedding_model.trim().to_string();
-        }
-        if !crate::embed::ALLOWLISTED_MODELS.contains(&self.scoring.embedding_model.as_str()) {
-            return Err(crate::Error::InvalidParams(format!(
-                "scoring.embedding_model '{}' is not allowlisted (expected one of: {})",
-                self.scoring.embedding_model,
-                crate::embed::ALLOWLISTED_MODELS.join(", ")
-            )));
-        }
-        self.scoring.embedding_checksum = self
-            .scoring
-            .embedding_checksum
-            .take()
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| !s.is_empty());
-        if let Some(sum) = &self.scoring.embedding_checksum {
-            if sum.len() != 64 || !sum.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(crate::Error::InvalidParams(
-                    "scoring.embedding_checksum must be 64 hex characters (SHA-256) when set"
-                        .into(),
-                ));
-            }
-        }
+        self.scoring.boilerplate_headings =
+            dedup_preserve_trimmed(std::mem::take(&mut self.scoring.boilerplate_headings), true);
+        self.scoring.intro_headings =
+            dedup_preserve_trimmed(std::mem::take(&mut self.scoring.intro_headings), true);
         if self.scoring.embed_weight_pct > 100 {
             return Err(crate::Error::InvalidParams(
                 "scoring.embed_weight_pct must be 0..=100".into(),
@@ -1221,16 +1203,6 @@ impl LibrarySettings {
         if self.scoring.sparse_blend_pct > 100 {
             return Err(crate::Error::InvalidParams(
                 "scoring.sparse_blend_pct must be 0..=100".into(),
-            ));
-        }
-        if self.scoring.semantic_only_floor_pct > 100 {
-            return Err(crate::Error::InvalidParams(
-                "scoring.semantic_only_floor_pct must be 0..=100".into(),
-            ));
-        }
-        if self.scoring.semantic_only_ceiling_pct > 100 {
-            return Err(crate::Error::InvalidParams(
-                "scoring.semantic_only_ceiling_pct must be 0..=100".into(),
             ));
         }
         for (i, pct) in self.scoring.sparse_fade_pcts.iter().enumerate() {
@@ -1244,11 +1216,6 @@ impl LibrarySettings {
         if fade[0] < fade[1] || fade[1] < fade[2] {
             return Err(crate::Error::InvalidParams(
                 "scoring.sparse_fade_pcts must be non-increasing".into(),
-            ));
-        }
-        if self.scoring.semantic_only_floor_pct < self.scoring.semantic_only_ceiling_pct {
-            return Err(crate::Error::InvalidParams(
-                "scoring.semantic_only_floor_pct must be >= semantic_only_ceiling_pct".into(),
             ));
         }
         if self.scoring.lexical_fit_threshold > 40 {
@@ -1316,16 +1283,14 @@ pub(crate) const SETTINGS_SECTION_KEYS: &[(&str, &[(&str, bool)])] = &[
         "scoring",
         &[
             ("aliases", false),
+            ("boilerplate_headings", false),
             ("common_missing_terms", false),
-            ("stop_terms", false),
-            ("embedding_model", false),
-            ("embedding_checksum", true),
             ("embed_weight_pct", false),
-            ("sparse_blend_pct", false),
-            ("semantic_only_floor_pct", false),
-            ("semantic_only_ceiling_pct", false),
-            ("sparse_fade_pcts", false),
+            ("intro_headings", false),
             ("lexical_fit_threshold", false),
+            ("sparse_blend_pct", false),
+            ("sparse_fade_pcts", false),
+            ("stop_terms", false),
         ],
     ),
     (
@@ -1355,7 +1320,7 @@ pub(crate) const REMOVED_SETTINGS_KEYS: &[(&str, &str, &str)] = &[
     (
         "scoring",
         "embedding_model_path",
-        "custom ONNX paths are not supported; use an allowlisted scoring.embedding_model",
+        "custom ONNX paths are not supported",
     ),
     ("rules", "skill_link_mode", "use rules.require_evidence"),
 ];
@@ -1526,10 +1491,10 @@ impl LibrarySettings {
     /// older versions still load. Each value that cannot be used as stored is replaced *for this
     /// in-memory copy only* and reported in the returned warnings: an unsupported
     /// `render.template` (uses `default`), `min_skills: 0` (uses the default, capped by
-    /// `max_skills`), a non-allowlisted embedding model (uses the default model), a malformed
-    /// checksum (ignored), heading overrides naming a missing heading and the retired
+    /// `max_skills`), heading overrides naming a missing heading, and the retired
     /// `category_map.devops` key (ignored). Callers must not persist the result as a silent
-    /// rewrite. Anything else invalid is still an error.
+    /// rewrite. Unknown/retired scoring keys (such as old `embedding_model` / `embedding_checksum`
+    /// / `semantic_only_*`) are dropped cleanly on load. Anything else invalid is still an error.
     pub fn normalize_for_load(&mut self) -> crate::Result<Vec<String>> {
         let mut warnings = Vec::new();
         let template = self.render.template.trim();
@@ -1573,24 +1538,6 @@ impl LibrarySettings {
                 "presentation.category_map.devops is no longer supported (use skill_heading_overrides); ignored"
                     .into(),
             );
-        }
-        let model = self.scoring.embedding_model.trim();
-        if !model.is_empty() && !crate::embed::ALLOWLISTED_MODELS.contains(&model) {
-            warnings.push(format!(
-                "scoring.embedding_model \"{model}\" is not allowlisted; stored value left as-is, using {}",
-                crate::embed::DEFAULT_MODEL_ID
-            ));
-            self.scoring.embedding_model = default_embedding_model();
-        }
-        if let Some(sum) = &self.scoring.embedding_checksum {
-            let sum = sum.trim();
-            if !sum.is_empty() && (sum.len() != 64 || !sum.bytes().all(|b| b.is_ascii_hexdigit())) {
-                warnings.push(
-                    "scoring.embedding_checksum is not a 64-hex SHA-256; ignored (stored value left as-is)"
-                        .into(),
-                );
-                self.scoring.embedding_checksum = None;
-            }
         }
         self.normalize_and_validate()?;
         Ok(warnings)

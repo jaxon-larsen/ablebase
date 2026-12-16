@@ -150,6 +150,20 @@ fn settings_set_rejects_unknown_fields_but_db_load_stays_tolerant() {
         );
         assert!(is_invalid_params(&res), "{section}.{key}: {res:?}");
     }
+    for (section, key, value) in [
+        ("scoring", "embedding_model", json!("all-MiniLM-L6-v2-q")),
+        ("scoring", "embedding_checksum", json!("abc")),
+        ("scoring", "semantic_only_floor_pct", json!(35)),
+        ("scoring", "semantic_only_ceiling_pct", json!(18)),
+    ] {
+        let mut full = serde_json::to_value(LibrarySettings::default()).unwrap();
+        full[section][key] = value.clone();
+        let res = call(&mut app, "settings.set", json!({ "settings": full }));
+        assert!(
+            is_invalid_params(&res),
+            "{section}.{key} should fail unknown-key check: {res:?}"
+        );
+    }
     assert!(!app.db.has_settings().unwrap());
 
     // Legacy / unsupported values already stored in the DB still load.
@@ -178,11 +192,6 @@ fn settings_set_rejects_unknown_fields_but_db_load_stays_tolerant() {
         .unwrap();
     let loaded = app.db.get_settings().unwrap();
     assert_eq!(loaded.render.template, "default");
-    assert_eq!(
-        loaded.scoring.embedding_model,
-        crate::embed::DEFAULT_MODEL_ID
-    );
-    assert_eq!(loaded.scoring.embedding_checksum, None);
     assert!(loaded.rules.require_evidence);
     assert_eq!(loaded.rules.skill_link_mode, SkillLinkMode::Off);
     assert_eq!(loaded.presentation.min_skills, 10);
@@ -191,6 +200,8 @@ fn settings_set_rejects_unknown_fields_but_db_load_stays_tolerant() {
     let out = call(&mut app, "settings.get", json!({})).unwrap();
     for (section, key) in [
         ("scoring", "embedding_model_path"),
+        ("scoring", "embedding_model"),
+        ("scoring", "embedding_checksum"),
         ("scoring", "boost_rules"),
         ("scoring", "downrank_soft_roles"),
         ("rules", "skill_link_mode"),
@@ -225,8 +236,6 @@ fn settings_set_rejects_unknown_fields_but_db_load_stays_tolerant() {
         "render.template",
         "presentation.min_skills is 0",
         "skill_heading_overrides[skills/x]",
-        "scoring.embedding_model",
-        "scoring.embedding_checksum",
     ] {
         assert!(
             warnings.iter().any(|w| w.contains(needle)),
@@ -458,7 +467,6 @@ fn library_repair_skips_devops_migration_when_settings_fail_validation() {
 fn settings_key_tables_match_serialized_fields() {
     // Populate every skip-if-empty field so serialization shows the full key set.
     let mut s = LibrarySettings::default();
-    s.scoring.embedding_checksum = Some("c".into());
     s.rules.duplicate_skill_groups = vec![vec!["a".into(), "b".into()]];
     let v = serde_json::to_value(&s).unwrap();
     let top: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
@@ -689,30 +697,6 @@ fn settings_validation_rules() {
     );
 
     let mut s = ok.clone();
-    s.scoring.embedding_model = "gpt-embed-9".into();
-    assert!(s.normalize_and_validate().is_err());
-    for model in crate::embed::ALLOWLISTED_MODELS {
-        let mut s = ok.clone();
-        s.scoring.embedding_model = format!("  {model} ");
-        s.normalize_and_validate().unwrap();
-        assert_eq!(s.scoring.embedding_model, *model);
-    }
-
-    for bad in ["abc", &"g".repeat(64), &"a".repeat(63), &"a".repeat(65)] {
-        let mut s = ok.clone();
-        s.scoring.embedding_checksum = Some(bad.to_string());
-        assert!(s.normalize_and_validate().is_err(), "{bad}");
-    }
-    let mut s = ok.clone();
-    s.scoring.embedding_checksum = Some(format!("  {}  ", "AB".repeat(32)));
-    s.normalize_and_validate().unwrap();
-    assert_eq!(s.scoring.embedding_checksum, Some("ab".repeat(32)));
-    let mut s = ok.clone();
-    s.scoring.embedding_checksum = Some("   ".into());
-    s.normalize_and_validate().unwrap();
-    assert_eq!(s.scoring.embedding_checksum, None);
-
-    let mut s = ok.clone();
     s.presentation
         .skill_heading_overrides
         .insert("skills/a".into(), "Nonexistent".into());
@@ -723,10 +707,6 @@ fn settings_validation_rules() {
         .insert("skills/a".into(), "Skills".into());
     s.normalize_and_validate().unwrap();
 
-    let mut s = ok.clone();
-    s.scoring.semantic_only_floor_pct = 10;
-    s.scoring.semantic_only_ceiling_pct = 20;
-    assert!(s.normalize_and_validate().is_err(), "floor < ceiling");
     let mut s = ok.clone();
     s.scoring.sparse_fade_pcts = [50, 60, 10];
     assert!(

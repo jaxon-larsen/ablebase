@@ -15,6 +15,7 @@ use crate::models::{Job, ScoreResult, ScoringSettings, Skill};
 pub(crate) const WEIGHT_REQUIRED: i32 = 4;
 pub(crate) const WEIGHT_PREFERRED: i32 = 2;
 pub(crate) const WEIGHT_CONTEXT: i32 = 1;
+pub(crate) const WEIGHT_BOILERPLATE: i32 = 0;
 
 /// A `needs_context` neighbor must start or end within this many characters of the hit.
 pub const CONTEXT_WINDOW_CHARS: usize = 40;
@@ -80,7 +81,7 @@ fn hits(hay: &str, term: &str) -> Vec<(usize, usize)> {
 }
 
 /// Case-insensitive word-boundary containment.
-pub(crate) fn contains_term(hay: &str, term: &str) -> bool {
+pub fn contains_term(hay: &str, term: &str) -> bool {
     !hits(&fold_case(hay), &fold_case(term)).is_empty()
 }
 
@@ -170,6 +171,32 @@ pub(crate) fn build_vocabulary(
     for p in db.list_publications()? {
         p.keywords.iter().for_each(|k| add(k));
     }
+    for r in db.records()? {
+        if r.excluded() {
+            continue;
+        }
+        if r.id.starts_with("custom/") {
+            if let Some(arr) = r.data["keywords"].as_array() {
+                for k in arr.iter().filter_map(|v| v.as_str()) {
+                    add(k);
+                }
+            }
+            add(&r.primary());
+        }
+        for f in r.fields.as_array().into_iter().flatten() {
+            if f["role"] == "keywords" {
+                if let Some(arr) = f["value"].as_array() {
+                    for k in arr.iter().filter_map(|v| v.as_str()) {
+                        add(k);
+                    }
+                } else if let Some(s) = f["value"].as_str() {
+                    for k in s.split([',', ';']) {
+                        add(k);
+                    }
+                }
+            }
+        }
+    }
     for s in skills {
         let c = canonicalize(&s.name, aliases);
         if !c.is_empty() && !stop.contains(&c) {
@@ -207,7 +234,7 @@ pub(crate) fn matched_terms(
 // Job-description passages
 // ---------------------------------------------------------------------------
 
-pub(crate) fn passage_priority(part: &str, current: &str) -> String {
+pub(crate) fn passage_priority(part: &str, current: &str, scoring: &ScoringSettings) -> String {
     let low = part.trim().to_lowercase();
     let short = low.len() < 90;
     if short
@@ -226,14 +253,6 @@ pub(crate) fn passage_priority(part: &str, current: &str) -> String {
     {
         return "required".into();
     }
-    if low.len() < 60
-        && (low.contains("responsibilities")
-            || low.contains("what you")
-            || low.contains("about")
-            || low.contains("benefits"))
-    {
-        return "context".into();
-    }
     // Prefix labels count even on long lines ("Requirements: Python, …").
     // Do not use body substring scans like contains("must"|"required").
     if low.starts_with("preferred")
@@ -251,6 +270,22 @@ pub(crate) fn passage_priority(part: &str, current: &str) -> String {
     {
         return "required".into();
     }
+    if low.len() < 60 {
+        if scoring
+            .boilerplate_headings
+            .iter()
+            .any(|h| !h.is_empty() && low.contains(h.as_str()))
+        {
+            return "boilerplate".into();
+        }
+        if scoring
+            .intro_headings
+            .iter()
+            .any(|h| !h.is_empty() && low.contains(h.as_str()))
+        {
+            return "context".into();
+        }
+    }
     current.to_string()
 }
 
@@ -258,6 +293,7 @@ fn priority_weight(priority: &str) -> i32 {
     match priority {
         "required" => WEIGHT_REQUIRED,
         "preferred" => WEIGHT_PREFERRED,
+        "boilerplate" => WEIGHT_BOILERPLATE,
         _ => WEIGHT_CONTEXT,
     }
 }
@@ -272,6 +308,112 @@ pub(crate) fn weight_label(weight: i32) -> &'static str {
     }
 }
 
+pub(crate) fn stem_bm25_token(token: &str) -> String {
+    let t = token.trim_matches('.').to_ascii_lowercase();
+    if t.len() < 5 || !t.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return t;
+    }
+    if let Some(stem) = t.strip_suffix("ies") {
+        if stem.len() >= 3 {
+            return format!("{stem}y");
+        }
+    }
+    if let Some(stem) = t.strip_suffix("ing") {
+        if stem.len() >= 4 {
+            return stem.to_string();
+        }
+    }
+    if let Some(stem) = t.strip_suffix("ed") {
+        if stem.len() >= 4 {
+            return stem.to_string();
+        }
+    }
+    if let Some(stem) = t.strip_suffix("es") {
+        if stem.len() >= 4
+            && (stem.ends_with('s')
+                || stem.ends_with('x')
+                || stem.ends_with('z')
+                || stem.ends_with("ch")
+                || stem.ends_with("sh"))
+        {
+            return stem.to_string();
+        }
+    }
+    if let Some(stem) = t.strip_suffix('s') {
+        if stem.len() >= 4 && !stem.ends_with('s') {
+            return stem.to_string();
+        }
+    }
+    t
+}
+
+fn raw_bm25_tokens(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '#' | '.')))
+        .map(|raw| raw.trim_matches('.').to_ascii_lowercase())
+        .filter(|raw| raw.len() >= 2)
+}
+
+pub(crate) fn tokenize_bm25(text: &str) -> Vec<String> {
+    raw_bm25_tokens(text)
+        .map(|raw| stem_bm25_token(&raw))
+        .collect()
+}
+
+const EXTRA_STOP: &[&str] = &[
+    "the",
+    "and",
+    "for",
+    "with",
+    "from",
+    "into",
+    "that",
+    "this",
+    "are",
+    "was",
+    "were",
+    "you",
+    "your",
+    "our",
+    "will",
+    "have",
+    "has",
+    "can",
+    "all",
+    "who",
+    "how",
+    "per",
+    "about",
+    "which",
+    "their",
+    "there",
+    "these",
+    "those",
+    "other",
+    "would",
+    "could",
+    "should",
+    "being",
+    "than",
+    "requirements",
+    "required",
+    "preferred",
+    "qualifications",
+    "responsibilities",
+];
+
+pub fn content_tokens(text: &str) -> HashSet<String> {
+    raw_bm25_tokens(text)
+        .filter(|raw| !EXTRA_STOP.contains(&raw.as_str()))
+        .collect()
+}
+
+fn is_bm25_stop(raw: &str, stemmed: &str, stop: &HashSet<String>) -> bool {
+    stop.contains(raw)
+        || stop.contains(stemmed)
+        || EXTRA_STOP.contains(&raw)
+        || EXTRA_STOP.contains(&stemmed)
+}
+
 /// Job description prepared once for matching: case-folded text plus passage weights.
 pub(crate) struct JdText<'a> {
     raw: &'a str,
@@ -281,7 +423,7 @@ pub(crate) struct JdText<'a> {
 }
 
 impl<'a> JdText<'a> {
-    pub(crate) fn new(raw: &'a str) -> Self {
+    pub(crate) fn with_settings(raw: &'a str, scoring: &ScoringSettings) -> Self {
         let mut spans = Vec::new();
         let mut priority = String::from("context");
         let mut line_start = 0;
@@ -290,7 +432,7 @@ impl<'a> JdText<'a> {
             for seg in line.split(". ") {
                 let trimmed = seg.trim();
                 if !trimmed.is_empty() {
-                    priority = passage_priority(trimmed, &priority);
+                    priority = passage_priority(trimmed, &priority, scoring);
                     let start = seg_start + (seg.len() - seg.trim_start().len());
                     spans.push((start, start + trimmed.len(), priority_weight(&priority)));
                 }
@@ -305,6 +447,47 @@ impl<'a> JdText<'a> {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn new(raw: &'a str) -> Self {
+        Self::with_settings(raw, &ScoringSettings::default())
+    }
+
+    fn bm25_query(&self, stop: &HashSet<String>) -> HashMap<String, f32> {
+        let mut out: HashMap<String, f32> = HashMap::new();
+        for &(start, end, weight) in &self.spans {
+            if weight <= WEIGHT_BOILERPLATE {
+                continue;
+            }
+            let tier_scale = (weight as f32) / (WEIGHT_REQUIRED as f32);
+            for raw in raw_bm25_tokens(&self.raw[start..end]) {
+                let stemmed = stem_bm25_token(&raw);
+                if is_bm25_stop(&raw, &stemmed, stop) {
+                    continue;
+                }
+                let cur = out.entry(stemmed).or_insert(0.0);
+                if tier_scale > *cur {
+                    *cur = tier_scale;
+                }
+            }
+        }
+        out
+    }
+
+    fn non_boilerplate_text(&self) -> String {
+        let parts: Vec<&str> = self
+            .spans
+            .iter()
+            .filter(|(_, _, w)| *w > WEIGHT_BOILERPLATE)
+            .map(|&(s, e, _)| self.raw[s..e].trim())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if parts.is_empty() {
+            self.raw.trim().to_string()
+        } else {
+            parts.join("\n")
+        }
+    }
+
     fn weight_at(&self, pos: usize) -> i32 {
         self.spans
             .iter()
@@ -312,17 +495,14 @@ impl<'a> JdText<'a> {
             .map_or(WEIGHT_CONTEXT, |(_, _, w)| *w)
     }
 
-    /// Strongest passage weight among hits of any of `surfaces`, or `None`.
+    /// Strongest passage weight among hits of any of `surfaces` (excluding weight-0 boilerplate), or `None`.
     fn best_weight<'s>(&self, surfaces: impl IntoIterator<Item = &'s str>) -> Option<i32> {
         surfaces
             .into_iter()
             .flat_map(|s| hits(&self.folded, &fold_case(s)))
             .map(|(start, _)| self.weight_at(start))
+            .filter(|w| *w > WEIGHT_BOILERPLATE)
             .max()
-    }
-
-    pub(crate) fn contains(&self, term: &str) -> bool {
-        !hits(&self.folded, &fold_case(term)).is_empty()
     }
 }
 
@@ -435,8 +615,11 @@ impl SkillMatcher {
         let mut rejected: Option<SkillHit> = None;
         for surface in &self.surfaces {
             for (start, end) in hits(&jd.folded, &surface.folded) {
-                let found = &jd.raw[start..end];
                 let weight = jd.weight_at(start);
+                if weight <= WEIGHT_BOILERPLATE {
+                    continue;
+                }
+                let found = &jd.raw[start..end];
                 let failure = if surface.exact_case && found != surface.text {
                     Some(format!(
                         "case_sensitive: job text has '{found}', skill expects '{}'",
@@ -493,6 +676,12 @@ pub(crate) struct JdMatch {
     pub outcomes: Vec<SkillOutcome>,
     /// Vocabulary terms the JD asks for, with their strongest passage weight.
     pub wanted: HashMap<String, i32>,
+    /// Non-boilerplate BM25 query term weights (normalized by `WEIGHT_REQUIRED`).
+    pub bm25_query: HashMap<String, f32>,
+    /// Joined non-boilerplate JD text for cross-encoder reranking.
+    pub non_boilerplate_jd: String,
+    /// Watchlist `common_missing_terms` appearing outside weight-0 boilerplate spans.
+    pub common_missing_hits: BTreeSet<String>,
 }
 
 impl JdMatch {
@@ -501,7 +690,7 @@ impl JdMatch {
         let aliases = merged_aliases(scoring, &skills);
         let stop = stop_set(scoring);
         let vocab = build_vocabulary(db, &skills, &aliases, &stop)?;
-        let jd = JdText::new(jd);
+        let jd = JdText::with_settings(jd, scoring);
         let matchers: Vec<SkillMatcher> = skills
             .iter()
             .map(|s| SkillMatcher::new(s, &aliases))
@@ -542,6 +731,19 @@ impl JdMatch {
             }
         }
         wanted.retain(|t, _| !stop.contains(t));
+        let bm25_query = jd.bm25_query(&stop);
+        let non_boilerplate_jd = jd.non_boilerplate_text();
+        let common_missing_hits: BTreeSet<String> = scoring
+            .common_missing_terms
+            .iter()
+            .map(|t| t.trim().to_lowercase())
+            .filter(|low| !low.is_empty() && !stop.contains(low))
+            .filter(|low| {
+                let canon = canonicalize(low, &aliases);
+                !skill_canon_weight.contains_key(canon.as_str())
+                    && jd.best_weight([low.as_str()]).is_some()
+            })
+            .collect();
 
         Ok(Self {
             aliases,
@@ -549,6 +751,9 @@ impl JdMatch {
             matchers,
             outcomes,
             wanted,
+            bm25_query,
+            non_boilerplate_jd,
+            common_missing_hits,
         })
     }
 
@@ -694,18 +899,7 @@ pub fn match_job(db: &Db, job_id: &str) -> Result<MatchProposal> {
         .filter(|t| !skill_canons.contains(t.as_str()))
         .cloned()
         .collect();
-    let jd = JdText::new(&job.jd_text);
-    for term in &settings.scoring.common_missing_terms {
-        let low = term.trim().to_lowercase();
-        let canon = canonicalize(&low, &m.aliases);
-        if !low.is_empty()
-            && !m.stop.contains(&low)
-            && !skill_canons.contains(canon.as_str())
-            && jd.contains(&low)
-        {
-            unmatched.insert(low);
-        }
-    }
+    unmatched.extend(m.common_missing_hits.iter().cloned());
 
     Ok(MatchProposal {
         job_id: job.id,

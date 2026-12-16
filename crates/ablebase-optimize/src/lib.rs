@@ -40,6 +40,13 @@ pub trait Packer {
     fn pack(&self, input: PackInput) -> Result<PackOutput>;
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct BulletMeta {
+    pub positions: HashMap<String, i64>,
+    pub tokens: HashMap<String, HashSet<String>>,
+    pub jd_terms: HashMap<String, HashSet<String>>,
+}
+
 #[derive(Debug, Clone)]
 pub struct PackInput {
     pub page_target: f32,
@@ -47,6 +54,7 @@ pub struct PackInput {
     /// Force-include bullet refs / entity ids / skill ids
     pub pinned: Vec<String>,
     pub bullet_lengths: HashMap<String, usize>,
+    pub bullet_meta: BulletMeta,
     pub layout_scale: f32,
     pub section_order: Vec<String>,
     pub rule_ctx: ablebase_core::validate::RuleContext,
@@ -192,21 +200,187 @@ fn pack_scored_entities(
     }
 }
 
-/// Tie-break bullet refs by entity id, then numeric position (`x:2` before `x:10`).
-fn compare_bullet_refs(a: &str, b: &str) -> std::cmp::Ordering {
+/// Tie-break bullet refs by entity id, explicit position, then numeric suffix (`x:2` before `x:10`).
+fn compare_bullet_refs(a: &str, b: &str, positions: &HashMap<String, i64>) -> std::cmp::Ordering {
     match (
-        ablebase_core::BulletRef::parse(a),
-        ablebase_core::BulletRef::parse(b),
+        ablebase_core::BulletRef::entity_id_of(a),
+        ablebase_core::BulletRef::entity_id_of(b),
     ) {
-        (Some(ra), Some(rb)) => ra
-            .entity_id
-            .cmp(&rb.entity_id)
-            .then_with(|| ra.position.cmp(&rb.position)),
+        (Some(ea), Some(eb)) => ea
+            .cmp(eb)
+            .then_with(|| match (positions.get(a), positions.get(b)) {
+                (Some(pa), Some(pb)) => pa.cmp(pb),
+                _ => std::cmp::Ordering::Equal,
+            })
+            .then_with(|| {
+                match (
+                    ablebase_core::BulletRef::parse(a),
+                    ablebase_core::BulletRef::parse(b),
+                ) {
+                    (Some(ra), Some(rb)) => ra.position.cmp(&rb.position),
+                    _ => std::cmp::Ordering::Equal,
+                }
+            })
+            .then_with(|| a.cmp(b)),
         _ => a.cmp(b),
     }
 }
 
-pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
+fn build_bullet_inputs(db: &Db, scores: &ScoreResult) -> (HashMap<String, usize>, BulletMeta) {
+    let mut lengths = HashMap::new();
+    let mut meta = BulletMeta::default();
+    let jd_terms: Vec<String> = scores
+        .matched_terms
+        .iter()
+        .chain(&scores.required_skills)
+        .map(|t| t.trim().to_ascii_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    if let Ok(all_bullets) = db.list_bullets(None) {
+        for b in all_bullets {
+            lengths.insert(b.id.clone(), b.text.len());
+            meta.positions.insert(b.id.clone(), b.position);
+            meta.tokens.insert(
+                b.id.clone(),
+                ablebase_core::matching::content_tokens(&b.text),
+            );
+            if !jd_terms.is_empty() {
+                let covered: HashSet<String> = jd_terms
+                    .iter()
+                    .filter(|term| ablebase_core::matching::contains_term(&b.text, term))
+                    .cloned()
+                    .collect();
+                if !covered.is_empty() {
+                    meta.jd_terms.insert(b.id, covered);
+                }
+            }
+        }
+    }
+    (lengths, meta)
+}
+
+fn marginal_utility(
+    bref: &str,
+    score: f32,
+    covered_terms: &HashSet<String>,
+    selected_tokens: &[&HashSet<String>],
+    meta: &BulletMeta,
+) -> f32 {
+    let novelty_ratio = match meta.jd_terms.get(bref) {
+        Some(terms) if !terms.is_empty() => {
+            let uncovered = terms.iter().filter(|t| !covered_terms.contains(*t)).count();
+            uncovered as f32 / terms.len() as f32
+        }
+        _ => 0.0,
+    };
+    let max_jaccard = match meta.tokens.get(bref) {
+        Some(toks) if !toks.is_empty() && !selected_tokens.is_empty() => selected_tokens
+            .iter()
+            .filter(|prev| !prev.is_empty())
+            .map(|prev| {
+                let inter = toks.iter().filter(|t| prev.contains(*t)).count();
+                let union = toks.len() + prev.len() - inter;
+                if union == 0 {
+                    0.0
+                } else {
+                    inter as f32 / union as f32
+                }
+            })
+            .fold(0.0f32, f32::max),
+        _ => 0.0,
+    };
+    score * (0.70 + 0.30 * novelty_ratio) - 0.15 * max_jaccard
+}
+
+fn record_diversity_pick<'a>(
+    bref: &str,
+    covered_terms: &mut HashSet<String>,
+    selected_tokens: &mut Vec<&'a HashSet<String>>,
+    meta: &'a BulletMeta,
+) {
+    if let Some(terms) = meta.jd_terms.get(bref) {
+        covered_terms.extend(terms.iter().cloned());
+    }
+    if let Some(toks) = meta.tokens.get(bref) {
+        selected_tokens.push(toks);
+    }
+}
+
+fn best_utility_idx(
+    pool: &[(String, f32)],
+    covered_terms: &HashSet<String>,
+    selected_tokens: &[&HashSet<String>],
+    meta: &BulletMeta,
+) -> usize {
+    pool.iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| {
+            let ua = marginal_utility(&a.0, a.1, covered_terms, selected_tokens, meta);
+            let ub = marginal_utility(&b.0, b.1, covered_terms, selected_tokens, meta);
+            ua.partial_cmp(&ub)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+                .then_with(|| compare_bullet_refs(&b.0, &a.0, &meta.positions))
+        })
+        .map(|(idx, _)| idx)
+        .unwrap_or(0)
+}
+
+fn order_bullets_by_utility(
+    candidates: Vec<(String, f32)>,
+    pinned_ids: &[String],
+    seed_bullets: &[String],
+    meta: &BulletMeta,
+) -> Vec<(String, f32)> {
+    let pinned_set: HashSet<&str> = pinned_ids.iter().map(String::as_str).collect();
+    let mut covered_terms = HashSet::new();
+    let mut selected_tokens: Vec<&HashSet<String>> = Vec::new();
+    for bref in seed_bullets {
+        record_diversity_pick(bref, &mut covered_terms, &mut selected_tokens, meta);
+    }
+
+    let mut pinned: Vec<(String, f32)> = Vec::new();
+    let mut pool: Vec<(String, f32)> = Vec::new();
+    for item in candidates {
+        if pinned_set.contains(item.0.as_str()) {
+            pinned.push(item);
+        } else {
+            pool.push(item);
+        }
+    }
+    pinned.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| compare_bullet_refs(&a.0, &b.0, &meta.positions))
+    });
+    for (bref, _) in &pinned {
+        record_diversity_pick(bref, &mut covered_terms, &mut selected_tokens, meta);
+    }
+
+    let mut ordered = pinned;
+    while !pool.is_empty() {
+        let best_idx = best_utility_idx(&pool, &covered_terms, &selected_tokens, meta);
+        let next = pool.swap_remove(best_idx);
+        record_diversity_pick(&next.0, &mut covered_terms, &mut selected_tokens, meta);
+        ordered.push(next);
+    }
+    ordered
+}
+
+pub fn pack_greedy(mut input: PackInput) -> Result<PackOutput> {
+    // Ensure explicitly pinned items remain packable even if zero-lexical ML filtering removed them from ScoreResult maps.
+    for id in &input.pinned {
+        if ablebase_core::BulletRef::entity_id_of(id).is_some() {
+            input.scores.bullet_scores.entry(id.clone()).or_insert(0.0);
+        } else if ablebase_core::EntityKind::Skill.id_matches(id) {
+            input.scores.skill_scores.entry(id.clone()).or_insert(0.0);
+        } else {
+            input.scores.entity_scores.entry(id.clone()).or_insert(0.0);
+        }
+    }
+    let pinned_set: HashSet<String> = input.pinned.iter().cloned().collect();
     let scale = if input.layout_scale > 0.0 && input.layout_scale.is_finite() {
         input.layout_scale
     } else {
@@ -288,17 +462,26 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
     };
     let bullet_budget = (budget - skill_reserve).max(used);
 
-    // Bullets by score
-    let mut bullets: Vec<(String, f32)> = input
-        .scores
-        .bullet_scores
-        .iter()
-        .map(|(k, v)| (k.clone(), *v))
-        .collect();
-    bullets.sort_by(|a, b| {
+    // Bullets: pack pinned first, then greedily select unpinned bullets by JD-term novelty
+    // and token-Jaccard diversity, keeping diversity state updated only for packed bullets.
+    let mut pinned_bullets: Vec<(String, f32)> = Vec::new();
+    let mut unpinned_pool: Vec<(String, f32)> = Vec::new();
+    for (bref, score) in &input.scores.bullet_scores {
+        if pinned_set.contains(bref.as_str()) {
+            pinned_bullets.push((bref.clone(), *score));
+        } else if *score <= 0.0 {
+            dropped.push(DroppedItem {
+                id: bref.clone(),
+                reason: "zero_score".into(),
+            });
+        } else {
+            unpinned_pool.push((bref.clone(), *score));
+        }
+    }
+    pinned_bullets.sort_by(|a, b| {
         b.1.partial_cmp(&a.1)
             .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| compare_bullet_refs(&a.0, &b.0))
+            .then_with(|| compare_bullet_refs(&a.0, &b.0, &input.bullet_meta.positions))
     });
 
     let mut sections_opened: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -306,21 +489,36 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
         sections_opened.insert("education".into());
     }
 
-    for (bref, score) in bullets {
-        let pinned = input.pinned.iter().any(|p| p == &bref);
-        if score <= 0.0 && !pinned {
-            dropped.push(DroppedItem {
-                id: bref,
-                reason: "zero_score".into(),
-            });
-            continue;
-        }
+    let mut covered_terms = std::collections::HashSet::new();
+    let mut selected_tokens: Vec<&std::collections::HashSet<String>> = Vec::new();
+    let mut remaining_pins = pinned_bullets.len();
+    pinned_bullets.reverse(); // pop() yields highest-ranked pin first cleanly in O(1)
+
+    while remaining_pins > 0 || !unpinned_pool.is_empty() {
+        let (bref, pinned) = if remaining_pins > 0 {
+            remaining_pins -= 1;
+            (pinned_bullets.pop().unwrap().0, true)
+        } else {
+            let pick_idx = best_utility_idx(
+                &unpinned_pool,
+                &covered_terms,
+                &selected_tokens,
+                &input.bullet_meta,
+            );
+            (unpinned_pool.swap_remove(pick_idx).0, false)
+        };
         let entity_id = ablebase_core::BulletRef::entity_id_of(&bref)
             .unwrap_or("")
             .to_string();
         let section = ablebase_core::EntityKind::from_id(&entity_id)
             .and_then(|k| k.section())
-            .unwrap_or("experience");
+            .unwrap_or_else(|| {
+                if entity_id.starts_with("custom/") {
+                    "custom"
+                } else {
+                    "experience"
+                }
+            });
 
         let b_len = input.bullet_lengths.get(&bref).copied();
         let b_cost = match b_len {
@@ -347,6 +545,12 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
                 used += COST_ENTITY_HEADER;
             }
             used += b_cost;
+            record_diversity_pick(
+                &bref,
+                &mut covered_terms,
+                &mut selected_tokens,
+                &input.bullet_meta,
+            );
             included.bullets.push(bref);
         } else {
             dropped.push(DroppedItem {
@@ -729,12 +933,7 @@ where
     let mut scores =
         ablebase_core::scoring::score_job_confirmed(db, job_id, confirmed_skills.as_deref())?;
     scores.confirmed_none = confirmed_skills.as_ref().is_some_and(Vec::is_empty);
-    let mut bullet_lengths = std::collections::HashMap::new();
-    if let Ok(all_bullets) = db.list_bullets(None) {
-        for b in all_bullets {
-            bullet_lengths.insert(b.id.clone(), b.text.len());
-        }
-    }
+    let (bullet_lengths, bullet_meta) = build_bullet_inputs(db, &scores);
     let id = selection_id
         .map(str::to_owned)
         .unwrap_or_else(|| format!("selection/{job_id}"));
@@ -811,6 +1010,23 @@ where
                             .is_some_and(|k| k.has_bullets()))
             })
     });
+    for id in &presentation.pinned_entities {
+        if eligible.contains(id.as_str()) {
+            scores.entity_scores.entry(id.clone()).or_insert(0.0);
+        }
+    }
+    for id in &presentation.pinned_bullets {
+        if !presentation.hidden.contains(id)
+            && ablebase_core::BulletRef::entity_id_of(id).is_some_and(|parent| {
+                eligible.contains(parent)
+                    && (presentation.outline.is_some()
+                        || ablebase_core::EntityKind::from_id(parent)
+                            .is_some_and(|k| k.has_bullets()))
+            })
+        {
+            scores.bullet_scores.entry(id.clone()).or_insert(0.0);
+        }
+    }
     let mut pinned = presentation.pinned_bullets.clone();
     pinned.extend(presentation.pinned_entities.clone());
 
@@ -829,6 +1045,7 @@ where
         scores: scores.clone(),
         pinned,
         bullet_lengths,
+        bullet_meta: bullet_meta.clone(),
         layout_scale: layout_budget_scale(
             presentation.density.unwrap_or(settings.render.density),
             settings.render.paper_size,
@@ -881,6 +1098,7 @@ where
                 &settings,
                 &rule_ctx,
                 general_job,
+                &bullet_meta,
                 &oracle,
             )?;
             if !report.added.is_empty() {
@@ -1011,6 +1229,7 @@ pub fn fit_selection_with_oracle(
         Err(Error::NotFound(_)) => false,
         Err(error) => return Err(error),
     };
+    let (_, bullet_meta) = build_bullet_inputs(db, scores);
     let (report, changed) = fit_selection_inner(
         db,
         &mut sel,
@@ -1018,6 +1237,7 @@ pub fn fit_selection_with_oracle(
         &settings,
         &rule_ctx,
         general_job,
+        &bullet_meta,
         oracle,
     )?;
     if changed {
@@ -1026,6 +1246,7 @@ pub fn fit_selection_with_oracle(
     Ok(report)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fit_selection_inner(
     db: &Db,
     sel: &mut Selection,
@@ -1033,6 +1254,7 @@ fn fit_selection_inner(
     settings: &LibrarySettings,
     rule_ctx: &ablebase_core::validate::RuleContext,
     general_job: bool,
+    bullet_meta: &BulletMeta,
     oracle: &dyn PageOracle,
 ) -> Result<(FitReport, bool)> {
     let target_pages = sel.page_target.ceil().max(1.0) as usize;
@@ -1043,15 +1265,27 @@ fn fit_selection_inner(
     let mut changed = false;
 
     if doc.page_count > target_pages {
-        // Order bullets by score descending so binary search keeps the highest-scoring prefix.
-        let mut scored_bullets = sel.included.bullets.clone();
-        scored_bullets.sort_by(|a, b| {
-            let sa = scores.bullet_scores.get(a).copied().unwrap_or(0.0);
-            let sb = scores.bullet_scores.get(b).copied().unwrap_or(0.0);
-            sb.partial_cmp(&sa)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.cmp(b))
-        });
+        // Order bullets by marginal utility descending (keeping pinned first) so binary search trims only the weakest tail.
+        let scored_input: Vec<(String, f32)> = sel
+            .included
+            .bullets
+            .iter()
+            .map(|id| {
+                (
+                    id.clone(),
+                    scores.bullet_scores.get(id).copied().unwrap_or(0.0),
+                )
+            })
+            .collect();
+        let scored_bullets: Vec<String> = order_bullets_by_utility(
+            scored_input,
+            &sel.presentation.pinned_bullets,
+            &[],
+            bullet_meta,
+        )
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
         let mut ordered = sel.included.clone();
         ordered.bullets = scored_bullets;
 
@@ -1112,20 +1346,21 @@ fn fit_selection_inner(
         let existing_skills: HashSet<String> = sel.included.skills.iter().cloned().collect();
         let hidden: HashSet<&str> = sel.presentation.hidden.iter().map(String::as_str).collect();
 
-        let mut extra_bullets: Vec<(String, f32)> = scores
+        let extra_bullets: Vec<(String, f32)> = scores
             .bullet_scores
             .iter()
             .filter(|(id, s)| {
                 let eid = ablebase_core::BulletRef::entity_id_of(id);
                 let parent_ok = eid.is_some_and(|e| {
-                    let kind_ok = ablebase_core::EntityKind::from_id(e).is_some_and(|k| {
-                        matches!(
-                            k,
-                            ablebase_core::EntityKind::Experience
-                                | ablebase_core::EntityKind::Project
-                                | ablebase_core::EntityKind::Publication
-                        )
-                    });
+                    let kind_ok = e.starts_with("custom/")
+                        || ablebase_core::EntityKind::from_id(e).is_some_and(|k| {
+                            matches!(
+                                k,
+                                ablebase_core::EntityKind::Experience
+                                    | ablebase_core::EntityKind::Project
+                                    | ablebase_core::EntityKind::Publication
+                            )
+                        });
                     let pinned = sel.presentation.pinned_entities.iter().any(|p| p == e);
                     (kind_ok || sel.presentation.outline.is_some())
                         && !hidden.contains(e)
@@ -1138,16 +1373,16 @@ fn fit_selection_inner(
             })
             .map(|(id, s)| (id.clone(), *s))
             .collect();
-        extra_bullets.sort_by(|a, b| {
-            b.1.partial_cmp(&a.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.0.cmp(&b.0))
-        });
-        let candidate_bullets: Vec<String> = extra_bullets
-            .into_iter()
-            .take(12)
-            .map(|(id, _)| id)
-            .collect();
+        let candidate_bullets: Vec<String> = order_bullets_by_utility(
+            extra_bullets,
+            &sel.presentation.pinned_bullets,
+            &sel.included.bullets,
+            bullet_meta,
+        )
+        .into_iter()
+        .take(12)
+        .map(|(id, _)| id)
+        .collect();
 
         let push_bullet = |base: &Included, bref: &str| -> Included {
             let mut next = base.clone();
@@ -1345,12 +1580,13 @@ mod tests {
 
     #[test]
     fn bullet_ref_tie_break_uses_numeric_position() {
+        let empty = HashMap::new();
         assert_eq!(
-            compare_bullet_refs("experience/x:2", "experience/x:10"),
+            compare_bullet_refs("experience/x:2", "experience/x:10", &empty),
             std::cmp::Ordering::Less
         );
         assert_eq!(
-            compare_bullet_refs("experience/a:1", "experience/b:0"),
+            compare_bullet_refs("experience/a:1", "experience/b:0", &empty),
             std::cmp::Ordering::Less
         );
     }
@@ -1381,6 +1617,7 @@ mod tests {
             },
             pinned: vec![],
             bullet_lengths: std::collections::HashMap::new(),
+            bullet_meta: BulletMeta::default(),
             layout_scale: 1.0,
             section_order: vec![],
             rule_ctx: ablebase_core::validate::RuleContext::default(),
@@ -1422,6 +1659,7 @@ mod tests {
             },
             pinned: vec![],
             bullet_lengths: std::collections::HashMap::new(),
+            bullet_meta: BulletMeta::default(),
             layout_scale: 1.0,
             section_order: vec![],
             rule_ctx: ablebase_core::validate::RuleContext::default(),
@@ -1465,6 +1703,7 @@ mod tests {
             },
             pinned: vec![],
             bullet_lengths,
+            bullet_meta: BulletMeta::default(),
             layout_scale: 1.0,
             section_order: vec![],
             rule_ctx: ablebase_core::validate::RuleContext::default(),
@@ -1544,6 +1783,7 @@ mod tests {
             },
             pinned: vec![],
             bullet_lengths: HashMap::new(),
+            bullet_meta: BulletMeta::default(),
             layout_scale: 1.0,
             section_order: vec![],
             rule_ctx,
@@ -1598,6 +1838,7 @@ mod tests {
             },
             pinned: vec![],
             bullet_lengths: HashMap::new(),
+            bullet_meta: BulletMeta::default(),
             layout_scale: 1.0,
             section_order: vec![],
             rule_ctx,
@@ -2068,5 +2309,261 @@ mod tests {
         .unwrap_err();
         assert!(err.to_string().contains("oracle failed"), "{err}");
         assert!(db.get_selection("selection/job/fail").is_err());
+    }
+
+    #[test]
+    fn overflow_and_headroom_preserve_diverse_selection_and_pins() {
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_experience(ablebase_core::models::Experience {
+            id: "experience/role".into(),
+            title: "Engineer".into(),
+            organization: "Acme".into(),
+            location: None,
+            start_date: Some("2024-01".into()),
+            end_date: None,
+            employment_type: None,
+            notes: None,
+            keywords: vec![],
+            tags: vec![],
+            exclude: false,
+            exclude_from_portfolio: None,
+            sort_hint: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+        let specs = [
+            (
+                "experience/role:0",
+                0,
+                "Built Rust backend payment API services",
+            ),
+            (
+                "experience/role:1",
+                1,
+                "Built Rust backend payment API endpoints",
+            ),
+            (
+                "experience/role:2",
+                2,
+                "Deployed Kubernetes container clusters on AWS",
+            ),
+            ("experience/role:3", 3, "Supported weekly release triage"),
+        ];
+        for (id, pos, text) in specs {
+            db.upsert_bullet(ablebase_core::models::Bullet {
+                id: id.into(),
+                entity_id: "experience/role".into(),
+                entity_kind: "experience".into(),
+                position: pos,
+                text: text.into(),
+                exclude: false,
+                exclude_from_portfolio: None,
+            })
+            .unwrap();
+        }
+        db.upsert_job(ablebase_core::models::Job {
+            id: "job/div".into(),
+            title: Some("Platform".into()),
+            company: None,
+            source_url: None,
+            jd_text: "Requirements: Rust payment Kubernetes".into(),
+            mode: "job".into(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+
+        let scores = ScoreResult {
+            engine: "test".into(),
+            schema_version: 1,
+            bullet_scores: [
+                ("experience/role:0".into(), 0.90),
+                ("experience/role:1".into(), 0.88),
+                ("experience/role:2".into(), 0.82),
+                ("experience/role:3".into(), 0.10),
+            ]
+            .into_iter()
+            .collect(),
+            entity_scores: [("experience/role".into(), 0.90)].into_iter().collect(),
+            skill_scores: BTreeMap::new(),
+            required_skills: vec!["Rust".into(), "Kubernetes".into()],
+            matched_terms: vec!["Rust".into(), "Kubernetes".into()],
+            missing_critical_terms: vec![],
+            fit_summary: String::new(),
+            low_fit_fallback: false,
+            confirmed_none: false,
+            embedding_model: None,
+            embedding_checksum: None,
+            warnings: vec![],
+        };
+
+        // 1. Overflow trimming: 3 packed bullets overflow target=1 (oracle allows max 2 bullets).
+        // Pinned bullet :3 (lowest score) and :0 + :2 must survive over near-duplicate :1.
+        db.upsert_selection(Selection {
+            id: "selection/overflow".into(),
+            job_id: "job/div".into(),
+            label: None,
+            page_target: 1.0,
+            included: Included {
+                entities: vec!["experience/role".into()],
+                bullets: vec![
+                    "experience/role:0".into(),
+                    "experience/role:1".into(),
+                    "experience/role:2".into(),
+                    "experience/role:3".into(),
+                ],
+                ..Default::default()
+            },
+            score_snapshot: None,
+            presentation: ablebase_core::models::PresentationOverrides {
+                pinned_bullets: vec!["experience/role:3".into()],
+                ..Default::default()
+            },
+            confirmed_skills: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+        let overflow_oracle = MockOracle {
+            heavy_bullets: HashSet::new(),
+            max_bullets: 3, // keeps pinned :3 + top 2 diverse unpinned (:0 and :2)
+            base_fill: Some(0.9),
+        };
+        let overflow_report =
+            fit_selection_with_oracle(&db, "selection/overflow", &scores, &overflow_oracle)
+                .unwrap();
+        let after_overflow = db.get_selection("selection/overflow").unwrap();
+        assert!(after_overflow
+            .included
+            .bullets
+            .contains(&"experience/role:3".to_string()));
+        assert!(after_overflow
+            .included
+            .bullets
+            .contains(&"experience/role:0".to_string()));
+        assert!(after_overflow
+            .included
+            .bullets
+            .contains(&"experience/role:2".to_string()));
+        assert!(
+            overflow_report
+                .trimmed
+                .contains(&"experience/role:1".to_string()),
+            "near-duplicate bullet :1 should be trimmed before novel :2: {overflow_report:?}"
+        );
+
+        // 2. Headroom fill: start with :0 and headroom (fill_ratio 0.5, max 2 bullets).
+        // Headroom must add novel Kubernetes bullet :2 over near-duplicate :1.
+        db.upsert_selection(Selection {
+            id: "selection/headroom".into(),
+            job_id: "job/div".into(),
+            label: None,
+            page_target: 1.0,
+            included: Included {
+                entities: vec!["experience/role".into()],
+                bullets: vec!["experience/role:0".into()],
+                ..Default::default()
+            },
+            score_snapshot: None,
+            presentation: ablebase_core::models::PresentationOverrides::default(),
+            confirmed_skills: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+        let headroom_oracle = MockOracle {
+            heavy_bullets: HashSet::new(),
+            max_bullets: 2,
+            base_fill: Some(0.5),
+        };
+        let headroom_report =
+            fit_selection_with_oracle(&db, "selection/headroom", &scores, &headroom_oracle)
+                .unwrap();
+        assert_eq!(headroom_report.added, vec!["experience/role:2".to_string()]);
+    }
+
+    #[test]
+    fn custom_bullets_do_not_charge_experience_and_uuid_positions_break_ties() {
+        let mut positions = HashMap::new();
+        positions.insert("custom/a:uuid-z".to_string(), 0);
+        positions.insert("custom/a:uuid-a".to_string(), 1);
+        let mut bullet_scores = BTreeMap::new();
+        bullet_scores.insert("custom/a:uuid-z".into(), 0.8);
+        bullet_scores.insert("custom/a:uuid-a".into(), 0.8);
+
+        let out = pack_greedy(PackInput {
+            page_target: 1.0,
+            scores: ScoreResult {
+                engine: "test".into(),
+                schema_version: 1,
+                bullet_scores,
+                entity_scores: [("custom/a".into(), 0.8)].into_iter().collect(),
+                skill_scores: BTreeMap::new(),
+                required_skills: vec![],
+                matched_terms: vec![],
+                missing_critical_terms: vec![],
+                fit_summary: String::new(),
+                low_fit_fallback: false,
+                confirmed_none: false,
+                embedding_model: None,
+                embedding_checksum: None,
+                warnings: vec![],
+            },
+            pinned: vec![],
+            bullet_lengths: HashMap::new(),
+            bullet_meta: BulletMeta {
+                positions,
+                ..Default::default()
+            },
+            layout_scale: 1.0,
+            section_order: vec![],
+            rule_ctx: ablebase_core::validate::RuleContext::default(),
+            confirmed_skills: None,
+        })
+        .unwrap();
+        assert_eq!(
+            out.included.bullets,
+            vec!["custom/a:uuid-z".to_string(), "custom/a:uuid-a".to_string()]
+        );
+    }
+
+    #[test]
+    fn pinned_zero_lexical_items_omitted_from_scores_still_pack() {
+        let out = pack_greedy(PackInput {
+            page_target: 1.0,
+            scores: ScoreResult {
+                engine: "hybrid-jina-reranker-v1-turbo-en-q".into(),
+                schema_version: 2,
+                bullet_scores: [("experience/a:0".into(), 0.9)].into_iter().collect(),
+                entity_scores: BTreeMap::new(),
+                skill_scores: BTreeMap::new(),
+                required_skills: vec![],
+                matched_terms: vec![],
+                missing_critical_terms: vec![],
+                fit_summary: String::new(),
+                low_fit_fallback: false,
+                confirmed_none: false,
+                embedding_model: Some("jina-reranker-v1-turbo-en-q".into()),
+                embedding_checksum: None,
+                warnings: vec![],
+            },
+            pinned: vec![
+                "experience/b:3".into(),
+                "awards/top".into(),
+                "education/bs".into(),
+            ],
+            bullet_lengths: HashMap::new(),
+            bullet_meta: BulletMeta::default(),
+            layout_scale: 1.0,
+            section_order: vec![],
+            rule_ctx: ablebase_core::validate::RuleContext::default(),
+            confirmed_skills: None,
+        })
+        .unwrap();
+        assert!(out.included.bullets.contains(&"experience/b:3".to_string()));
+        assert!(out.included.entities.contains(&"experience/b".to_string()));
+        assert!(out.included.entities.contains(&"awards/top".to_string()));
+        assert!(out.included.entities.contains(&"education/bs".to_string()));
     }
 }

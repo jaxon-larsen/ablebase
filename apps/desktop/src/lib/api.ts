@@ -172,15 +172,13 @@ export type LibrarySettings = {
     aliases: Record<string, string>;
     common_missing_terms: string[];
     stop_terms: string[];
-    embedding_model: string;
-    embedding_checksum?: string | null;
     embed_weight_pct: number;
     sparse_blend_pct: number;
-    semantic_only_floor_pct: number;
-    semantic_only_ceiling_pct: number;
     sparse_fade_pcts: [number, number, number];
     /** Minimum direct skill-name passage weight to keep tailored ranking (0..=40, 0 = off). */
     lexical_fit_threshold: number;
+    boilerplate_headings: string[];
+    intro_headings: string[];
   };
   rules: {
     require_evidence: boolean;
@@ -295,11 +293,25 @@ export async function saveSettings(settings: LibrarySettings): Promise<LibrarySe
   return api<LibrarySettings>("settings.set", { settings });
 }
 
+export type MlTier = "off" | "lightweight" | "medium" | "heavy";
+
+export type TierDescriptor = {
+  tier: MlTier;
+  label: string;
+  model_id: string;
+  estimated_mb: number;
+  available: boolean;
+  description: string;
+};
+
 export type EmbedderInfo = {
+  tier: MlTier;
+  saved_tier: MlTier;
+  available_tiers: TierDescriptor[];
   model_id: string;
   checksum: string;
   cache_dir: string;
-  /** All files for the selected model are present. */
+  /** All files for the active tier's model are present. */
   cached: boolean;
   /** A SHA-256 pin applies to this model. */
   pinned?: boolean;
@@ -309,18 +321,15 @@ export type EmbedderInfo = {
   override_reason: string | null;
   model_bytes: number;
   can_delete: boolean;
-  error?: string;
 };
 
-export const EMBEDDING_MODELS = ["all-MiniLM-L6-v2-q", "all-MiniLM-L6-v2", "all-MiniLM-L12-v2"] as const;
-
-/** Explicitly prepare the saved model, downloading missing files if needed. */
-export async function embedPreflight(): Promise<EmbedderInfo> {
-  return api<EmbedderInfo>("embed.preflight");
+/** Explicitly prepare the active/specified tier's model, downloading missing files if needed. */
+export async function embedPreflight(tier?: MlTier): Promise<EmbedderInfo> {
+  return api<EmbedderInfo>("embed.preflight", tier ? { tier } : {});
 }
 
-export function embedEnable(): Promise<EmbedderInfo> {
-  return api<EmbedderInfo>("embed.enable");
+export function embedEnable(tier?: MlTier): Promise<EmbedderInfo> {
+  return api<EmbedderInfo>("embed.enable", tier ? { tier } : {});
 }
 
 export function embedDisable(): Promise<EmbedderInfo> {

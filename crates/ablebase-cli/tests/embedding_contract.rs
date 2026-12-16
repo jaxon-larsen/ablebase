@@ -13,7 +13,7 @@ use ablebase_core::App;
 use serde_json::{json, Value};
 
 const JOB: &str = "job/demo-data-engineer";
-const SNAPSHOT: &str = "models--Xenova--all-MiniLM-L6-v2/snapshots/test";
+const SNAPSHOT: &str = "models--jinaai--jina-reranker-v1-turbo-en/snapshots/test";
 
 struct Cli {
     root: tempfile::TempDir,
@@ -120,7 +120,7 @@ fn assert_quiet_lexical(score: &Value) {
 fn corrupt_snapshot(cache: &Path) -> std::path::PathBuf {
     let snapshot = cache.join(SNAPSHOT);
     fs::create_dir_all(snapshot.join("onnx")).unwrap();
-    let weights = snapshot.join("onnx/model_quantized.onnx");
+    let weights = snapshot.join("onnx/model_uint8.onnx");
     fs::write(&weights, b"corrupt cached weights").unwrap();
     for name in [
         "tokenizer.json",
@@ -194,8 +194,17 @@ fn default_off_is_quiet_and_overrides_have_precedence() {
 fn retry_attempts_a_fresh_download_without_discarding_a_bad_snapshot_on_failure() {
     let cli = Cli::new();
     cli.seed();
-    assert_eq!(cli.call("embed.enable")["saved_enabled"], true);
-    assert!(error(cli.start("embed.preflight", json!({}), &[])).contains("download"));
+    assert!(
+        error(cli.start("embed.enable", json!({"tier": "medium"}), &[]))
+            .contains("not yet available")
+    );
+    let enabled = success(cli.start("embed.enable", json!({"tier": "lightweight"}), &[]));
+    assert_eq!(enabled["saved_enabled"], true);
+    assert_eq!(enabled["tier"], "lightweight");
+    assert!(
+        error(cli.start("embed.preflight", json!({"tier": "lightweight"}), &[]))
+            .contains("download")
+    );
     let weights = corrupt_snapshot(&cli.cache());
     assert!(cli.score(&[]).to_string().contains("checksum mismatch"));
 
@@ -230,7 +239,11 @@ fn disable_invalidates_an_inflight_worker_and_delete_respects_the_cache_lock() {
     assert!(weights.is_file());
     cli.call("embed.enable");
     release.send(()).unwrap();
-    assert!(error(worker).contains("disabled during model preparation"));
+    let msg = error(worker);
+    assert!(
+        msg.contains("during model preparation"),
+        "expected invalidation during model preparation, got: {msg}"
+    );
     assert_eq!(cli.call("embed.status")["ready"], false);
     cli.call("embed.disable");
     assert_eq!(cli.call("embed.delete")["cached"], false);

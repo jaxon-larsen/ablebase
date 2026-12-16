@@ -479,7 +479,7 @@ fn one_page_general_includes_at_least_two_projects() {
 
 /// Hybrid golden: exercises the cached ORT / model / checksum path.
 #[test]
-#[ignore = "requires a prepared MiniLM cache and ONNX Runtime"]
+#[ignore = "requires a prepared Lightweight cross-encoder cache and ONNX Runtime"]
 fn dense_jd_hybrid_embeddings_report_model_and_checksum() {
     let _env = hybrid_embeddings_guard();
     let db = fixture_db();

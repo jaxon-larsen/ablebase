@@ -5,38 +5,35 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::db::Db;
 use crate::entity::Entity;
 use crate::error::Result;
-use crate::matching::{contains_term, matched_terms, JdMatch, WEIGHT_REQUIRED};
 #[cfg(test)]
-use crate::matching::{is_noise, passage_priority, stop_set};
+use crate::matching::{contains_term, is_noise, passage_priority, stop_set};
+use crate::matching::{matched_terms, tokenize_bm25, JdMatch, WEIGHT_REQUIRED};
 use crate::models::{ScoreResult, ScoringSettings};
 
 /// Reference raw weight so a lone weak hit cannot rescale to 1.0.
 const SCORE_REFERENCE: f32 = WEIGHT_REQUIRED as f32;
 
+/// Fixed half-saturation (`raw / (raw + SCORE_REFERENCE)`) keeps scores comparable across candidate types.
 fn normalize_map(raw: HashMap<String, f32>) -> BTreeMap<String, f32> {
-    normalize_map_with_reference(raw, SCORE_REFERENCE)
-}
-
-/// Fixed half-saturation keeps scores comparable across candidate types.
-fn normalize_map_with_reference(
-    raw: HashMap<String, f32>,
-    reference: f32,
-) -> BTreeMap<String, f32> {
     raw.into_iter()
         .map(|(k, v)| {
-            let n = ((v / (v + reference)) * 1000.0).round() / 1000.0;
+            let n = ((v / (v + SCORE_REFERENCE)) * 1000.0).round() / 1000.0;
             (k, if n == -0.0 { 0.0 } else { n })
         })
         .collect()
 }
 
-fn raw_similarity_map(raw: HashMap<String, f32>) -> BTreeMap<String, f32> {
-    raw.into_iter()
-        .map(|(k, v)| {
-            let n = ((v.clamp(0.0, 1.0)) * 1000.0).round() / 1000.0;
-            (k, if n == -0.0 { 0.0 } else { n })
-        })
-        .collect()
+fn sigmoid(logit: f32) -> f32 {
+    1.0 / (1.0 + (-logit).exp())
+}
+
+fn rounded_prob(logit: f32) -> f32 {
+    let p = ((sigmoid(logit).clamp(0.0, 1.0)) * 1000.0).round() / 1000.0;
+    if p == -0.0 {
+        0.0
+    } else {
+        p
+    }
 }
 
 /// Score library against a job description, treating every matched skill as confirmed.
@@ -351,12 +348,21 @@ fn active_entities(db: &Db) -> Result<Vec<ActiveEntity>> {
     for e in records.iter().filter(|r| !r.excluded()) {
         let extra = e.field_text(&skills);
         if e.id.starts_with("custom/") {
+            let kw_text = e.data["keywords"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
             out.push(ActiveEntity {
                 id: e.id.clone(),
                 text: format!(
-                    "{} {} {}",
+                    "{} {} {} {} {}",
                     e.primary(),
                     e.data["organization"].as_str().unwrap_or(""),
+                    e.data["summary"].as_str().unwrap_or(""),
+                    kw_text,
                     extra
                 ),
                 bullet_prefix: Some(e.primary()),
@@ -377,10 +383,85 @@ fn active_entities(db: &Db) -> Result<Vec<ActiveEntity>> {
 /// Weight of auxiliary (keyword / notes) hits relative to a direct name match.
 const AUX_SCALE: f32 = 0.1;
 
+struct Bm25Index<'a> {
+    query: &'a HashMap<String, f32>,
+    idf: HashMap<String, f32>,
+    avgdl: f32,
+}
+
+impl<'a> Bm25Index<'a> {
+    fn build(query: &'a HashMap<String, f32>, docs: &[&str]) -> Self {
+        if query.is_empty() || docs.is_empty() {
+            return Self {
+                query,
+                idf: HashMap::new(),
+                avgdl: 1.0,
+            };
+        }
+        let mut df: HashMap<String, usize> = HashMap::new();
+        let mut total_len = 0usize;
+        for doc in docs {
+            let tokens = tokenize_bm25(doc);
+            total_len += tokens.len();
+            let unique: HashSet<String> = tokens.into_iter().collect();
+            for tok in unique {
+                if query.contains_key(&tok) {
+                    *df.entry(tok).or_insert(0) += 1;
+                }
+            }
+        }
+        let n = docs.len() as f32;
+        let idf = query
+            .keys()
+            .map(|term| {
+                let d = df.get(term).copied().unwrap_or(0) as f32;
+                let score = (((n - d + 0.5) / (d + 0.5)) + 1.0).ln().max(0.0);
+                (term.clone(), score)
+            })
+            .collect();
+        let avgdl = (total_len as f32 / n).max(1.0);
+        Self { query, idf, avgdl }
+    }
+
+    fn score(&self, text: &str) -> f32 {
+        const K1: f32 = 1.2;
+        const B: f32 = 0.75;
+        const RAW_CAP: f32 = 0.8;
+        if self.query.is_empty() {
+            return 0.0;
+        }
+        let tokens = tokenize_bm25(text);
+        if tokens.is_empty() {
+            return 0.0;
+        }
+        let dl = tokens.len() as f32;
+        let mut tf: HashMap<&str, usize> = HashMap::new();
+        for tok in &tokens {
+            if self.query.contains_key(tok) {
+                *tf.entry(tok.as_str()).or_insert(0) += 1;
+            }
+        }
+        let mut raw = 0.0f32;
+        for (term, &count) in &tf {
+            let idf = self.idf.get(*term).copied().unwrap_or(0.0);
+            let tier_scale = self.query.get(*term).copied().unwrap_or(0.0);
+            let f = count as f32;
+            let tf_norm = (f * (K1 + 1.0)) / (f + K1 * (1.0 - B + B * (dl / self.avgdl)));
+            raw += idf * tf_norm * tier_scale;
+        }
+        if raw > 0.0 {
+            (RAW_CAP * (raw / (raw + 2.0))).min(RAW_CAP)
+        } else {
+            0.0
+        }
+    }
+}
+
 struct ScoreCtx<'a> {
     wanted: &'a HashMap<String, i32>,
     wanted_set: &'a HashSet<String>,
     aliases: &'a BTreeMap<String, String>,
+    bm25: &'a Bm25Index<'a>,
     all_matched: &'a mut BTreeSet<String>,
 }
 
@@ -390,41 +471,35 @@ impl ScoreCtx<'_> {
     }
 }
 
-/// Sum of tier weights for wanted terms found in `text`.
+/// Sum of tier weights for wanted terms found in `text`, plus bounded secondary BM25 overlap.
 fn score_text_fields(ctx: &mut ScoreCtx<'_>, text: &str, scale: f32) -> f32 {
     let hits = matched_terms(text, ctx.wanted_set, ctx.aliases);
-    let sum = hits.iter().map(|t| ctx.weight(t) * scale).sum();
+    let direct: f32 = hits.iter().map(|t| ctx.weight(t) * scale).sum();
     ctx.all_matched.extend(hits);
-    sum
+    direct + ctx.bm25.score(text) * scale
 }
 
 fn score_entity_bullets(
-    db: &Db,
+    bullets: &[&crate::models::Bullet],
     ctx: &mut ScoreCtx<'_>,
-    entity_id: &str,
     entity_score: f32,
     bullet_raw: &mut HashMap<String, f32>,
     bullet_own: &mut HashMap<String, f32>,
-) -> Result<()> {
+) {
     let mut best: Option<(String, f32)> = None;
-    for b in db
-        .list_bullets(Some(entity_id))?
-        .into_iter()
-        .filter(|b| !b.exclude)
-    {
+    for b in bullets {
         let own = score_text_fields(ctx, &b.text, 1.0);
         if best.as_ref().is_none_or(|(_, weight)| own > *weight) {
             best = Some((b.id.clone(), own))
         }
         bullet_own.insert(b.id.clone(), own);
-        bullet_raw.insert(b.id, own);
+        bullet_raw.insert(b.id.clone(), own);
     }
     // An entry header is printed once. Credit only the strongest child for opening
     // the entry, without summing the same term in the header and bullet.
     if let Some((id, own)) = best {
         bullet_raw.insert(id, own.max(entity_score));
     }
-    Ok(())
 }
 
 fn score_text(db: &Db, jd: &str, confirmed: Option<&HashSet<String>>) -> Result<ScoreResult> {
@@ -436,20 +511,33 @@ fn score_text(db: &Db, jd: &str, confirmed: Option<&HashSet<String>>) -> Result<
     if let Some(set) = confirmed {
         jd_match.apply_confirmation(set, &skill_weights);
     }
-    // Watchlist terms a skill owns are decided by that skill's flags, not re-scanned here.
-    let skill_canons: HashSet<String> = jd_match
-        .matchers
-        .iter()
-        .map(|m| m.canonical.clone())
-        .collect();
     let JdMatch {
         aliases,
         stop,
         wanted,
+        bm25_query,
+        non_boilerplate_jd,
+        common_missing_hits,
         ..
     } = jd_match;
     let aliases = &aliases;
     let wanted_set: HashSet<String> = wanted.keys().cloned().collect();
+
+    let entities = active_entities(db)?;
+    let active_ids: HashSet<&str> = entities.iter().map(|e| e.id.as_str()).collect();
+    let all_bullets = db.list_bullets(None)?;
+    let mut bullets_by_entity: HashMap<&str, Vec<&crate::models::Bullet>> = HashMap::new();
+    let mut corpus_texts: Vec<&str> = entities.iter().map(|e| e.text.as_str()).collect();
+    for b in &all_bullets {
+        if !b.exclude && active_ids.contains(b.entity_id.as_str()) {
+            corpus_texts.push(b.text.as_str());
+            bullets_by_entity
+                .entry(b.entity_id.as_str())
+                .or_default()
+                .push(b);
+        }
+    }
+    let bm25 = Bm25Index::build(&bm25_query, &corpus_texts);
 
     let mut all_matched: BTreeSet<String> = BTreeSet::new();
     let mut entity_raw: HashMap<String, f32> = HashMap::new();
@@ -461,21 +549,25 @@ fn score_text(db: &Db, jd: &str, confirmed: Option<&HashSet<String>>) -> Result<
         wanted: &wanted,
         wanted_set: &wanted_set,
         aliases,
+        bm25: &bm25,
         all_matched: &mut all_matched,
     };
 
-    for ent in active_entities(db)? {
+    for ent in &entities {
         let e_score = score_text_fields(&mut ctx, &ent.text, 1.0);
         entity_raw.insert(ent.id.clone(), e_score);
         if ent.bullet_prefix.is_some() {
+            let ent_bullets = bullets_by_entity
+                .get(ent.id.as_str())
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
             score_entity_bullets(
-                db,
+                ent_bullets,
                 &mut ctx,
-                &ent.id,
                 e_score,
                 &mut bullet_raw,
                 &mut bullet_own,
-            )?;
+            );
         }
     }
 
@@ -521,14 +613,8 @@ fn score_text(db: &Db, jd: &str, confirmed: Option<&HashSet<String>>) -> Result<
         .filter(|(t, w)| **w >= 3 && !all_matched.contains(*t) && !stop.contains(t.as_str()))
         .map(|(t, _)| t.clone())
         .collect();
-    for term in &scoring.common_missing_terms {
-        let term_low = term.trim().to_lowercase();
-        if !term_low.is_empty()
-            && !stop.contains(&term_low)
-            && !skill_canons.contains(&term_low)
-            && contains_term(jd, &term_low)
-            && !all_matched.contains(&term_low)
-        {
+    for term_low in common_missing_hits {
+        if !all_matched.contains(&term_low) {
             missing.insert(term_low);
         }
     }
@@ -563,23 +649,21 @@ fn score_text(db: &Db, jd: &str, confirmed: Option<&HashSet<String>>) -> Result<
         )
     } else {
         // Blend into copies so a mid-run failure cannot leave half-blended scores behind.
-        let mut blended = (
-            bullet_scores.clone(),
-            entity_scores.clone(),
-            skill_scores.clone(),
-        );
+        let mut blended = (bullet_scores.clone(), entity_scores.clone());
         match embed_and_blend(
             db,
-            jd,
+            &non_boilerplate_jd,
             scoring,
+            &entities,
+            &bullets_by_entity,
+            &direct_skill_ids,
             &mut blended.0,
             &bullet_own_scores,
             &mut blended.1,
-            &mut blended.2,
         ) {
             Ok((id, checksum)) => {
-                (bullet_scores, entity_scores, skill_scores) = blended;
-                let fit_extra = format!(" Hybrid embedding ranking active ({id}).");
+                (bullet_scores, entity_scores) = blended;
+                let fit_extra = format!(" Hybrid reranking active ({id}).");
                 (format!("hybrid-{id}"), Some(id), Some(checksum), fit_extra)
             }
             Err(reason) => {
@@ -622,37 +706,41 @@ fn lexical_fallback_note(reason: &str) -> String {
     format!("Lexical-only fallback: embeddings unavailable ({reason}); evidence ranked by keyword matches only.")
 }
 
-/// Load the configured model and blend embedding similarity into the score maps.
-/// Returns `(model_id, checksum)`; the error is the human-readable load/embed failure.
+/// Load the configured ML reranker and blend sigmoid relevance scores into bullets & entities.
+/// Returns `(model_id, checksum)`; the error is the human-readable load/rerank failure.
 #[allow(clippy::too_many_arguments)]
 fn embed_and_blend(
     db: &Db,
-    jd: &str,
+    jd_query: &str,
     scoring: &ScoringSettings,
+    entities: &[ActiveEntity],
+    bullets_by_entity: &HashMap<&str, Vec<&crate::models::Bullet>>,
+    confirmed_or_matched_skills: &HashSet<String>,
     bullet_scores: &mut BTreeMap<String, f32>,
     bullet_own_scores: &BTreeMap<String, f32>,
     entity_scores: &mut BTreeMap<String, f32>,
-    skill_scores: &mut BTreeMap<String, f32>,
 ) -> std::result::Result<(String, String), String> {
     // Test hook (`test_env::fail_embeddings_guard`); always `None` outside tests.
     if let Some(reason) = crate::test_env::forced_embedding_failure() {
         return Err(reason.to_string());
     }
-    let opts = crate::embed::load_opts_from_scoring(scoring);
-    crate::embed::with_global(&opts, |embedder| {
-        blend_with_embeddings(
-            embedder,
+    let tier = crate::embed::active_tier();
+    crate::embed::with_global(tier, |reranker| {
+        blend_with_reranker(
+            reranker,
             db,
-            jd,
+            jd_query,
             scoring,
+            entities,
+            bullets_by_entity,
+            confirmed_or_matched_skills,
             bullet_scores,
             bullet_own_scores,
             entity_scores,
-            skill_scores,
         )?;
         Ok((
-            embedder.model_id().to_string(),
-            embedder.checksum().to_string(),
+            reranker.model_id().to_string(),
+            reranker.checksum().to_string(),
         ))
     })
 }
@@ -697,169 +785,178 @@ fn blend_sparse_skills_with_general(
     Ok(())
 }
 
-fn semantic_only_floor(scoring: &ScoringSettings) -> f32 {
-    f32::from(scoring.semantic_only_floor_pct.min(100)) / 100.0
-}
+const CROSS_ENCODER_PROMOTE_FLOOR: f32 = 0.65;
+const CROSS_ENCODER_PROMOTE_CAP: f32 = 0.18;
+const RERANK_FULL_LIMIT: usize = 80;
+const RERANK_SHORTLIST_TOP: usize = 60;
 
-fn semantic_only_ceiling(scoring: &ScoringSettings) -> f32 {
-    f32::from(scoring.semantic_only_ceiling_pct.min(100)) / 100.0
-}
-
-/// Blend one lexical score with embedding similarity.
-/// Zero-lexical entries must pass the semantic floor and are capped at the semantic ceiling.
-fn blend_lex_emb(
-    lex: f32,
-    emb: f32,
-    lex_w: f32,
-    embed_w: f32,
-    floor: f32,
-    ceiling: f32,
-) -> Option<f32> {
+/// Blend one lexical score with cross-encoder probability `p = sigmoid(logit)`.
+/// Zero-lexical entries promote only when `p >= 0.65` and are capped at `0.18`.
+fn blend_lex_rerank(lex: f32, p: f32, lex_w: f32, rerank_w: f32) -> Option<f32> {
     let blended = if lex <= 0.0 {
-        if emb < floor {
+        if p < CROSS_ENCODER_PROMOTE_FLOOR {
             return None;
         }
-        (embed_w * emb).min(ceiling)
+        (rerank_w * p).min(CROSS_ENCODER_PROMOTE_CAP)
     } else {
-        lex_w * lex + embed_w * emb
+        lex_w * lex + rerank_w * p
     };
     (blended > 0.0).then(|| (blended * 1000.0).round() / 1000.0)
 }
 
-/// Blend every lexical score with its embedding similarity, dropping entries that fall out
+/// Blend every lexical score with its reranker probability, dropping entries that fall out
 /// and promoting strong semantic-only entries not already present.
 ///
-/// `own_lex` (when set) gates the zero-lexical floor/cap so inherited-only bullet scores
-/// cannot bypass the semantic ceiling.
-fn blend_ranked(
+/// `own_lex` (when set) gates the zero-lexical threshold/cap so inherited-only bullet scores
+/// cannot bypass the promotion ceiling.
+fn blend_reranked(
     scores: &mut BTreeMap<String, f32>,
-    emb: &BTreeMap<String, f32>,
+    probs: &BTreeMap<String, f32>,
     own_lex: Option<&BTreeMap<String, f32>>,
     lex_w: f32,
-    embed_w: f32,
-    floor: f32,
-    ceiling: f32,
+    rerank_w: f32,
 ) {
     for (k, lex_full) in scores.clone() {
-        let e = emb.get(&k).copied().unwrap_or(0.0);
+        let p = probs.get(&k).copied().unwrap_or(0.0);
         let lex_for_blend = match own_lex {
             Some(own) if own.get(&k).copied().unwrap_or(0.0) <= 0.0 => 0.0,
             _ => lex_full,
         };
-        match blend_lex_emb(lex_for_blend, e, lex_w, embed_w, floor, ceiling) {
+        match blend_lex_rerank(lex_for_blend, p, lex_w, rerank_w) {
             Some(v) => scores.insert(k, v),
             None => scores.remove(&k),
         };
     }
-    for (k, e) in emb {
+    for (k, p) in probs {
         if !scores.contains_key(k) {
-            if let Some(v) = blend_lex_emb(0.0, *e, lex_w, embed_w, floor, ceiling) {
+            if let Some(v) = blend_lex_rerank(0.0, *p, lex_w, rerank_w) {
                 scores.insert(k.clone(), v);
             }
         }
     }
 }
 
+fn shortlist_bullets(
+    all_bullets: &[(String, String, String)], // (bullet_id, entity_id, text)
+    bullet_scores: &BTreeMap<String, f32>,
+    linked_entities: &HashSet<String>,
+) -> Vec<(String, String)> {
+    if all_bullets.len() <= RERANK_FULL_LIMIT {
+        return all_bullets
+            .iter()
+            .map(|(id, _, text)| (id.clone(), text.clone()))
+            .collect();
+    }
+    let mut ranked: Vec<(&str, &str, &str, f32)> = all_bullets
+        .iter()
+        .map(|(id, eid, text)| {
+            (
+                id.as_str(),
+                eid.as_str(),
+                text.as_str(),
+                bullet_scores.get(id).copied().unwrap_or(0.0),
+            )
+        })
+        .collect();
+    ranked.sort_by(|a, b| {
+        b.3.partial_cmp(&a.3)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(b.0))
+    });
+    let mut kept: HashSet<&str> = HashSet::new();
+    let mut out = Vec::new();
+    for &(id, _, text, _) in ranked.iter().take(RERANK_SHORTLIST_TOP) {
+        if kept.insert(id) {
+            out.push((id.to_string(), text.to_string()));
+        }
+    }
+    for &(id, eid, text, _) in &ranked {
+        if linked_entities.contains(eid) && kept.insert(id) {
+            out.push((id.to_string(), text.to_string()));
+        }
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
-fn blend_with_embeddings(
-    embedder: &crate::embed::Embedder,
+fn blend_with_reranker(
+    reranker: &crate::embed::Reranker,
     db: &Db,
-    jd: &str,
+    jd_query: &str,
     scoring: &ScoringSettings,
+    entities: &[ActiveEntity],
+    bullets_by_entity: &HashMap<&str, Vec<&crate::models::Bullet>>,
+    confirmed_or_matched_skills: &HashSet<String>,
     bullet_scores: &mut BTreeMap<String, f32>,
     bullet_own_scores: &BTreeMap<String, f32>,
     entity_scores: &mut BTreeMap<String, f32>,
-    skill_scores: &mut BTreeMap<String, f32>,
 ) -> std::result::Result<(), String> {
     let db_err = |e: crate::Error| e.to_string();
-    let embed_w = f32::from(scoring.embed_weight_pct.min(100)) / 100.0;
-    let lex_w = 1.0 - embed_w;
+    let rerank_w = f32::from(scoring.embed_weight_pct.min(100)) / 100.0;
+    let lex_w = 1.0 - rerank_w;
 
-    // (score key, text) per scored item. Every non-excluded bullet / skill is embedded,
-    // so semantically relevant items with zero lexical score can still be promoted.
-    let mut bullet_items: Vec<(String, String)> = Vec::new();
+    let mut all_bullet_items: Vec<(String, String, String)> = Vec::new();
     let mut entity_items: Vec<(String, String)> = Vec::new();
-    for ent in active_entities(db).map_err(db_err)? {
+    for ent in entities {
         if let Some(prefix) = &ent.bullet_prefix {
-            for b in db.list_bullets(Some(&ent.id)).map_err(db_err)? {
-                if !b.exclude {
+            if let Some(bullets) = bullets_by_entity.get(ent.id.as_str()) {
+                for b in bullets {
                     let key = b.id.clone();
                     bullet_scores.entry(key.clone()).or_insert(0.0);
-                    bullet_items.push((key, format!("{prefix} | {}", b.text)));
+                    all_bullet_items.push((key, ent.id.clone(), format!("{prefix} | {}", b.text)));
                 }
             }
         }
-        entity_items.push((ent.id, ent.text));
-    }
-    let mut skill_items: Vec<(String, String)> = Vec::new();
-    for s in db.list_skills().map_err(db_err)? {
-        if !s.exclude {
-            skill_scores.entry(s.id.clone()).or_insert(0.0);
-            let id = s.id.clone();
-            skill_items.push((id, Entity::Skill(s).scoring_text()));
-        }
+        entity_items.push((ent.id.clone(), ent.text.clone()));
     }
 
-    let texts: Vec<String> = std::iter::once(jd.to_string())
-        .chain(
-            [&bullet_items, &entity_items, &skill_items]
-                .into_iter()
-                .flatten()
-                .map(|(_, t)| t.clone()),
-        )
+    let linked_entities: HashSet<String> = db
+        .list_entity_links(None)
+        .map_err(db_err)?
+        .into_iter()
+        .filter_map(|link| {
+            if confirmed_or_matched_skills.contains(&link.from_id) {
+                Some(link.to_id)
+            } else if confirmed_or_matched_skills.contains(&link.to_id) {
+                Some(link.from_id)
+            } else {
+                None
+            }
+        })
         .collect();
-    let vectors = embedder.embed(&texts)?;
-    if vectors.len() != texts.len() {
+    let bullet_items = shortlist_bullets(&all_bullet_items, bullet_scores, &linked_entities);
+
+    let docs: Vec<String> = bullet_items
+        .iter()
+        .chain(entity_items.iter())
+        .map(|(_, text)| text.clone())
+        .collect();
+    let logits = reranker.rerank(jd_query, &docs)?;
+    if logits.len() != docs.len() {
         return Err(format!(
-            "embed count mismatch {} vs {}",
-            vectors.len(),
-            texts.len()
+            "rerank count mismatch {} vs {}",
+            logits.len(),
+            docs.len()
         ));
     }
-    let mut sims = vectors[1..]
+    let mut logit_iter = logits.into_iter();
+    let prob_bullet: BTreeMap<String, f32> = bullet_items
         .iter()
-        .map(|v| crate::embed::cosine(&vectors[0], v));
-    let mut similarities = |items: &[(String, String)]| -> HashMap<String, f32> {
-        items
-            .iter()
-            .map(|(k, _)| (k.clone(), sims.next().unwrap_or(0.0)))
-            .collect()
-    };
-    // Absolute cosine (not max-normalized) so the semantic floor/ceiling are real.
-    let emb_bullet = raw_similarity_map(similarities(&bullet_items));
-    let emb_entity = raw_similarity_map(similarities(&entity_items));
-    let emb_skill = raw_similarity_map(similarities(&skill_items));
+        .map(|(k, _)| (k.clone(), rounded_prob(logit_iter.next().unwrap_or(-20.0))))
+        .collect();
+    let prob_entity: BTreeMap<String, f32> = entity_items
+        .iter()
+        .map(|(k, _)| (k.clone(), rounded_prob(logit_iter.next().unwrap_or(-20.0))))
+        .collect();
 
-    let floor = semantic_only_floor(scoring);
-    let ceiling = semantic_only_ceiling(scoring);
-    blend_ranked(
+    blend_reranked(
         bullet_scores,
-        &emb_bullet,
+        &prob_bullet,
         Some(bullet_own_scores),
         lex_w,
-        embed_w,
-        floor,
-        ceiling,
+        rerank_w,
     );
-    blend_ranked(
-        skill_scores,
-        &emb_skill,
-        None,
-        lex_w,
-        embed_w,
-        floor,
-        ceiling,
-    );
-    blend_ranked(
-        entity_scores,
-        &emb_entity,
-        None,
-        lex_w,
-        embed_w,
-        floor,
-        ceiling,
-    );
-
+    blend_reranked(entity_scores, &prob_entity, None, lex_w, rerank_w);
     Ok(())
 }
 
@@ -2054,21 +2151,72 @@ mod tests {
 
     #[test]
     fn passage_priority_ignores_long_body_text_and_labels_short_headings() {
+        let scoring = ScoringSettings::default();
         let long_body = "Candidates must hold a required degree and meet the minimum bar for \
                          collaboration across multiple teams and time zones daily";
         assert!(long_body.len() >= 90);
-        assert_eq!(passage_priority(long_body, "context"), "context");
-        assert_eq!(passage_priority(long_body, "preferred"), "preferred");
-        assert_eq!(passage_priority("Requirements:", "context"), "required");
+        assert_eq!(passage_priority(long_body, "context", &scoring), "context");
+        assert_eq!(
+            passage_priority(long_body, "preferred", &scoring),
+            "preferred"
+        );
+        assert_eq!(
+            passage_priority("Requirements:", "context", &scoring),
+            "required"
+        );
         assert_eq!(
             passage_priority(
                 "Requirements: Python, SQL, Bash, Go, Pytest, FastAPI, Pydantic, Docker, Linux, Git, Kubernetes",
-                "context"
+                "context",
+                &scoring
             ),
             "required"
         );
-        assert_eq!(passage_priority("Bonus: Rust", "required"), "preferred");
-        assert_eq!(passage_priority("Responsibilities:", "required"), "context");
+        assert_eq!(
+            passage_priority("Bonus: Rust", "required", &scoring),
+            "preferred"
+        );
+        assert_eq!(
+            passage_priority("Responsibilities:", "required", &scoring),
+            "context"
+        );
+        assert_eq!(
+            passage_priority("About Us", "required", &scoring),
+            "context"
+        );
+        for heading in [
+            "Equal Opportunity Employer",
+            "EEO Statement",
+            "Compensation",
+            "Salary Range",
+            "Perks",
+            "How to Apply",
+            "Who We Are",
+            "Why Join Us",
+            "Benefits",
+        ] {
+            assert_eq!(
+                passage_priority(heading, "required", &scoring),
+                "boilerplate",
+                "{heading}"
+            );
+        }
+        assert_eq!(
+            passage_priority(
+                "Benefits of using Rust in safety-critical distributed telemetry infrastructure",
+                "required",
+                &scoring
+            ),
+            "required"
+        );
+        assert_eq!(
+            passage_priority(
+                "Requirements: Rust, telemetry, and competitive salary knowledge",
+                "context",
+                &scoring
+            ),
+            "required"
+        );
     }
 
     #[test]
@@ -2095,24 +2243,44 @@ mod tests {
     }
 
     #[test]
-    fn zero_lexical_blend_respects_semantic_floor_and_ceiling() {
-        let embed_w = 0.3;
+    fn zero_lexical_blend_respects_cross_encoder_floor_and_ceiling() {
+        let rerank_w = 0.3;
         let lex_w = 0.7;
-        let scoring = ScoringSettings::default();
-        let floor = semantic_only_floor(&scoring);
-        let ceiling = semantic_only_ceiling(&scoring);
-        // Weak semantic-only must not enter via uncapped blend.
-        assert_eq!(
-            blend_lex_emb(0.0, 0.34, lex_w, embed_w, floor, ceiling),
-            None
-        );
-        // Strong semantic-only is capped.
-        let promoted = blend_lex_emb(0.0, 0.9, lex_w, embed_w, floor, ceiling).unwrap();
-        assert!(promoted <= ceiling + 1e-6);
-        assert!((promoted - (embed_w * 0.9).min(ceiling)).abs() < 1e-6);
-        // Lexical hit blends normally and can exceed the semantic-only ceiling.
-        let mixed = blend_lex_emb(0.8, 0.9, lex_w, embed_w, floor, ceiling).unwrap();
-        assert!(mixed > ceiling);
+        // Weak cross-encoder probability (< 0.65) must not enter via uncapped blend.
+        assert_eq!(blend_lex_rerank(0.0, 0.64, lex_w, rerank_w), None);
+        // Strong cross-encoder probability (>= 0.65) is capped at 0.18.
+        let promoted = blend_lex_rerank(0.0, 0.9, lex_w, rerank_w).unwrap();
+        assert!(promoted <= CROSS_ENCODER_PROMOTE_CAP + 1e-6);
+        assert!((promoted - (rerank_w * 0.9).min(CROSS_ENCODER_PROMOTE_CAP)).abs() < 1e-6);
+        // Lexical hit blends normally and can exceed the zero-lexical cap.
+        let mixed = blend_lex_rerank(0.8, 0.9, lex_w, rerank_w).unwrap();
+        assert!(mixed > CROSS_ENCODER_PROMOTE_CAP);
+    }
+
+    #[test]
+    fn bullet_shortlist_keeps_top_60_and_confirmed_linked_entities() {
+        let all: Vec<(String, String, String)> = (0..90)
+            .map(|i| {
+                let eid = if i == 89 {
+                    "experience/linked"
+                } else {
+                    "experience/other"
+                };
+                (
+                    format!("experience/b:{i}"),
+                    eid.into(),
+                    format!("Bullet {i}"),
+                )
+            })
+            .collect();
+        let mut scores = BTreeMap::new();
+        for i in 0..90 {
+            scores.insert(format!("experience/b:{i}"), (90 - i) as f32 * 0.01);
+        }
+        let linked = HashSet::from(["experience/linked".to_string()]);
+        let picked = shortlist_bullets(&all, &scores, &linked);
+        assert_eq!(picked.len(), 61);
+        assert!(picked.iter().any(|(id, _)| id == "experience/b:89"));
     }
 
     #[test]
@@ -2246,5 +2414,113 @@ mod tests {
         assert_eq!(s.warnings.len(), 1, "{:?}", s.warnings);
         assert!(s.warnings[0].contains("onnxruntime not found"));
         assert!(s.skill_scores["skills/python"] == 0.5, "{s:?}");
+    }
+
+    #[test]
+    fn boilerplate_sections_have_zero_weight_and_do_not_trigger_lexical_fit() {
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_skill(flagged_skill("skills/ruby", "Ruby", false, &[]))
+            .unwrap();
+        job(
+            &db,
+            "job/eeo",
+            "About Us\nGreat team.\nEqual Opportunity\nWe welcome Rubyists and Ruby.\nCompensation\nStock.",
+        );
+        let match_res = crate::matching::match_job(&db, "job/eeo").unwrap();
+        assert!(
+            match_res.matched.is_empty(),
+            "skills only in weight-0 boilerplate must not match: {match_res:?}"
+        );
+        let score_res = score_job(&db, "job/eeo").unwrap();
+        assert!(score_res.low_fit_fallback);
+    }
+
+    #[test]
+    fn secondary_bm25_and_custom_vocab_rank_overlap_without_touching_fit() {
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_experience(crate::models::Experience {
+            id: "experience/eng".into(),
+            title: "Engineer".into(),
+            organization: "Acme".into(),
+            location: None,
+            start_date: Some("2024-01".into()),
+            end_date: None,
+            employment_type: None,
+            notes: None,
+            keywords: vec![],
+            tags: vec![],
+            exclude: false,
+            exclude_from_portfolio: None,
+            sort_hint: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+        db.upsert_bullet(crate::models::Bullet {
+            id: "experience/eng:0".into(),
+            entity_id: "experience/eng".into(),
+            entity_kind: "experience".into(),
+            position: 0,
+            text: "Deploying low-latency telemetry pipelines".into(),
+            exclude: false,
+            exclude_from_portfolio: None,
+        })
+        .unwrap();
+        db.upsert_bullet(crate::models::Bullet {
+            id: "experience/eng:1".into(),
+            entity_id: "experience/eng".into(),
+            entity_kind: "experience".into(),
+            position: 1,
+            text: "Managed office supply inventory".into(),
+            exclude: false,
+            exclude_from_portfolio: None,
+        })
+        .unwrap();
+        // Custom entry keyword not in typed accessors still joins vocabulary.
+        db.entry_write(
+            &serde_json::json!({"preset":"talk","data":{"title":"Talk","keywords":["ebpf"]}}),
+            true,
+        )
+        .unwrap();
+        // Tailored JD with 0 confirmed skill hits (low_fit_fallback stays true despite BM25 terms).
+        job(
+            &db,
+            "job/bm25",
+            "Requirements: Deploy distributed telemetry pipelines with eBPF tracing.",
+        );
+        // First confirm eBPF isn't a skill entity, so lexical_fit == 0 -> low_fit_fallback is preserved!
+        let fallback_scores = score_job(&db, "job/bm25").unwrap();
+        assert!(fallback_scores.low_fit_fallback);
+
+        // Now add one real matched skill so tailored ranking runs and compare BM25 vs direct hit.
+        db.upsert_skill(flagged_skill("skills/rust", "Rust", false, &[]))
+            .unwrap();
+        job(
+            &db,
+            "job/bm25-tailored",
+            "Requirements: Rust developer deploying distributed telemetry pipelines with eBPF.",
+        );
+        let tailored = score_job(&db, "job/bm25-tailored").unwrap();
+        assert!(!tailored.low_fit_fallback);
+        assert!(
+            tailored.bullet_scores["experience/eng:0"] > tailored.bullet_scores["experience/eng:1"],
+            "inflected BM25 overlap (`Deploying` <-> `Deploy`, `telemetry`) must rank :0 above :1: {:?}",
+            tailored.bullet_scores
+        );
+        // Secondary BM25 cap < 0.8 => normalized bullet score without direct skill hit < 0.8/(0.8+4) = 0.167 < direct context(0.20) < required(0.50).
+        assert!(
+            tailored.bullet_scores["experience/eng:0"] < 0.168,
+            "secondary BM25 must stay capped below context/required hits: {}",
+            tailored.bullet_scores["experience/eng:0"]
+        );
+        assert!(
+            tailored.matched_terms.contains(&"ebpf".to_string()),
+            "custom/ keywords must enter vocabulary and matched_terms: {:?}",
+            tailored.matched_terms
+        );
+        // Short tokens (<5 chars) like `us` vs `use` stay untouched by suffix stripping.
+        assert_eq!(crate::matching::stem_bm25_token("us"), "us");
+        assert_eq!(crate::matching::stem_bm25_token("use"), "use");
+        assert_eq!(crate::matching::stem_bm25_token("deploying"), "deploy");
     }
 }
