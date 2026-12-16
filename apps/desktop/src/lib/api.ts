@@ -221,6 +221,7 @@ type PdfSaveResult = {
 };
 
 export type DocxPreview = {
+  style?: { margin:number; size:number; name_size:number; gap:number; leading:number; indent:number; centered:boolean; rule:boolean; marker:string } | null;
   paragraphs: {
     kind: "title" | "contact" | "heading" | "entry" | "detail" | "bullet" | "body";
     runs: { text: string; block_id?: string; href?: string }[];
@@ -344,9 +345,11 @@ export async function matchJob(jobId: string): Promise<MatchProposal> {
 }
 
 export async function buildResume(options: {
+  starter:string;
+  generalSkills:boolean;
+  strictFit:boolean;
   job: Job & { jd_text: string };
   pageTarget: number;
-  density: Density;
   label: string | null;
   fileKind: ResumeFileKind;
   enforceRules?: boolean | null;
@@ -360,16 +363,18 @@ export async function buildResume(options: {
       selection_id: string;
       warnings?: string[];
       omitted_required_skills?: OmittedSkill[];
-    }>("pack", {
+    }>("resume.build", {
+      starter:options.starter,
+      general_skills:options.generalSkills,
+      fit_policy:options.strictFit?"strict":"warn",
       job: options.job,
       page_target: options.pageTarget,
-      density: options.density,
       label: options.label,
       file_kind: options.fileKind,
       enforce_rules: options.enforceRules ?? null,
       accept_matches: options.acceptMatches ?? false,
       confirmed_skills: options.confirmedSkills ?? null,
-      strict_page_target: true,
+      strict_page_target: false,
     });
     return {
       selection_id: res.selection_id,
@@ -378,48 +383,6 @@ export async function buildResume(options: {
     };
   } catch (e) {
     throw String(e).replace(/^invalid params:\s*/i, "");
-  }
-}
-
-const BUILD_WARNINGS_KEY = "ablebase:build-warnings:";
-const BUILD_OMITTED_KEY = "ablebase:build-omitted:";
-
-/** Hand pack warnings from the build page to the resume page it navigates to. */
-export function stashBuildWarnings(selectionId: string, warnings: string[]): void {
-  if (warnings.length) sessionStorage.setItem(BUILD_WARNINGS_KEY + selectionId, JSON.stringify(warnings));
-}
-
-export function takeBuildWarnings(selectionId: string): string[] {
-  const key = BUILD_WARNINGS_KEY + selectionId;
-  const raw = sessionStorage.getItem(key);
-  sessionStorage.removeItem(key);
-  try {
-    const parsed: unknown = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed.map(String) : [];
-  } catch {
-    return [];
-  }
-}
-
-/**
- * Remember the build's omitted required skills for this selection. Kept in localStorage so the
- * list survives page reloads and reopening the resume; the next build of the same selection
- * replaces it (an empty list clears it).
- */
-export function stashOmittedSkills(selectionId: string, omitted: OmittedSkill[]): void {
-  const key = BUILD_OMITTED_KEY + selectionId;
-  if (omitted.length) localStorage.setItem(key, JSON.stringify(omitted));
-  else localStorage.removeItem(key);
-}
-
-/** Read (without clearing) the omitted required skills from this selection's last build. */
-export function readOmittedSkills(selectionId: string): OmittedSkill[] {
-  const raw = localStorage.getItem(BUILD_OMITTED_KEY + selectionId);
-  try {
-    const parsed: unknown = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? (parsed as OmittedSkill[]) : [];
-  } catch {
-    return [];
   }
 }
 

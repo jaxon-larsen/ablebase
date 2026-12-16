@@ -593,6 +593,18 @@ pub fn pack_greedy(input: PackInput) -> Result<PackOutput> {
         &mut used,
         &mut out,
     );
+    pack_scored_entities(
+        &input.scores,
+        &input.pinned,
+        |id| {
+            id.starts_with("custom/")
+                || ablebase_core::EntityKind::Experience.id_matches(id)
+                || ablebase_core::EntityKind::Project.id_matches(id)
+        },
+        COST_ENTITY_HEADER,
+        &mut used,
+        &mut out,
+    );
     // omitted_required_skills is computed post-fit in ablebase-build (canonical).
     out.omitted_required_skills = Vec::new();
     out.used_units = used;
@@ -622,6 +634,9 @@ pub fn pack_job(
 
 #[derive(Debug, Clone, Default)]
 pub struct PackOptions {
+    pub starter: Option<String>,
+    pub strict_fit: bool,
+    pub general_skills: bool,
     pub density: Option<Density>,
     pub label: Option<String>,
     pub file_kind: Option<ResumeFileKind>,
@@ -638,7 +653,15 @@ pub fn pack_job_with_options(
     selection_id: Option<&str>,
     options: PackOptions,
 ) -> Result<PackOutput> {
-    Ok(pack_and_fit(db, job_id, page_target, selection_id, options, None::<fn(&LibrarySettings, &Selection) -> Result<NoopOracle>>)?.pack)
+    Ok(pack_and_fit(
+        db,
+        job_id,
+        page_target,
+        selection_id,
+        options,
+        None::<fn(&LibrarySettings, &Selection) -> Result<NoopOracle>>,
+    )?
+    .pack)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -695,7 +718,7 @@ where
     O: PageOracle,
     F: FnOnce(&LibrarySettings, &Selection) -> Result<O>,
 {
-    let settings = db.get_settings()?;
+    let mut settings = db.get_settings()?;
     let job = db.get_job(job_id)?;
     let confirmed_skills = ablebase_core::matching::resolve_confirmed_skills(
         db,
@@ -705,15 +728,11 @@ where
     )?;
     let mut scores =
         ablebase_core::scoring::score_job_confirmed(db, job_id, confirmed_skills.as_deref())?;
-    // `--skills=` without `--accept-matches` means "confirm nothing" on purpose. Accept-matches
-    // with zero matches also yields an empty list but keeps the general-ranking fallback.
-    scores.confirmed_none = confirmed_skills.is_some()
-        && !options.accept_matches
-        && options.confirmed_skills.as_ref().is_some_and(Vec::is_empty);
+    scores.confirmed_none = confirmed_skills.as_ref().is_some_and(Vec::is_empty);
     let mut bullet_lengths = std::collections::HashMap::new();
     if let Ok(all_bullets) = db.list_bullets(None) {
         for b in all_bullets {
-            bullet_lengths.insert(format!("{}:{}", b.entity_id, b.position), b.text.len());
+            bullet_lengths.insert(b.id.clone(), b.text.len());
         }
     }
     let id = selection_id
@@ -741,18 +760,72 @@ where
         // apply during packing, but remaining violations don't fail `pack`.
         presentation.enforce_rules = Some(false);
     }
+    if let Some(name) = &options.starter {
+        let (outline, _) = ablebase_core::builder::resolve_starter(db, name)?;
+        presentation.outline = Some(outline);
+    }
+    if let Some(o) = &mut presentation.outline {
+        o.filling = true;
+        o.general_skills = options.general_skills;
+        o.unlimited = page_target == 0.0;
+        if o.unlimited {
+            settings.presentation.max_skills = None;
+        }
+    }
     let rule_ctx = ablebase_core::validate::RuleContext::load(db, &settings, &presentation)?;
+    // Filter before both packing and measured headroom fill. Rules on an
+    // entry apply equally to its children, including standalone bullets.
+    let records = db.records()?;
+    let eligible: HashSet<_> = records
+        .iter()
+        .filter(|r| {
+            let pinned = presentation.pinned_entities.contains(&r.id);
+            let has_pinned_bullet = r
+                .bullets
+                .iter()
+                .any(|b| !b.exclude && presentation.pinned_bullets.contains(&b.id));
+            !r.excluded()
+                && !presentation.hidden.contains(&r.id)
+                && rule_ctx.is_class_allowed(&r.id, pinned)
+                && (pinned
+                    || has_pinned_bullet
+                    || presentation
+                        .outline
+                        .as_ref()
+                        .is_none_or(|o| o.sections.iter().any(|s| s.accepts(r, &presentation))))
+        })
+        .map(|r| r.id.as_str())
+        .collect();
+    scores
+        .entity_scores
+        .retain(|id, _| eligible.contains(id.as_str()));
+    scores
+        .skill_scores
+        .retain(|id, _| eligible.contains(id.as_str()));
+    scores.bullet_scores.retain(|id, _| {
+        !presentation.hidden.contains(id)
+            && ablebase_core::BulletRef::entity_id_of(id).is_some_and(|parent| {
+                eligible.contains(parent)
+                    && (presentation.outline.is_some()
+                        || ablebase_core::EntityKind::from_id(parent)
+                            .is_some_and(|k| k.has_bullets()))
+            })
+    });
     let mut pinned = presentation.pinned_bullets.clone();
     pinned.extend(presentation.pinned_entities.clone());
 
     let tailored_confirmed_only = ablebase_core::matching::confirmed_skill_filter(
-        ablebase_core::matching::is_general_job(&job),
+        options.general_skills || ablebase_core::matching::is_general_job(&job),
         &scores,
         confirmed_skills.as_deref(),
     );
 
     let mut output = pack_greedy(PackInput {
-        page_target,
+        page_target: if page_target == 0.0 {
+            10000.0
+        } else {
+            page_target
+        },
         scores: scores.clone(),
         pinned,
         bullet_lengths,
@@ -776,9 +849,11 @@ where
     let mut sel = Selection {
         id,
         job_id: job_id.into(),
-        label: options
-            .label
-            .or_else(|| existing.and_then(|selection| selection.label)),
+        label: options.label.or_else(|| {
+            existing
+                .as_ref()
+                .and_then(|selection| selection.label.clone())
+        }),
         page_target,
         included: output.included.clone(),
         score_snapshot: Some(serde_json::to_value(&scores).unwrap_or_default()),
@@ -793,11 +868,12 @@ where
     })?;
 
     let fit = if let Some(build_oracle) = make_oracle {
-        if sel.presentation.file_kind == Some(ResumeFileKind::Docx) {
+        if page_target == 0.0 || sel.presentation.file_kind == Some(ResumeFileKind::Docx) {
             None
         } else {
             let oracle = build_oracle(&settings, &sel)?;
-            let general_job = ablebase_core::matching::is_general_job(&job);
+            let general_job =
+                options.general_skills || ablebase_core::matching::is_general_job(&job);
             let (report, _) = fit_selection_inner(
                 db,
                 &mut sel,
@@ -809,7 +885,9 @@ where
             )?;
             if !report.added.is_empty() {
                 let added_set: HashSet<&str> = report.added.iter().map(String::as_str).collect();
-                output.dropped.retain(|d| !added_set.contains(d.id.as_str()));
+                output
+                    .dropped
+                    .retain(|d| !added_set.contains(d.id.as_str()));
             }
             for trimmed_id in &report.trimmed {
                 if !output.dropped.iter().any(|d| d.id == *trimmed_id) {
@@ -826,7 +904,17 @@ where
         None
     };
 
-    db.upsert_selection(sel.clone())?;
+    if let Some(mut outline) = sel.presentation.outline.take() {
+        outline.fill(db, &sel.included, &sel.presentation)?;
+        outline.filling = false;
+        output
+            .warnings
+            .extend(ablebase_core::builder::sync(db, &mut sel, &outline)?);
+        output.included = sel.included.clone();
+        sel.presentation.outline = Some(outline);
+        rule_ctx.require_ok(db, &sel)?;
+    }
+    ablebase_core::builder::save_draft(db, &mut sel, existing.as_ref())?;
 
     Ok(PackAndFitOutput {
         pack: output,
@@ -1039,7 +1127,9 @@ fn fit_selection_inner(
                         )
                     });
                     let pinned = sel.presentation.pinned_entities.iter().any(|p| p == e);
-                    kind_ok && !hidden.contains(e) && rule_ctx.is_class_allowed(e, pinned)
+                    (kind_ok || sel.presentation.outline.is_some())
+                        && !hidden.contains(e)
+                        && rule_ctx.is_class_allowed(e, pinned)
                 });
                 **s > 0.0
                     && !existing_bullets.contains(*id)
@@ -1755,7 +1845,8 @@ mod tests {
             let over = has_heavy || included.bullets.len() > self.max_bullets;
             let page_count = if over { 2 } else { 1 };
             let fill_ratio = self.base_fill.map(|base| {
-                let extra = included.bullets.len() as f32 * 0.05 + included.skills.len() as f32 * 0.02;
+                let extra =
+                    included.bullets.len() as f32 * 0.05 + included.skills.len() as f32 * 0.02;
                 (base + extra).min(0.98)
             });
             Ok(PageMetrics {
@@ -1881,10 +1972,7 @@ mod tests {
             exclude_from_portfolio: None,
         })
         .unwrap();
-        for (id, name) in [
-            ("skills/rust", "Rust"),
-            ("skills/python", "Python"),
-        ] {
+        for (id, name) in [("skills/rust", "Rust"), ("skills/python", "Python")] {
             db.upsert_skill(Skill {
                 id: id.into(),
                 name: name.into(),

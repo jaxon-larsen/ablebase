@@ -13,11 +13,21 @@ use crate::error::{Error, Result};
 use crate::models::*;
 
 const MANIFEST: &str = "ablebase-library.json";
-const FORMAT_VERSION: i64 = 1;
+const FORMAT_VERSION: i64 = 2;
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Extensions {
+    // Preserve tombstones even on replace. An identity may never change kind.
+    identities: Vec<(String, String, bool, Option<String>)>,
+    entries: Vec<(String, String, String, String, Option<String>)>,
+    state: Vec<(String, String, String)>,
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct LibraryBundle {
     pub format_version: i64,
+    #[serde(default)]
+    pub extensions: Extensions,
     #[serde(default)]
     pub profile: Option<Profile>,
     #[serde(default)]
@@ -52,6 +62,11 @@ impl Db {
     pub fn export_library_bundle(&self, include_jobs: bool) -> Result<LibraryBundle> {
         Ok(LibraryBundle {
             format_version: FORMAT_VERSION,
+            extensions: Extensions{
+                identities:self.conn().prepare("SELECT id,kind,retired,legacy FROM identity_registry ORDER BY id")?.query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?.collect::<rusqlite::Result<_>>()?,
+                entries:self.conn().prepare("SELECT id,preset,CASE WHEN preset='custom' THEN data ELSE '{}' END,fields,portfolio_description FROM entry ORDER BY id")?.query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?.collect::<rusqlite::Result<_>>()?,
+                state:self.conn().prepare("SELECT collection,key,value FROM builder_state WHERE ?1 OR collection='preset' ORDER BY collection,key")?.query_map([include_jobs],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?.collect::<rusqlite::Result<_>>()?,
+            },
             profile: self.get_profile().ok(),
             experience: self.list_experience()?,
             education: self.list_education()?,
@@ -95,11 +110,56 @@ impl Db {
         include_settings: Option<bool>,
         record_replace_revision: bool,
     ) -> Result<usize> {
-        if bundle.format_version != FORMAT_VERSION {
+        if !matches!(bundle.format_version, 1 | FORMAT_VERSION) {
             return Err(Error::InvalidParams(format!(
                 "unsupported library format_version: {}",
                 bundle.format_version
             )));
+        }
+        // A v1 archive carries positional references. Allocate each identity once,
+        // reusing its alias when this library has already seen the same backup.
+        if bundle.format_version == 1 {
+            use rusqlite::OptionalExtension;
+            let mut aliases = std::collections::HashMap::new();
+            let mut migrated: LibraryBundle =
+                crate::store::decode(&serde_json::json!(bundle).to_string())?;
+            for b in &mut migrated.bullets {
+                if b.id
+                    .split_once(':')
+                    .is_some_and(|(_, key)| uuid::Uuid::parse_str(key).is_ok())
+                {
+                    continue;
+                }
+                let mapped = self
+                    .conn()
+                    .query_row(
+                        "SELECT id FROM identity_registry WHERE legacy=?1",
+                        [&b.id],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()?
+                    .unwrap_or_else(|| format!("{}:{}", b.entity_id, crate::store::new_id()));
+                migrated.extensions.identities.push((
+                    mapped.clone(),
+                    "bullet".into(),
+                    false,
+                    Some(b.id.clone()),
+                ));
+                aliases.insert(b.id.clone(), mapped.clone());
+                b.id = mapped;
+            }
+            for selection in &mut migrated.selections {
+                let mut v = serde_json::json!(&*selection);
+                crate::revision::rewrite_ids(&mut v, &aliases);
+                *selection = crate::store::decode(&v.to_string())?;
+            }
+            migrated.format_version = FORMAT_VERSION;
+            return self.import_library_bundle_inner(
+                &migrated,
+                mode,
+                include_settings,
+                record_replace_revision,
+            );
         }
         let validated_settings = match &bundle.settings {
             Some(s) => {
@@ -144,6 +204,29 @@ impl Db {
                 None
             };
 
+            for (id, kind, retired, legacy) in &bundle.extensions.identities {
+                let mut legacy = legacy.clone();
+                if let Some(ref leg) = legacy {
+                    let owned_elsewhere: bool = self.conn().query_row(
+                        "SELECT EXISTS(SELECT 1 FROM identity_registry WHERE legacy=?1 AND id!=?2)",
+                        rusqlite::params![leg, id],
+                        |r| r.get(0),
+                    )?;
+                    if owned_elsewhere {
+                        legacy = None;
+                    }
+                }
+                let n = self.conn().execute(
+                    "INSERT INTO identity_registry VALUES(?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET legacy=coalesce(identity_registry.legacy,excluded.legacy) WHERE kind=excluded.kind AND (legacy IS NULL OR excluded.legacy IS NULL OR legacy=excluded.legacy)",
+                    rusqlite::params![id, kind, retired, legacy],
+                )?;
+                if n == 0 {
+                    return Err(Error::Conflict(format!("different identity provenance for {id}")));
+                }
+            }
+            for (collection,key,value) in &bundle.extensions.state {
+                self.set_state(collection,key,&crate::store::decode(value)?)?;
+            }
             let mut n = 0usize;
             if let Some(p) = &bundle.profile {
                 self.upsert_profile(p.clone())?;
@@ -185,8 +268,18 @@ impl Db {
                 self.upsert_bullet(e.clone())?;
                 n += 1;
             }
+            for (id,preset,data,fields,description) in &bundle.extensions.entries {
+                if preset=="custom" {
+                    self.write_entry(preset,id,&crate::store::decode::<serde_json::Value>(data)?)?;
+                    n+=1;
+                }
+                self.conn().execute("UPDATE entry SET fields=?2,portfolio_description=?3 WHERE id=?1",rusqlite::params![id,fields,description])?;
+            }
             for l in &bundle.links {
-                self.upsert_entity_link(l.clone())?;
+                if EntityKind::Skill.id_matches(&l.from_id) && EntityKind::Skill.id_matches(&l.to_id) {
+                    self.get_skill(&l.from_id)?;self.get_skill(&l.to_id)?;
+                    self.conn().execute("INSERT OR IGNORE INTO entity_link VALUES(?1,?2,?3)",rusqlite::params![l.from_id,l.to_id,l.rel])?;
+                } else { self.upsert_entity_link(l.clone())?; }
                 n += 1;
             }
             let preserve_updated_at = mode == ImportMode::Replace;
@@ -241,28 +334,15 @@ impl Db {
 
     fn clear_library(&self) -> Result<()> {
         // Order: dependents first, then entity tables from EntityKind.
-        let mut tables = vec![
-            "render".to_string(),
-            "selection".to_string(),
-            "job".to_string(),
-            "entity_link".to_string(),
-            "bullet".to_string(),
+        let tables = [
+            "render",
+            "selection",
+            "job",
+            "entity_link",
+            "bullet",
+            "entry",
+            "builder_state",
         ];
-        for kind in [
-            EntityKind::Publication,
-            EntityKind::Class,
-            EntityKind::Certification,
-            EntityKind::Award,
-            EntityKind::Skill,
-            EntityKind::Project,
-            EntityKind::Education,
-            EntityKind::Experience,
-            EntityKind::Profile,
-        ] {
-            if let Some(table) = kind.table() {
-                tables.push(table.to_string());
-            }
-        }
         for table in tables {
             self.conn()
                 .execute(&format!("DELETE FROM {table}"), [])

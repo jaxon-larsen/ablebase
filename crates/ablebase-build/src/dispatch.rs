@@ -15,7 +15,72 @@ pub fn handle_request(app: &mut App, req: Request) -> Result<Value> {
     if req.schema_version != SCHEMA_VERSION {
         return Err(Error::UnsupportedSchema(req.schema_version));
     }
-    let cmd = Command::parse(&req.command, &req.params)?;
+    let name = req.command.as_str();
+    if matches!(
+        name,
+        "entry.list"
+            | "entry.create"
+            | "entry.update"
+            | "bullet.create"
+            | "preset.list"
+            | "preset.save"
+            | "preset.delete"
+            | "resume.get"
+            | "resume.list"
+            | "resume.update"
+            | "resume.refit"
+            | "resume.duplicate"
+            | "section.add"
+            | "section.remove"
+            | "section.update"
+            | "placement.add"
+            | "placement.remove"
+            | "history.undo"
+            | "history.redo"
+            | "history.exports"
+            | "review.get"
+    ) {
+        return app
+            .db
+            .with_immediate_tx(|| crate::editor::handle(&app.db, name, &req.params));
+    }
+    let mut cmd = Command::parse(name, &req.params)?;
+    if let Command::Pack(ref mut params) = cmd {
+        if name == "resume.build" {
+            // Resolve defaults once for Desktop, JSON and the CLI. Refreshing a
+            // named draft keeps its layout unless a new starter is requested.
+            let saved = match params.selection_id.as_deref() {
+                Some(id) => match app.db.get_selection(id) {
+                    Ok(sel) => Some(sel),
+                    Err(Error::NotFound(_)) => None,
+                    Err(e) => return Err(e),
+                },
+                None => None,
+            };
+            if let Some(sel) = saved.as_ref() {
+                if params.job_id.is_none() && params.job.is_none() {
+                    params.job_id = Some(sel.job_id.clone());
+                    params.general = false;
+                }
+                if params.starter.is_none() && sel.presentation.outline.is_some() {
+                    params.page_target.get_or_insert(sel.page_target);
+                }
+            }
+            if params.starter.is_none()
+                && saved
+                    .as_ref()
+                    .is_none_or(|s| s.presentation.outline.is_none())
+            {
+                params.starter = Some("professional".into());
+            }
+            if let Some(key) = params.starter.as_deref() {
+                if params.page_target.is_none() {
+                    params.page_target =
+                        Some(ablebase_core::builder::resolve_starter(&app.db, key)?.1 as f32);
+                }
+            }
+        }
+    }
     execute(app, cmd)
 }
 
@@ -59,6 +124,9 @@ pub fn pack(app: &mut App, params: PackParams) -> Result<Value> {
         None => app.db.get_settings()?.pack.page_target,
     };
     let options = PackOptions {
+        strict_fit: params.fit_policy == ablebase_core::command::FitPolicy::Strict,
+        starter: params.starter,
+        general_skills: params.general_skills,
         density: params.density,
         label: params.label,
         file_kind: params.file_kind,
@@ -99,6 +167,13 @@ pub fn render(app: &mut App, params: RenderParams) -> Result<Value> {
         &params.selection_id,
         &out_dir,
         params.no_trim,
+    )?;
+    ablebase_render::record_export(
+        &app.db,
+        &params.selection_id,
+        &r.pdf_path,
+        &r.pdf_sha256,
+        "pdf",
     )?;
     Ok(json!({
         "render_id": r.render_id,

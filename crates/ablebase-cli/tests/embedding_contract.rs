@@ -69,7 +69,7 @@ impl Cli {
         serde_json::to_writer(
             child.stdin.take().unwrap(),
             &json!({
-                "schema_version": 1,
+                "schema_version": 2,
                 "command": command,
                 "params": params,
             }),

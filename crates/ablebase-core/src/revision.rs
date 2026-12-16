@@ -310,15 +310,40 @@ impl Db {
                 if b.position < 0 {
                     return Err(Error::InvalidParams("bullet position must be >= 0".into()));
                 }
-                // Scoring/packing key bullets as `entity_id:position`.
+                // Old numeric keys are accepted for legacy imports. An alias is
+                // read-only and may never shadow the stable migrated identity.
+                if self.conn().query_row(
+                    "SELECT EXISTS(SELECT 1 FROM identity_registry WHERE legacy=?1)",
+                    [&b.id],
+                    |r| r.get::<_, bool>(0),
+                )? {
+                    return Err(Error::Conflict(
+                        "Use the stable bullet ID from entry.list".into(),
+                    ));
+                }
                 let expected_id = format!("{}:{}", b.entity_id, b.position);
                 if b.id.trim().is_empty() {
                     b.id = expected_id;
-                } else if b.id != expected_id {
+                } else if b.id != expected_id
+                    && !b
+                        .id
+                        .strip_prefix(&format!("{}:", b.entity_id))
+                        .is_some_and(|tail| uuid::Uuid::parse_str(tail).is_ok())
+                {
                     return Err(Error::InvalidParams(format!(
                         "bullet id '{}' must equal '{}'",
                         b.id, expected_id
                     )));
+                }
+                if b.entity_id.starts_with("custom/")
+                    && self.conn().query_row(
+                        "SELECT EXISTS(SELECT 1 FROM entry WHERE id=?1 AND preset='custom')",
+                        [&b.entity_id],
+                        |r| r.get::<_, bool>(0),
+                    )?
+                {
+                    b.entity_kind = "custom".into();
+                    return Ok(());
                 }
                 let parent_kind = EntityKind::from_id(&b.entity_id).ok_or_else(|| {
                     Error::InvalidParams(format!("invalid bullet parent id: {}", b.entity_id))
@@ -356,6 +381,15 @@ impl Db {
             let old = rev.old_value.as_deref().ok_or_else(|| {
                 Error::InvalidParams(format!("revision {id} has no old_value to revert"))
             })?;
+            let mut old_value: Value = crate::store::decode(old)?;
+            let aliases = self
+                .conn()
+                .prepare("SELECT legacy,id FROM identity_registry WHERE legacy IS NOT NULL")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<std::collections::HashMap<String, String>>>()?;
+            rewrite_ids(&mut old_value, &aliases);
+            let serialized = old_value.to_string();
+            let old = serialized.as_str();
             match rev.action.as_str() {
                 "replace_import" => {
                     let bundle: LibraryBundle = serde_json::from_str(old)
@@ -366,6 +400,10 @@ impl Db {
                         Some(true),
                         false,
                     )?;
+                }
+                "entry_update" => {
+                    let snapshot: crate::builder::Record = crate::store::decode(old)?;
+                    self.entry_write_inner(&serde_json::json!(snapshot), false, false)?;
                 }
                 "delete" => {
                     let kind = EntityKind::parse(&rev.target_kind).ok_or_else(|| {
@@ -668,7 +706,10 @@ fn canonical_skill_id(id: &str) -> Result<Option<String>> {
 /// Rewrite id references in a JSON document. Matches exact ids and `id:position` bullet refs,
 /// in both string values and object keys. Values under a `text` object are user prose and are
 /// left alone (only their keys, which are ids, are rewritten).
-fn rewrite_ids(value: &mut Value, map: &std::collections::HashMap<String, String>) -> bool {
+pub(crate) fn rewrite_ids(
+    value: &mut Value,
+    map: &std::collections::HashMap<String, String>,
+) -> bool {
     fn rewrite_str(s: &str, map: &std::collections::HashMap<String, String>) -> Option<String> {
         if let Some(n) = map.get(s) {
             return Some(n.clone());
@@ -698,6 +739,14 @@ fn rewrite_ids(value: &mut Value, map: &std::collections::HashMap<String, String
             let mut changed = false;
             let old = std::mem::take(obj);
             for (key, mut val) in old {
+                if matches!(
+                    key.as_str(),
+                    "text" | "notes" | "label" | "title" | "summary" | "jd_text"
+                ) && val.is_string()
+                {
+                    obj.insert(key, val);
+                    continue;
+                }
                 if key == "text" {
                     if let Value::Object(texts) = &mut val {
                         let inner = std::mem::take(texts);
@@ -850,7 +899,7 @@ impl Db {
             let conn = self.conn();
             for (old_id, new_id) in &renames {
                 conn.execute(
-                    "UPDATE skill SET id = ?1 WHERE id = ?2",
+                    "UPDATE entry SET id=?1,data=json_set(data,'$.id',?1) WHERE id=?2 AND preset='skill'",
                     params![new_id, old_id],
                 )?;
                 conn.execute(

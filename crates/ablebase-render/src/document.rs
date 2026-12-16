@@ -17,6 +17,7 @@ use ablebase_core::Db;
 
 #[derive(Debug, Clone)]
 pub struct ResumeDocument {
+    pub style: Option<ablebase_core::builder::Style>,
     pub layout: DocumentLayout,
     pub header: DocumentHeader,
     pub sections: Vec<ResumeSection>,
@@ -303,22 +304,17 @@ fn bullets_for(
         .filter(|b| ablebase_core::BulletRef::entity_id_of(b) == Some(entity_id))
         .cloned()
         .collect();
-    refs.sort_by_key(|b| {
-        ablebase_core::BulletRef::parse(b)
-            .map(|r| r.position)
-            .unwrap_or(0)
-    });
-    apply_manual_order(&mut refs, &presentation.bullet_order, String::as_str);
     let Ok(all) = db.list_bullets(Some(entity_id)) else {
         return vec![];
     };
+    refs.sort_by_key(|id| all.iter().position(|b| &b.id == id));
+    apply_manual_order(&mut refs, &presentation.bullet_order, String::as_str);
     refs.into_iter()
         .filter_map(|bref| {
             if is_hidden(presentation, &bref) {
                 return None;
             }
-            let pos = ablebase_core::BulletRef::parse(&bref)?.position;
-            let b = all.iter().find(|b| b.position == pos)?;
+            let b = all.iter().find(|b| b.id == bref && !b.exclude)?;
             let text = resolve_text(presentation, &bref, &b.text).to_string();
             Some(DocumentBlock {
                 id: bref,
@@ -436,6 +432,38 @@ pub fn build_document(
     };
 
     let mut sections = Vec::new();
+    if let Some(outline) = &presentation.outline {
+        crate::compose::compose(
+            db,
+            outline.clone(),
+            included,
+            presentation,
+            settings,
+            &mut document_map,
+        )?;
+        return Ok(ResumeDocument {
+            style: Some(outline.style.clone()),
+            layout,
+            header,
+            sections,
+            document_map,
+        });
+    }
+    // Migrated Original documents retain the calibrated renderer until customized.
+    let mut filtered = included.clone();
+    let visible: std::collections::HashSet<_> = db
+        .records()?
+        .into_iter()
+        .filter(|e| !e.excluded())
+        .map(|e| e.id)
+        .collect();
+    filtered.entities.retain(|id| visible.contains(id));
+    filtered.skills.retain(|id| visible.contains(id));
+    filtered.bullets.retain(|id| {
+        id.split_once(':')
+            .is_some_and(|(parent, _)| visible.contains(parent))
+    });
+    let included = &filtered;
     let order = resolve_section_order(presentation, prefs);
     for section in &order {
         match section.as_str() {
@@ -500,6 +528,7 @@ pub fn build_document(
     }
 
     Ok(ResumeDocument {
+        style: None,
         layout,
         header,
         sections,

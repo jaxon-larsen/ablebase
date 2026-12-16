@@ -100,13 +100,21 @@ enum SelectionAction {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
+    /// Unified resume builder
+    Resume {
+        #[command(subcommand)]
+        action: ResumeAction,
+    },
     /// JSON request/response envelope on stdin/stdout
     #[command(
         long_about = "Read one JSON request on stdin and write the JSON response envelope to stdout.\n\
-        Envelope: {\"schema_version\":1,\"id\":\"req-1\",\"command\":\"<cmd>\",\"params\":{...}}\n\
+        Envelope: {\"schema_version\":2,\"id\":\"req-1\",\"command\":\"<cmd>\",\"params\":{...}}\n\
         Commands: entity.{get,list,upsert,delete,kinds}, link.{list,upsert,delete},\n\
-        job.{upsert,load,get,list}, match, score, pack, render, validate, links.check,\n\
-        selection.{list,get,patch,evidence,apply_evidence}, resume.edit,\n\
+        entry.{list,create,update}, bullet.create, preset.{list,save,delete},\n\
+        job.{upsert,load,get,list}, match, score, pack, resume.build,\n\
+        resume.{get,list,update,refit,duplicate,edit}, section.{add,update,remove},\n\
+        placement.{add,remove}, history.{undo,redo,exports}, review.get,\n\
+        render, validate, links.check, selection.{list,get,patch,evidence,apply_evidence},\n\
         revision.{list,revert}, settings.{get,set,patch,preset}, skill.set_heading,\n\
         library.{export,import,repair}, site.export, embed.{preflight,status,enable,disable,delete}."
     )]
@@ -271,6 +279,30 @@ enum Commands {
     },
 }
 
+#[derive(Subcommand, Debug)]
+enum ResumeAction {
+    Build {
+        #[arg(long)]
+        job: Option<String>,
+        #[arg(long)]
+        starter: Option<String>,
+        #[arg(long)]
+        selection: Option<String>,
+        #[arg(long)]
+        pages: Option<u32>,
+        #[arg(long)]
+        accept_matches: bool,
+        #[arg(long)]
+        general_skills: bool,
+        #[arg(long, value_delimiter = ',')]
+        skills: Option<Vec<String>>,
+        #[arg(long,default_value="warn",value_parser=["warn","strict"])]
+        fit_policy: String,
+        #[arg(long,default_value="pdf",value_parser=["pdf","docx"])]
+        format: String,
+    },
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(cli) {
@@ -286,6 +318,24 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mut app = App::open(cli.db.as_deref())?;
 
     match cli.command {
+        Commands::Resume {
+            action:
+                ResumeAction::Build {
+                    job,
+                    starter,
+                    selection,
+                    pages,
+                    accept_matches,
+                    general_skills,
+                    skills,
+                    fit_policy,
+                    format,
+                },
+        } => dispatch_print(
+            &mut app,
+            "resume.build",
+            json!({"job_id":job,"general":job.is_none(),"starter":starter,"selection_id":selection,"page_target":pages,"fit_policy":fit_policy,"file_kind":format,"accept_matches":accept_matches,"general_skills":general_skills,"confirmed_skills":skill_list(skills)}),
+        ),
         Commands::Json => {
             let mut buf = String::new();
             io::stdin().read_to_string(&mut buf)?;
@@ -331,6 +381,9 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 None
             };
             let params = PackParams {
+                starter: None,
+                fit_policy: Default::default(),
+                general_skills: false,
                 job_id: job,
                 job: None,
                 general,
@@ -646,9 +699,8 @@ mod tests {
 
     #[test]
     fn render_format_infers_from_out_and_rejects_conflicts() {
-        let kind = |f: Option<&str>, o: Option<&str>| {
-            render_format(f, o.map(Path::new)).map(|k| json!(k))
-        };
+        let kind =
+            |f: Option<&str>, o: Option<&str>| render_format(f, o.map(Path::new)).map(|k| json!(k));
         assert_eq!(kind(None, None).unwrap(), json!("pdf"));
         assert_eq!(kind(None, Some("out/r.docx")).unwrap(), json!("docx"));
         assert_eq!(kind(None, Some("out/r.PDF")).unwrap(), json!("pdf"));

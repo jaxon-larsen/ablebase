@@ -201,7 +201,7 @@ pub fn selection_evidence(db: &Db, selection_id: &str) -> Result<EvidenceCatalog
                     .map(|list| {
                         list.iter()
                             .filter_map(|bullet| {
-                                let ref_id = format!("{}:{}", id, bullet.position);
+                                let ref_id = bullet.id.clone();
                                 if (exclude || bullet.exclude)
                                     && !included_set.contains(ref_id.as_str())
                                 {

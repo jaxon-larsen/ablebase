@@ -304,11 +304,13 @@ fn sparse_jd_keeps_skill_range_and_exclusions() {
     let skills = ids(&out.included.skills);
     let entities = ids(&out.included.entities);
 
-    assert_skill_range(&out);
-    // "cloud" wording should surface AWS even though the JD never names a skill.
     assert!(
-        skills.contains(SK_AWS),
-        "must include AWS for cloud JD: {skills:?}"
+        out.included.skills.is_empty(),
+        "accepting no matches must not expand the selection"
+    );
+    assert!(
+        !skills.contains(SK_AWS),
+        "cloud wording alone cannot confirm AWS"
     );
     assert!(
         !entities.contains(PROJ_CARD_SET),
@@ -393,7 +395,10 @@ fn general_ops_jd_stays_within_skill_bounds_without_fake_requireds() {
     );
 
     let out = pack_job(&db, "job/ops", 1.0, None).unwrap();
-    assert_skill_range(&out);
+    assert!(
+        out.included.skills.is_empty(),
+        "accepting no matches must not expand the selection"
+    );
     assert!(out.used_units <= out.budget_units + 0.01);
 }
 
@@ -466,7 +471,7 @@ fn one_page_general_includes_at_least_two_projects() {
         .collect();
     assert!(
         projects.len() >= 2,
-        "1-page general must include ≥2 projects, got {:?}; bullets {:?}",
+        "1-page general must include â‰¥2 projects, got {:?}; bullets {:?}",
         projects,
         out.included.bullets
     );

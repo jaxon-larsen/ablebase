@@ -1,4 +1,7 @@
 <script lang="ts">
+  import OutlineEditor from "$lib/components/OutlineEditor.svelte";
+  let revision=$state(0);
+  let modern=$state(false);
   import { page } from "$app/stores";
   import { save as saveDialog } from "@tauri-apps/plugin-dialog";
   import ResumeEvidence from "$lib/components/ResumeEvidence.svelte";
@@ -14,8 +17,6 @@
     renderSelection,
     resumeTitle,
     saveResume,
-    takeBuildWarnings,
-    readOmittedSkills,
     type DocxPreview,
     type DocumentBlock,
     type EvidencePatch,
@@ -132,9 +133,11 @@
   const otherFileKind = $derived<ResumeFileKind>(fileKind === "pdf" ? "docx" : "pdf");
   const documentMap = $derived(word?.document_map ?? result?.document_map);
   const renderedIds = $derived(documentMap ? new Set(documentMap.map((block) => block.id)) : null);
-  const editableBlocks = $derived(documentMap?.filter(({ kind }) =>
-    kind === "bullet" || kind === "entity" || kind === "skill",
-  ) ?? []);
+  // Composite entry lines contain organization and dates. Edit their individual
+  // fields in the outline. A repeated source shares one wording override.
+  const editableBlocks = $derived(Array.from(new Map(documentMap?.filter(({kind,id})=>
+    modern ? kind==="bullet" && id.includes(":") : kind==="bullet"||kind==="entity"||kind==="skill"
+  ).map(block=>[block.id,block])).values()));
 
   async function loadTitle(selection: ResumeSelection) {
     title = resumeTitle(selection, undefined);
@@ -157,13 +160,16 @@
         showEvidence = false;
         const selection = await api<ResumeSelection>("selection.get", { id: targetId });
         fileKind = selection.presentation.file_kind ?? "pdf";
-        buildWarnings = [
-          ...new Set([...takeBuildWarnings(targetId), ...(selection.score_snapshot?.warnings ?? [])]),
-        ];
-        omittedSkills = readOmittedSkills(targetId);
+        modern=!!(selection.presentation as {outline?:unknown}).outline;
         loadedSelectionId = targetId;
         void loadTitle(selection);
       }
+      const info=await api<{warnings:string[];report:{warnings?:string[];omitted_required_skills?:OmittedSkill[]}|null;selection:ResumeSelection}>("review.get",{id:targetId});
+      buildWarnings=Array.from(new Set([...info.warnings,...(info.report?.warnings??[])]));
+      omittedSkills=info.report?.omitted_required_skills??[];
+      modern=!!(info.selection.presentation as {outline?:unknown}).outline;
+      evidenceNotice="";
+      revision++;
       if (fileKind === "docx") {
         const preview = await previewDocx(targetId);
         word = preview;
@@ -174,7 +180,7 @@
       result = pdf;
       if (!evidenceNotice) {
         if (pdf.overflow_pages && pdf.overflow_pages > 0) {
-          evidenceNotice = `Resume overflows target by ${pdf.overflow_pages} ${pdf.overflow_pages === 1 ? "page" : "pages"}. Remove or shorten items in Choose evidence.`;
+          evidenceNotice = `Resume overflows target by ${pdf.overflow_pages} ${pdf.overflow_pages === 1 ? "page" : "pages"}. Use Fit to target or edit the outline.`;
         } else if (pdf.trimmed && pdf.trimmed.length > 0) {
           evidenceNotice = `Trimmed ${pdf.trimmed.length} lower-priority ${pdf.trimmed.length === 1 ? "item" : "items"} to fit the page target.`;
         }
@@ -302,9 +308,9 @@
       <button type="button" disabled={rendering || exporting} onclick={() => (showOptions = true)}>
         Draft options
       </button>
-      <button type="button" disabled={rendering || exporting} onclick={() => (showEvidence = true)}>
+      {#if !modern}<button type="button" disabled={rendering || exporting} onclick={() => (showEvidence = true)}>
         Choose evidence
-      </button>
+      </button>{/if}
       {#if documentMap && !rendering && !exporting && !renderError}
         <details class="save-menu" bind:open={saveMenuOpen}>
           <summary>Save as…</summary>
@@ -331,13 +337,15 @@
   {#if status}<p class="muted" role="status">{status}</p>{/if}
   {#if evidenceNotice}<p class="muted" role="status">{evidenceNotice}</p>{/if}
 
+  <div class="workspace">
+    <OutlineEditor {selectionId} {revision} onSaved={async()=>{await load()}}/>
   <section class="preview" aria-label="Resume preview">
     <div class="preview-bar">
       <span class="muted" role="status">
         {#if rendering}
           Updating preview…
         {:else if word && !renderError}
-          Word preview · Target {word.page_target} {word.page_target === 1 ? "page" : "pages"} · Word sets page breaks
+          Word preview · {word.page_target? "Target "+word.page_target+(word.page_target===1?" page":" pages"):"Unlimited length"} · Word sets page breaks
         {:else if result && !renderError}
           {result.page_count} {result.page_count === 1 ? "page" : "pages"}
         {/if}
@@ -360,6 +368,7 @@
       <iframe title="Resume preview" src={pdfUrl}></iframe>
     {/if}
   </section>
+  </div>
 </section>
 
 {#if showEvidence}
@@ -387,6 +396,9 @@
 {/if}
 
 <style>
+ .workspace {display:grid;gap:1rem;grid-template-columns:minmax(18rem, 23rem) minmax(0,1fr);align-items:start}
+ @media(max-width:880px){.workspace{grid-template-columns:1fr}}
+
   .editor {
     display: grid;
     gap: 0.8rem;

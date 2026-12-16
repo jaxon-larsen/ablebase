@@ -146,8 +146,22 @@ pub struct SkillSetHeadingParams {
     pub heading: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum FitPolicy {
+    #[default]
+    Warn,
+    Strict,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PackParams {
+    #[serde(default)]
+    pub starter: Option<String>,
+    #[serde(default)]
+    pub fit_policy: FitPolicy,
+    #[serde(default)]
+    pub general_skills: bool,
     #[serde(default)]
     pub job_id: Option<String>,
     /// Inline job to upsert atomically as part of the pack transaction (Desktop Build flow).
@@ -323,7 +337,7 @@ impl Command {
             "embed.enable" => Self::EmbedEnable,
             "embed.disable" => Self::EmbedDisable,
             "embed.delete" => Self::EmbedDelete,
-            "pack" => Self::Pack(parse_params(params)?),
+            "pack" | "resume.build" => Self::Pack(parse_params(params)?),
             "render" => Self::Render(parse_params(params)?),
             "site.export" => Self::SiteExport(parse_params(params)?),
             other => return Err(Error::UnknownCommand(other.into())),

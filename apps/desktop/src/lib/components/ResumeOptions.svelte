@@ -24,6 +24,7 @@
   let busy = $state(false);
   let error = $state("");
   let label = $state("");
+  let original = $state(false);
   let density = $state<Density>("standard");
   let educations = $state<EducationItem[]>([]);
   let gradDrafts = $state<Record<string, string>>({});
@@ -47,6 +48,7 @@
         api<{ items: EducationItem[] }>("entity.list", { kind: "education" }),
         api<{ render: { density: Density } }>("settings.get"),
       ]);
+      original = !("outline" in sel.presentation);
       label = sel.label ?? "";
       density = sel.presentation.density ?? settings.render.density;
       initialLabel = label;
@@ -184,6 +186,7 @@
         <input bind:value={label} disabled={busy} placeholder="Optional label" />
       </label>
 
+      {#if original}
       <label>
         <span>Layout density</span>
         <select bind:value={density} disabled={busy}>
@@ -193,6 +196,7 @@
         </select>
       </label>
 
+      {/if}
       {#if educations.length}
         <div class="edu-overrides">
           <h3>Graduation display (this resume only)</h3>

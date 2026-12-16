@@ -26,6 +26,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - name: Clippy
+        run: cargo clippy --workspace --all-features --all-targets -- -D warnings
       - name: Test workspace
         run: cargo test --workspace --all-features
       - name: Show disk space

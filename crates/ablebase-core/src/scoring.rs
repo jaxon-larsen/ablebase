@@ -17,16 +17,14 @@ fn normalize_map(raw: HashMap<String, f32>) -> BTreeMap<String, f32> {
     normalize_map_with_reference(raw, SCORE_REFERENCE)
 }
 
-/// Divide by `max(observed_max, reference)` so weak absolute evidence cannot become 1.0.
+/// Fixed half-saturation keeps scores comparable across candidate types.
 fn normalize_map_with_reference(
     raw: HashMap<String, f32>,
     reference: f32,
 ) -> BTreeMap<String, f32> {
-    let max = raw.values().cloned().fold(0.0_f32, f32::max);
-    let denom = max.max(reference).max(1e-6);
     raw.into_iter()
         .map(|(k, v)| {
-            let n = ((v / denom) * 1000.0).round() / 1000.0;
+            let n = ((v / (v + reference)) * 1000.0).round() / 1000.0;
             (k, if n == -0.0 { 0.0 } else { n })
         })
         .collect()
@@ -146,60 +144,63 @@ type GeneralSkillMeta = (i64, usize, i64, u8, String);
 fn score_general(db: &Db) -> Result<ScoreResult> {
     let mut entities: Vec<(String, EntityMeta)> = Vec::new();
     let mut entity_meta: HashMap<String, EntityMeta> = HashMap::new();
-    let mut bullet_owner_ids: HashSet<String> = HashSet::new();
 
-    let mut push_entity =
-        |id: String, sort_hint: i64, recency: (u8, String, String), renders_bullets: bool| {
-            entity_meta.insert(id.clone(), (sort_hint, recency.clone()));
-            if renders_bullets {
-                bullet_owner_ids.insert(id.clone());
-            }
-            entities.push((id, (sort_hint, recency)));
-        };
+    let mut push_entity = |id: String, sort_hint: i64, recency: (u8, String, String)| {
+        entity_meta.insert(id.clone(), (sort_hint, recency.clone()));
+        entities.push((id, (sort_hint, recency)));
+    };
 
     for e in db.list_experience()? {
         if !e.exclude {
             let rec = recency_rank_key(e.end_date.as_deref(), e.start_date.as_deref());
-            push_entity(e.id, e.sort_hint, rec, true);
+            push_entity(e.id, e.sort_hint, rec);
         }
     }
     for e in db.list_education()? {
         if !e.exclude {
             let rec = recency_rank_key(e.graduation.as_deref(), None);
-            push_entity(e.id, e.sort_hint, rec, false);
+            push_entity(e.id, e.sort_hint, rec);
         }
     }
     for p in db.list_projects()? {
         if !p.exclude {
             let rec = recency_rank_key(p.date.as_deref(), None);
-            push_entity(p.id, p.sort_hint, rec, true);
+            push_entity(p.id, p.sort_hint, rec);
         }
     }
     for a in db.list_awards()? {
         if !a.exclude {
             let rec = recency_rank_key(a.date.as_deref(), None);
-            push_entity(a.id, a.sort_hint, rec, false);
+            push_entity(a.id, a.sort_hint, rec);
         }
     }
     for c in db.list_certifications()? {
         if !c.exclude {
             let rec = recency_rank_key(c.date.as_deref(), None);
-            push_entity(c.id, c.sort_hint, rec, false);
+            push_entity(c.id, c.sort_hint, rec);
         }
     }
     for cls in db.list_classes()? {
         if !cls.exclude {
             let rec = recency_rank_key(cls.semester.as_deref(), None);
-            push_entity(cls.id, cls.sort_hint, rec, false);
+            push_entity(cls.id, cls.sort_hint, rec);
         }
     }
     for p in db.list_publications()? {
         if !p.exclude {
             let rec = recency_rank_key(p.date.as_deref(), None);
-            push_entity(p.id, p.sort_hint, rec, true);
+            push_entity(p.id, p.sort_hint, rec);
         }
     }
 
+    for e in db
+        .records()?
+        .into_iter()
+        .filter(|r| r.id.starts_with("custom/") && !r.excluded())
+    {
+        let rec = recency_rank_key(Some(e.date()), None);
+        push_entity(e.id, e.data["sort_hint"].as_i64().unwrap_or(0), rec);
+    }
     let active_evidence: HashSet<String> = entity_meta.keys().cloned().collect();
     let mut skill_link_counts: HashMap<String, usize> = HashMap::new();
     for link in db.list_entity_links(None)? {
@@ -239,16 +240,13 @@ fn score_general(db: &Db) -> Result<ScoreResult> {
     let mut project_bullets: Vec<(String, BulletMeta)> = Vec::new();
     let mut other_bullets: Vec<(String, BulletMeta)> = Vec::new();
     for b in db.list_bullets(None)? {
-        if b.exclude || !bullet_owner_ids.contains(&b.entity_id) {
+        if b.exclude {
             continue;
         }
         let Some((hint, rec)) = entity_meta.get(&b.entity_id) else {
             continue;
         };
-        let entry = (
-            format!("{}:{}", b.entity_id, b.position),
-            (*hint, rec.clone(), b.position),
-        );
+        let entry = (b.id.clone(), (*hint, rec.clone(), b.position));
         match crate::EntityKind::from_id(&b.entity_id).and_then(|k| k.section()) {
             Some("experience") => exp_bullets.push(entry),
             Some("projects") => project_bullets.push(entry),
@@ -344,13 +342,40 @@ fn active_entities(db: &Db) -> Result<Vec<ActiveEntity>> {
         let exclude = c.exclude;
         add(Entity::Class(c), exclude, None);
     }
+    let records = db.records()?;
+    let skills = records
+        .iter()
+        .filter(|e| e.preset == "skill" && !e.excluded())
+        .map(|e| (e.id.clone(), e.primary()))
+        .collect();
+    for e in records.iter().filter(|r| !r.excluded()) {
+        let extra = e.field_text(&skills);
+        if e.id.starts_with("custom/") {
+            out.push(ActiveEntity {
+                id: e.id.clone(),
+                text: format!(
+                    "{} {} {}",
+                    e.primary(),
+                    e.data["organization"].as_str().unwrap_or(""),
+                    extra
+                ),
+                bullet_prefix: Some(e.primary()),
+            });
+        } else if let Some(ent) = out.iter_mut().find(|a| a.id == e.id) {
+            if !extra.is_empty() {
+                ent.text.push(' ');
+                ent.text.push_str(&extra);
+            }
+            if !e.bullets.is_empty() && ent.bullet_prefix.is_none() {
+                ent.bullet_prefix = Some(e.primary());
+            }
+        }
+    }
     Ok(out)
 }
 
 /// Weight of auxiliary (keyword / notes) hits relative to a direct name match.
 const AUX_SCALE: f32 = 0.1;
-/// Bullets inherit a small share of their parent entity's lexical score (capped below one hit).
-const BULLET_INHERIT: f32 = 0.1;
 
 struct ScoreCtx<'a> {
     wanted: &'a HashMap<String, i32>,
@@ -381,14 +406,23 @@ fn score_entity_bullets(
     bullet_raw: &mut HashMap<String, f32>,
     bullet_own: &mut HashMap<String, f32>,
 ) -> Result<()> {
-    let inherited = (entity_score * BULLET_INHERIT).min(1.0);
-    for b in db.list_bullets(Some(entity_id))? {
-        if !b.exclude {
-            let key = format!("{}:{}", b.entity_id, b.position);
-            let own = score_text_fields(ctx, &b.text, 1.5);
-            bullet_own.insert(key.clone(), own);
-            bullet_raw.insert(key, own + inherited);
+    let mut best: Option<(String, f32)> = None;
+    for b in db
+        .list_bullets(Some(entity_id))?
+        .into_iter()
+        .filter(|b| !b.exclude)
+    {
+        let own = score_text_fields(ctx, &b.text, 1.0);
+        if best.as_ref().is_none_or(|(_, weight)| own > *weight) {
+            best = Some((b.id.clone(), own))
         }
+        bullet_own.insert(b.id.clone(), own);
+        bullet_raw.insert(b.id, own);
+    }
+    // An entry header is printed once. Credit only the strongest child for opening
+    // the entry, without summing the same term in the header and bullet.
+    if let Some((id, own)) = best {
+        bullet_raw.insert(id, own.max(entity_score));
     }
     Ok(())
 }
@@ -749,7 +783,7 @@ fn blend_with_embeddings(
         if let Some(prefix) = &ent.bullet_prefix {
             for b in db.list_bullets(Some(&ent.id)).map_err(db_err)? {
                 if !b.exclude {
-                    let key = format!("{}:{}", ent.id, b.position);
+                    let key = b.id.clone();
                     bullet_scores.entry(key.clone()).or_insert(0.0);
                     bullet_items.push((key, format!("{prefix} | {}", b.text)));
                 }
@@ -1136,7 +1170,7 @@ mod tests {
         let s = score_job(&db, "job/tech").unwrap();
         for id in ["skills/go", "skills/ai", "skills/r"] {
             assert!(
-                s.skill_scores[id] >= 0.99,
+                s.skill_scores[id] == 0.5,
                 "{id} should be a required hit: {s:?}"
             );
         }
@@ -1186,7 +1220,7 @@ mod tests {
             "{}",
             added.fit_summary
         );
-        assert!(added.skill_scores["skills/rust"] >= 0.99, "{added:?}");
+        assert!(added.skill_scores["skills/rust"] == 0.5, "{added:?}");
         assert_eq!(added.required_skills, rust);
 
         // Explicitly confirming the unresolved Go counts it at its passage weight.
@@ -1317,7 +1351,7 @@ mod tests {
             s.fit_summary
         );
         assert!(
-            s.skill_scores["skills/aws-iam"] >= 0.75,
+            s.skill_scores["skills/aws-iam"] == 0.5,
             "direct IAM→AWS IAM hit should score high: {:?}",
             s.skill_scores
         );
@@ -1860,7 +1894,7 @@ mod tests {
         );
         assert!(
             s.skill_scores["skills/aws"] > s.skill_scores["skills/aws-iam"]
-                && s.skill_scores["skills/aws"] >= 0.25,
+                && s.skill_scores["skills/aws"] >= 0.2,
             "'Amazon Web Services' should match 'AWS' as a direct name hit: {:?}",
             s.skill_scores
         );
@@ -1879,7 +1913,7 @@ mod tests {
     }
 
     #[test]
-    fn general_mode_prioritizes_well_backed_core_skills_and_skips_class_bullets() {
+    fn general_mode_prioritizes_well_backed_core_skills_and_scores_coursework() {
         let _env = crate::test_env::lexical_only_guard();
         let db = Db::open_in_memory().unwrap();
         let settings = LibrarySettings::preset("tech-starter").unwrap();
@@ -2012,8 +2046,8 @@ mod tests {
             s.skill_scores
         );
         assert!(
-            !s.bullet_scores.contains_key("classes/cs2600:0"),
-            "general scoring must omit non-rendered class bullets: {:?}",
+            s.bullet_scores["classes/cs2600:0"] > 0.,
+            "coursework is available to starters that opt in: {:?}",
             s.bullet_scores
         );
     }
@@ -2135,7 +2169,7 @@ mod tests {
         .unwrap();
 
         let one = score_job(&db, "job/one").unwrap();
-        assert_eq!(one.skill_scores["skills/ruby"], 1.0, "direct hit preserved");
+        assert_eq!(one.skill_scores["skills/ruby"], 0.5, "direct hit preserved");
         assert!(one.skill_scores["skills/python"] > 0.0);
         assert!(one.skill_scores["skills/python"] < one.skill_scores["skills/ruby"]);
         assert_eq!(one.engine, "local-heuristic");
@@ -2211,6 +2245,6 @@ mod tests {
         );
         assert_eq!(s.warnings.len(), 1, "{:?}", s.warnings);
         assert!(s.warnings[0].contains("onnxruntime not found"));
-        assert!(s.skill_scores["skills/python"] >= 0.99, "{s:?}");
+        assert!(s.skill_scores["skills/python"] == 0.5, "{s:?}");
     }
 }

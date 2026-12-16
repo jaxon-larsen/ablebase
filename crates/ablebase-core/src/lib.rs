@@ -1,4 +1,5 @@
 pub mod api;
+pub mod builder;
 pub mod command;
 pub mod config;
 pub mod db;
@@ -16,6 +17,7 @@ pub mod presentation;
 pub mod revision;
 pub mod scoring;
 pub mod site_export;
+pub mod store;
 #[doc(hidden)]
 pub mod test_env;
 pub mod timeutil;

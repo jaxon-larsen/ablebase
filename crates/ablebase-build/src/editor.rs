@@ -1,0 +1,348 @@
+//! Shared editor endpoints. All mutation paths run as one immediate transaction.
+use ablebase_core::{
+    builder::{self, required, Outline, Placement, Section},
+    store::new_id,
+    Db, Error, Result, Selection,
+};
+use builder::sync;
+use serde_json::{json, Value};
+
+fn parse<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T> {
+    serde_json::from_value(v.clone()).map_err(|e| Error::InvalidParams(e.to_string()))
+}
+fn outline(db: &Db, sel: &Selection) -> Result<Outline> {
+    if let Some(o) = &sel.presentation.outline {
+        return Ok(o.clone());
+    }
+    let mut o = builder::original(&db.get_settings()?, &sel.presentation);
+    o.fill(db, &sel.included, &sel.presentation)?;
+    Ok(o)
+}
+fn history(db: &Db, sel: &Selection, action: &str) -> Result<Value> {
+    let other = if action == "undo" { "redo" } else { "undo" };
+    let mut list = db.state(action, &sel.id)?.unwrap_or(json!([]));
+    let prior = list
+        .as_array_mut()
+        .and_then(Vec::pop)
+        .ok_or_else(|| Error::Conflict(format!("nothing to {action}")))?;
+    let mut other_list = db.state(other, &sel.id)?.unwrap_or(json!([]));
+    other_list
+        .as_array_mut()
+        .ok_or_else(|| Error::Internal("invalid history".into()))?
+        .push(json!(sel));
+    let next: Selection = parse(&prior)?;
+    if next.id != sel.id {
+        return Err(Error::Conflict("history mismatch".into()));
+    }
+    db.set_state(action, &sel.id, &list)?;
+    db.set_state(other, &sel.id, &other_list)?;
+    db.upsert_selection(next.clone())?;
+    Ok(json!(next))
+}
+fn measure(db: &Db, sel: &Selection) -> Result<usize> {
+    Ok(
+        ablebase_render::TypstPageOracle::new(db, &db.get_settings()?, sel)
+            .measure(&sel.included)?
+            .0,
+    )
+}
+fn refit(db: &Db, sel: &mut Selection, o: &mut Outline) -> Result<Value> {
+    let mut removed = vec![];
+    loop {
+        sel.presentation.outline = Some(o.clone());
+        let pages = measure(db, sel)?;
+        if sel.page_target == 0. || pages <= sel.page_target as usize {
+            return Ok(json!({"page_count":pages,"removed":removed,"outline":o}));
+        }
+        let score = |id: &str| {
+            let Some(snapshot) = sel.score_snapshot.as_ref() else {
+                return 0.;
+            };
+            ["bullet_scores", "entity_scores", "skill_scores"]
+                .iter()
+                .find_map(|k| snapshot[*k][id].as_f64())
+                .unwrap_or(0.)
+        };
+        let mut lowest = None;
+        let mut best = (i32::MAX, f64::INFINITY);
+        for (si, s) in o.sections.iter().enumerate().filter(|(_, s)| !s.hidden) {
+            for (pi, x) in s.placements.iter().enumerate().filter(|(_, x)| !x.manual) {
+                let candidate = x
+                    .bullets
+                    .iter()
+                    .enumerate()
+                    .min_by(|(_, a), (_, b)| score(a).total_cmp(&score(b)));
+                let rank = (s.priority, score(candidate.map_or(&x.source, |(_, id)| id)));
+                if rank <= best {
+                    lowest = Some((si, pi, candidate.map(|(index, _)| index)));
+                    best = rank;
+                }
+            }
+        }
+        let Some((si, pi, bullet)) = lowest else {
+            return Err(Error::Overflow {
+                pages,
+                target: sel.page_target as usize,
+                protected: sel
+                    .presentation
+                    .pinned_entities
+                    .iter()
+                    .chain(&sel.presentation.pinned_bullets)
+                    .cloned()
+                    .collect(),
+            });
+        };
+        let places = &mut o.sections[si].placements;
+        removed.push(if let Some(i) = bullet {
+            places[pi].bullets.remove(i)
+        } else {
+            places.remove(pi).source
+        });
+    }
+}
+pub fn handle(db: &Db, cmd: &str, p: &Value) -> Result<Value> {
+    let id = p["selection_id"]
+        .as_str()
+        .or_else(|| p["id"].as_str())
+        .unwrap_or("");
+    match cmd {
+        "entry.list" => return Ok(json!({"items":db.records()?})),
+        "preset.list" => {
+            return Ok(
+                json!({"starters":builder::STARTERS.iter().map(|(key,label,_,_)|{let(o,pages)=builder::starter(key).unwrap();json!({"id":key,"name":label,"outline":o,"pages":pages})}).collect::<Vec<_>>(),"styles":({let mut styles=builder::styles();styles.push(builder::original(&db.get_settings()?,&Default::default()).style);styles}),"saved":db.states("preset")?}),
+            )
+        }
+        "preset.save" => {
+            let mut saved = p.clone();
+            if let Some(obj) = saved.as_object_mut() {
+                obj.remove("selection_id");
+            }
+            let key = new_id();
+            required(p, "name")?;
+            match required(p, "kind")? {
+                "starter" => {
+                    let mut o: Outline = parse(&p["outline"])?;
+                    o.validate()?;
+                    for s in &mut o.sections {
+                        s.placements.clear();
+                        s.id = new_id()
+                    }
+                    saved =
+                        json!({"name":p["name"],"kind":"starter","outline":o,"pages":p["pages"]});
+                }
+                "style" => {
+                    let mut o = Outline {
+                        style: parse(&p["style"])?,
+                        ..Default::default()
+                    };
+                    o.validate()?;
+                    saved["style"]["name"] = p["name"].clone();
+                }
+                "entry" => {
+                    for f in saved["fields"]
+                        .as_array_mut()
+                        .ok_or_else(|| Error::InvalidParams("fields required".into()))?
+                    {
+                        f["value"] = Value::Null;
+                    }
+                }
+                _ => return Err(Error::InvalidParams("unknown preset type".into())),
+            }
+            saved["id"] = json!(key);
+            db.set_state("preset", &key, &saved)?;
+            return Ok(saved);
+        }
+        "preset.delete" => {
+            db.remove_state("preset", required(p, "id")?)?;
+            return Ok(json!({"deleted":true}));
+        }
+        "resume.list" => return Ok(json!({"items":db.list_selections()?})),
+        "history.exports" => {
+            return Ok(
+                json!({"items":db.states("export")?.into_iter().filter(|x|x["selection_id"]==id).collect::<Vec<_>>()}),
+            )
+        }
+        _ => {}
+    }
+    let created = match cmd {
+        "bullet.create" => Some(db.create_bullet(
+            required(p, "entity_id")?,
+            required(p, "text")?,
+            p["exclude"] == true,
+            p["exclude_from_portfolio"] == true,
+        )?),
+        "entry.create" | "entry.update" => Some(db.entry_write(p, cmd == "entry.create")?),
+        _ => None,
+    };
+    if let Some(key) = &created {
+        if !p["selection_id"].is_string() {
+            return Ok(json!({"id":key}));
+        }
+    }
+    let mut sel = db.get_selection(id)?;
+    let prior = sel.clone();
+    let mut o = outline(db, &sel)?;
+    match cmd {
+        "resume.get" | "review.get" => {
+            let mut warnings = sync(db, &mut sel, &o)?;
+            let mut report = db.state("report", id)?.unwrap_or(json!({}));
+            let mut required = Vec::new();
+            if let Some(list) = sel
+                .score_snapshot
+                .as_ref()
+                .and_then(|v| v["required_skills"].as_array())
+            {
+                for sid in list.iter().filter_map(Value::as_str) {
+                    if !sel.included.skills.iter().any(|k| k == sid) {
+                        required.push(sid.to_string())
+                    }
+                }
+            }
+            let settings = db.get_settings()?;
+            let omissions = required
+                .iter()
+                .filter_map(|id| {
+                    let skill = db.get_skill(id).ok()?;
+                    let heading = ablebase_core::presentation::resolve_skill_heading(
+                        &skill,
+                        &sel.presentation,
+                        &settings.presentation,
+                    );
+                    let reason = report["omitted_required_skills"]
+                        .as_array()
+                        .and_then(|a| a.iter().find(|r| r["id"] == id.as_str()))
+                        .and_then(|v| v["reason"].as_str())
+                        .unwrap_or("not_placed");
+                    Some(json!({"id":id,"name":skill.name,"heading":heading,"reason":reason}))
+                })
+                .collect::<Vec<_>>();
+            report["omitted_required_skills"] = json!(omissions);
+            let exports = db.states("export")?;
+            if let Some(last) = exports
+                .iter()
+                .filter(|v| v["selection_id"] == id)
+                .max_by_key(|v| v["time"].as_str())
+            {
+                if last["evidence"] != ablebase_render::evidence_digest(db, &prior)? {
+                    warnings.push("Library evidence has changed since the last export.".into())
+                }
+            }
+            return Ok(
+                json!({"selection":sel,"outline":o,"report":report,"warnings":warnings,"missing":required,"undo":db.state("undo",id)?.is_some_and(|v|v.as_array().is_some_and(|a|!a.is_empty())),"redo":db.state("redo",id)?.is_some_and(|v|v.as_array().is_some_and(|a|!a.is_empty()))}),
+            );
+        }
+        "history.undo" | "history.redo" => return history(db, &sel, &cmd[8..]),
+        "resume.duplicate" => {
+            sel.id = format!("selection/{}", new_id());
+            sel.label = Some(p["label"].as_str().unwrap_or("Copy").into());
+            sel.created_at.clear();
+            if let Some(outline) = sel.presentation.outline.as_mut() {
+                for s in &mut outline.sections {
+                    s.id = new_id();
+                    for x in &mut s.placements {
+                        x.id = new_id();
+                    }
+                }
+                let next = outline.clone();
+                sync(db, &mut sel, &next)?;
+            }
+            db.upsert_selection(sel.clone())?;
+            return Ok(json!(sel));
+        }
+        "resume.refit" => {
+            let preview = refit(db, &mut sel, &mut o)?;
+            if p["apply"] != true {
+                return Ok(preview);
+            }
+        }
+        "resume.update" => {
+            if let Some(v) = p.get("text") {
+                for (key, t) in v.as_object().ok_or_else(|| {
+                    Error::InvalidParams("text overrides must be an object".into())
+                })? {
+                    if let Some(text) = t.as_str().filter(|v| !v.trim().is_empty()) {
+                        sel.presentation.text.insert(key.clone(), text.into());
+                    } else {
+                        sel.presentation.text.remove(key);
+                    }
+                }
+            }
+            if let Some(v) = p.get("outline") {
+                o = parse(v)?
+            }
+            if let Some(v) = p["label"].as_str() {
+                sel.label = Some(v.into())
+            }
+            if let Some(v) = p["page_target"].as_u64() {
+                sel.page_target = v as f32;
+                o.unlimited = v == 0;
+            }
+            if p["restore_original"] == true {
+                sel.presentation.outline = None;
+                builder::save_draft(db, &mut sel, Some(&prior))?;
+                return Ok(json!(sel));
+            }
+        }
+        "section.add" => o.sections.push(parse::<Section>(&p["section"])?),
+        "section.remove" => {
+            let key = required(p, "section_id")?;
+            let pos = o
+                .sections
+                .iter()
+                .position(|s| s.id == key)
+                .ok_or_else(|| Error::NotFound(key.into()))?;
+            o.sections.remove(pos);
+        }
+        "section.update" => {
+            let next: Section = parse(&p["section"])?;
+            *o.sections
+                .iter_mut()
+                .find(|s| s.id == next.id)
+                .ok_or_else(|| Error::NotFound(next.id.clone()))? = next.clone()
+        }
+        "entry.create" | "entry.update" | "bullet.create" | "placement.add" => {
+            let s = o
+                .sections
+                .iter_mut()
+                .find(|s| p["section_id"] == s.id)
+                .ok_or_else(|| Error::NotFound("section".into()))?;
+            let source = if let Some(k) = created {
+                k
+            } else {
+                required(p, "source")?.into()
+            };
+            if cmd == "bullet.create" && p["placement_id"].is_string() {
+                let x = s
+                    .placements
+                    .iter_mut()
+                    .find(|x| x.id == p["placement_id"])
+                    .ok_or_else(|| Error::NotFound("placement".into()))?;
+                x.bullets.push(source);
+                x.manual = true;
+            } else {
+                s.placements.push(Placement {
+                    id: new_id(),
+                    source,
+                    manual: true,
+                    bullets: parse(p.get("bullets").unwrap_or(&json!([])))?,
+                    ..Default::default()
+                });
+            }
+        }
+        "placement.remove" => {
+            let key = required(p, "placement_id")?;
+            let s = o
+                .sections
+                .iter_mut()
+                .find(|s| s.placements.iter().any(|x| x.id == key))
+                .ok_or_else(|| Error::NotFound(key.into()))?;
+            s.placements.retain(|x| x.id != key);
+        }
+        _ => return Err(Error::UnknownCommand(cmd.into())),
+    }
+    o.validate()?;
+    let warnings = sync(db, &mut sel, &o)?;
+    sel.presentation.outline = Some(o);
+    builder::save_draft(db, &mut sel, Some(&prior))?;
+    Ok(json!({"selection":sel,"warnings":warnings}))
+}

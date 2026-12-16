@@ -41,7 +41,7 @@ Get-Content fixtures/demo/seed.jsonl | ForEach-Object {
   $_ | cargo run -q -p ablebase-cli -- json --db library.db
 }
 cargo run -q -p ablebase-cli -- match --job job/demo-data-engineer --db library.db
-cargo run -q -p ablebase-cli -- pack --job job/demo-data-engineer --accept-matches --db library.db
+cargo run -q -p ablebase-cli -- resume build --starter technical --fit-policy strict --pages 1 --job job/demo-data-engineer --accept-matches --db library.db
 cargo run -q -p ablebase-cli -- render --selection selection/job/demo-data-engineer --out output --db library.db
 ```
 
@@ -63,4 +63,4 @@ Ranking starts in lexical mode. Enable **Semantic ranking** in Desktop Settings 
 
 Rust workspace (`ablebase-core`, `ablebase-optimize`, `ablebase-render`, `ablebase-cli`, `apps/desktop`) · SQLite · Typst 0.15 · Tauri 2 + SvelteKit
 
-[Architecture & config](docs/architecture.md) · [Schema](docs/schema.md) · [Scoring](docs/scoring.md) · [Packer](docs/packer.md) · [CLI & JSON API](docs/cli.md) · [Potential upgrades](docs/upgrades.md)
+[Résumé builder](docs/builder.md) · [Architecture & config](docs/architecture.md) · [Schema](docs/schema.md) · [Scoring](docs/scoring.md) · [Packer](docs/packer.md) · [CLI & JSON API](docs/cli.md) · [Potential upgrades](docs/upgrades.md)

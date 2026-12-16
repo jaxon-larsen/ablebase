@@ -9,7 +9,7 @@
 
   const tags = { title: "h2", heading: "h3", contact: "p", entry: "p", detail: "p", body: "p", bullet: "p" } as const;
   const editableIds = $derived(new Set(preview.document_map.filter((block) =>
-    block.kind === "bullet" || block.kind === "entity" || block.kind === "skill",
+    preview.style ? block.kind === "bullet" && block.id.includes(":") : block.kind === "bullet" || block.kind === "entity" || block.kind === "skill",
   ).map((block) => block.id)));
 </script>
 
@@ -19,11 +19,20 @@
   class:spacious={preview.density === "spacious"}
   class:serif={preview.font_preset === "serif"}
   style:--word-accent={preview.accent_color}
+  class:custom={!!preview.style}
+  class:centered={preview.style?.centered}
+  class:ruled={preview.style?.rule}
+  style:--word-margin={preview.style?.margin+"pt"}
+  style:--word-body={preview.style?.size+"pt"}
+  style:--word-name={preview.style?.name_size+"pt"}
+  style:--word-gap={preview.style?.gap+"pt"}
+  style:--word-leading={preview.style?.leading+"pt"}
+  style:--word-indent={preview.style?.indent+"pt"}
   aria-label="Word resume content"
 >
   {#each preview.paragraphs as paragraph}
     <svelte:element this={tags[paragraph.kind]} class={'word-' + paragraph.kind}>
-      {#if paragraph.kind === "bullet"}<span class="bullet-mark" aria-hidden="true">•</span>{/if}{#each paragraph.runs as run}{#if run.block_id && editableIds.has(run.block_id)}{@const id = run.block_id}<button type="button" class="word-edit" {disabled} onclick={() => onEdit(id)} title="Edit text">{run.text}</button>{:else if run.href}<a href={run.href} target="_blank" rel="noreferrer">{run.text}</a>{:else}<span class="word-run">{run.text}</span>{/if}{/each}
+      {#if paragraph.kind === "bullet"}<span class="bullet-mark" aria-hidden="true">{preview.style?.marker??"•"}</span>{/if}{#each paragraph.runs as run}{#if run.block_id && editableIds.has(run.block_id)}{@const id = run.block_id}<button type="button" class="word-edit" {disabled} onclick={() => onEdit(id)} title="Edit text">{run.text}</button>{:else if run.href}<a href={run.href} target="_blank" rel="noreferrer">{run.text}</a>{:else if paragraph.kind==="entry" && run.text.includes("\t")}<span class="dated"><span>{run.text.split("\t")[0]}</span><span>{run.text.split("\t")[1]}</span></span>{:else}<span class="word-run">{run.text}</span>{/if}{/each}
     </svelte:element>
   {/each}
 </article>
@@ -55,6 +64,15 @@
   .word :global(.word-bullet) { position: relative; padding-left: 0.9rem; }
   .bullet-mark { position: absolute; left: 0.18rem; }
 
+  .word.custom {padding:var(--word-margin);font-size:var(--word-body);--paragraph-gap:var(--word-leading)}
+  .word.custom :global(.word-title) {font-size:var(--word-name)}
+  .word.custom :global(.word-heading) {color:var(--word-accent);margin-top:var(--word-gap);font-size:1.1em}
+  .word.custom :global(.word-bullet) {padding-left:calc(var(--word-indent) + .8em)}
+  .word.custom .bullet-mark {left:var(--word-indent)}
+  .word.centered :global(.word-title), .word.centered :global(.word-contact) {text-align:center}
+  .word.ruled :global(.word-heading) {border-bottom:1px solid var(--word-accent)}
+  .dated {display:flex;justify-content:space-between;gap:10pt}
+  .dated span:last-child {white-space:nowrap;font-weight:400}
   .word-run,
   .word-edit {
     white-space: pre-wrap;

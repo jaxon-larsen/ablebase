@@ -1,5 +1,7 @@
 # System Architecture & Configuration
 
+The [builder](builder.md) stores an outline in each selection. The editor and CLI share `ablebase-build` commands. `ablebase-core` owns entries, presets and composition rules. `ablebase-render` resolves the visible placements into document blocks shared by PDF and Word.
+
 Ablebase is a **local evidence library** and **tailored resume builder**:
 
 - **Library (`ablebase-core`):** SQLite-backed evidence store (`profile`, `experience`, `education`, `project`, `skill`, `award`, `certification`, `class`, `publication`, `bullet`, `entity_link`), zip interchange (`library.export` / `library.import`), and public portfolio snapshot export (`site.export`).
@@ -9,7 +11,7 @@ Ablebase is a **local evidence library** and **tailored resume builder**:
 - **Matching (`ablebase-core::matching`):** One word-boundary matcher; skill `aliases` / `case_sensitive` / `needs_context` flags; the `match` proposal and `resolve_confirmed_skills` that every build goes through ([scoring.md](scoring.md#matching)).
 - **Scoring (`ablebase-core`):** Keyword tiers over the confirmed skill set, with opt-in local MiniLM for evidence ranking. Enabled semantic ranking falls back to lexical scoring with a visible warning if the local model cannot load. Settings own stop terms, model choice, and sparse blend ([scoring.md](scoring.md)).
 - **Packer (`ablebase-optimize`):** Calibrated greedy page-budget selection (`pack_greedy`) plus closed-loop selection fitting (`pack_and_fit` / `fit_selection_with_oracle`) over an abstract `PageOracle` seam; eligibility gates always apply ([packer.md](packer.md)).
-- **Render (`ablebase-render`):** Builds a format-neutral `ResumeDocument` once (`document`), then sinks to Typst PDF/SVG (`typst`) and OOXML DOCX (`docx`); `fit` provides `TypstPageOracle` page measurement plus structural render-time overflow trimming (`--no-trim`), and `output` owns public render entry points. Word determines DOCX pagination. Does not invent content (e.g. GPA scale).
+- **Render (`ablebase-render`):** Builds a format-neutral `ResumeDocument` once (`document`), then sinks to Typst PDF/SVG (`typst`) and OOXML DOCX (`docx`); `fit` provides `TypstPageOracle` page measurement and optional strict overflow checks (`--no-trim`), and `output` owns public render entry points. Word determines DOCX pagination. Does not invent content (e.g. GPA scale).
 - **Automation (`ablebase-cli`):** JSON stdin/stdout API plus thin subcommand wrappers ([cli.md](cli.md)).
 - **Desktop (`apps/desktop`):** Tauri 2 + SvelteKit shell calling the same engine.
 - **Seams:** Content → library vocabulary → job → ranking policy → eligibility rules → selection → presentation → render. Keep concerns on the right seam.
@@ -43,11 +45,11 @@ flowchart TB
 
 ## Resume Data Flow
 
-1. Provide a job description for a tailored resume or use general mode without one. In Desktop, choose **Comprehensive** for a general resume with a target of two to ten pages. In the CLI, use `pack --general`.
-2. `score` ranks bullets, entities, and skills (hybrid MiniLM when available, otherwise lexical fallback; `entity_link` gates skills under `rules.require_evidence` in tailored mode and acts as a ranking signal in general mode).
-3. `pack` fills the calibrated block budget into a `selection` ([packer.md](packer.md)); PDF builds run a bounded closed-loop Typst fit pass.
-4. Optional curation updates inclusion (`selection.patch`), wording/headings (`resume.edit` with scope `once` or `library` + `confirm_library`), or rule checks (`validate`).
-5. Export to PDF or DOCX. PDF uses Typst geometry to trim overflow (`--no-trim` fails on overflow) and records SHA-256 hashes. DOCX includes the chosen evidence and uses the page target as a packing budget.
+1. Choose a starter and a page target. Zero gives an unlimited CV.
+2. Add an optional job description and confirm the skills to use.
+3. Review the proposed outline. Change sections, sources, wording and design.
+4. Preview the PDF and review proposed removals before applying a fit.
+5. Export PDF or Word. Export preserves the draft. Strict PDF validation rejects overflow, and Word controls pagination.
 
 ## Skillsbase Cutover
 
@@ -55,7 +57,7 @@ Ablebase owns the local skills and evidence library, resume tailoring and editin
 
 - **Portfolio handoff.** **Settings → Export library…** saves a local portfolio JSON file. `ablebase export-site --out <site-root>` writes the same data to `src/data/ablebase.json` in the consumer checkout. Evidence records and bullets have independent controls for resume selection and portfolio visibility. The site builds its portfolio index and per-entity pages from the exported profile, entities, and relationships. Preserve the shape and stable entity identifiers that the site uses for links. The consumer owns the static site build, deployment, and the resume PDFs it publishes. [Ablebase exporter](../crates/ablebase-core/src/site_export.rs) · [Reference portfolio](https://jaxon-larsen.github.io/portfolio/)
 - **Private application workflow.** A separate companion and its agents own job discovery, queue state, approvals, and submission tracking. They use Ablebase’s CLI and JSON API to read evidence, create or edit drafts, and render resume files. [Automation loop](cli.md#automation-loop)
-- **Comprehensive resume.** General scoring uses library priorities and the chosen page target. The desktop target defaults to four pages. The draft uses the usual evidence editor and PDF or DOCX export.
+- **Comprehensive resume.** General scoring uses library priorities and the chosen page target. The Comprehensive starter defaults to unlimited length. The draft uses the usual evidence editor and PDF or DOCX export.
 
 <a id="host-db-discovery"></a>
 ## Configuration & Host Discovery

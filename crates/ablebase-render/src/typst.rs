@@ -463,7 +463,10 @@ pub fn emit_typst(doc: &ResumeDocument) -> String {
         margin_x = layout.margin_x,
         margin_y = layout.margin_y,
         font_stack = layout.font_stack,
-        accent = layout.accent,
+        accent = doc
+            .style
+            .as_ref()
+            .map_or(layout.accent.as_str(), |s| s.color.as_str()),
     );
     out.push_str(
         r##"#show link: it => {
@@ -542,6 +545,84 @@ pub fn emit_typst(doc: &ResumeDocument) -> String {
 "##,
     );
 
+    if let Some(s) = &doc.style {
+        use std::fmt::Write;
+        let font = if s.serif {
+            "Libertinus Serif"
+        } else {
+            "Liberation Sans"
+        };
+        let _ = writeln!(
+            out,
+            r#"#set page(margin: {}pt)
+#set text(font: "{font}", size: {}pt)
+#set par(leading: {}pt, spacing: {}pt)
+#set list(marker: [{}], indent: {}pt)
+#let accent = rgb("{}")"#,
+            s.margin, s.size, s.leading, s.leading, s.marker, s.indent, s.color
+        );
+        let align = if s.centered { "center" } else { "left" };
+        let name = escape_typst(&doc.header.display_name);
+        let links = doc
+            .header
+            .links
+            .iter()
+            .map(|(label, url)| typst_link(url, label))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let contact = contact_line(&doc.header);
+        let _ = writeln!(
+            out,
+            r#"#align({align})[#text(size: {}pt,weight: "bold")[{name}]
+#v(4pt, weak: false)
+{contact} {links}]"#,
+            s.name_size
+        );
+        for b in &doc.document_map {
+            let t = escape_typst(&b.text);
+            let id = escape_typst_string(&b.id);
+            let target = format!(r#"#block-link("{id}", [{t}])"#);
+            let line = match b.kind.as_str() {
+                "header" => continue,
+                "section" => format!(
+                    r#"#v({}pt,weak: true) #block(width: 100%,sticky: true,above: 0pt,below: 4pt)[#text(fill: accent,weight: "bold",size: {}pt)[{t}]{}]"#,
+                    s.gap,
+                    s.size + 1.,
+                    if s.rule {
+                        "#v(2pt) #line(length: 100%,stroke: 0.5pt + accent)"
+                    } else {
+                        ""
+                    }
+                ),
+                "entity" => {
+                    let (label, date) = b.text.rsplit_once('\t').unwrap_or((&b.text, ""));
+                    let (name, details) = label.split_once(" · ").unwrap_or((label, ""));
+                    let name = escape_typst(name);
+                    let detail = if details.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {}", escape_typst(details))
+                    };
+                    let title = format!(r#"#block-link("{id}", [#strong[{name}]{detail}])"#);
+                    let row = if date.is_empty() {
+                        title
+                    } else {
+                        let date = escape_typst(date);
+                        format!(
+                            r#"#grid(columns: (1fr,auto),column-gutter: 9pt,[{title}],[#text(fill: accent)[{date}]])"#
+                        )
+                    };
+                    format!("#block(width: 100%,above: 6pt,below: 3pt)[{row}]")
+                }
+                "bullet" => format!("#list([{target}])"),
+                "link" => typst_link(&b.text, &b.text),
+                "detail" => format!("#emph[{t}]"),
+                _ => target,
+            };
+            let _ = writeln!(out, "{line}\n");
+        }
+        return out;
+    }
     let name = escape_typst(&doc.header.display_name.to_uppercase());
     let contact = contact_line(&doc.header);
     let links = doc

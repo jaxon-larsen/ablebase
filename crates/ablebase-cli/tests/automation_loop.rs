@@ -35,7 +35,7 @@ fn update_library_then_rebuild_resume() {
     // Update library: add a skill an agent would upsert mid-loop.
     handle(
         &mut app,
-        r#"{"schema_version":1,"command":"entity.upsert","params":{"kind":"skill","entity":{"id":"skills/languages/sql","name":"SQL","category":"languages","keywords":["sql","postgresql"],"tags":[]}}}"#,
+        r#"{"schema_version":2,"command":"entity.upsert","params":{"kind":"skill","entity":{"id":"skills/languages/sql","name":"SQL","category":"languages","keywords":["sql","postgresql"],"tags":[]}}}"#,
     );
 
     let pack = ablebase_optimize::pack_job(&app.db, "job/demo-data-engineer", 1.0, None)
@@ -63,7 +63,7 @@ fn update_library_then_rebuild_resume() {
 
     let listed = app
         .handle(Request {
-            schema_version: 1,
+            schema_version: 2,
             id: None,
             command: "entity.get".into(),
             params: serde_json::json!({
@@ -83,7 +83,7 @@ fn call(
     ablebase_build::handle_request(
         app,
         Request {
-            schema_version: 1,
+            schema_version: 2,
             id: None,
             command: command.into(),
             params,
@@ -177,7 +177,7 @@ fn match_confirm_pack_persists_confirmed_skills() {
     let scores: ablebase_core::ScoreResult =
         serde_json::from_value(sel.score_snapshot.clone().unwrap()).unwrap();
     assert!(
-        scores.skill_scores["skills/languages/rust"] >= 0.99,
+        scores.skill_scores["skills/languages/rust"] == 0.5,
         "{scores:?}"
     );
     assert!(scores
@@ -196,9 +196,7 @@ fn match_confirm_pack_persists_confirmed_skills() {
     .expect("score edited");
     assert!(
         scored["skill_scores"]["skills/languages/rust"]
-            .as_f64()
-            .unwrap()
-            >= 0.99
+            == scores.skill_scores["skills/languages/rust"]
     );
 
     // Unknown ids fail loudly instead of being dropped.
@@ -335,7 +333,7 @@ fn job_load_accepts_field_aliases() {
 }
 
 #[test]
-fn manually_added_bullet_survives_reopen_and_page_trimming() {
+fn manual_edits_survive_reopen_and_overflow_without_silent_trimming() {
     std::env::set_var("ABLEBASE_LEXICAL_ONLY", "1");
     let out = tempdir().expect("tempdir");
     let db_path = out.path().join("library.db");
@@ -362,7 +360,7 @@ fn manually_added_bullet_survives_reopen_and_page_trimming() {
     app.db.upsert_selection(selection).expect("store selection");
 
     let patch = Request {
-        schema_version: 1,
+        schema_version: 2,
         id: None,
         command: "selection.patch".into(),
         params: json!({
@@ -378,12 +376,16 @@ fn manually_added_bullet_survives_reopen_and_page_trimming() {
     let reopened = App::open(Some(&db_path)).expect("reopen library");
     let rendered = ablebase_render::render_selection(&reopened.db, selection_id, out.path())
         .expect("render reopened selection");
-    assert_eq!(rendered.page_count, 1);
+    assert!(rendered.page_count > 1 && rendered.overflow_pages > 0 && rendered.trimmed.is_empty());
+    assert!(rendered
+        .document_map
+        .iter()
+        .any(|block| block.id == oversized));
     assert!(rendered.document_map.iter().any(|block| block.id == added));
     assert!(rendered
         .document_map
         .iter()
-        .all(|block| block.id != removed && block.id != oversized));
+        .all(|block| block.id != removed));
     assert!(
         reopened.db.get_bullet(removed).is_ok(),
         "library evidence remains"

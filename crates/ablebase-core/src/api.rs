@@ -6,8 +6,8 @@ use serde_json::{json, Value};
 use crate::command::{
     Command, EntityGetParams, EntityListParams, EntityUpsertParams, IdParams, JobIdParams,
     JobLoadParams, JobUpsertParams, LibraryExportParams, LibraryImportParams, LinkDeleteParams,
-    LinkListParams, LinkUpsertParams, LinksCheckParams, ResumeEditParams, RevisionListParams, RevisionRevertParams, ScoreParams, SettingsPresetParams,
-    SkillSetHeadingParams, ValidateParams,
+    LinkListParams, LinkUpsertParams, LinksCheckParams, ResumeEditParams, RevisionListParams,
+    RevisionRevertParams, ScoreParams, SettingsPresetParams, SkillSetHeadingParams, ValidateParams,
 };
 use crate::config::Config;
 use crate::db::Db;
@@ -15,7 +15,7 @@ use crate::error::{Error, Result};
 use crate::models::*;
 use crate::scoring;
 
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 #[derive(Debug, Deserialize)]
 pub struct Request {
@@ -186,8 +186,7 @@ impl App {
 
     fn selection_evidence(&self, params: IdParams) -> Result<Value> {
         Ok(serde_json::to_value(crate::evidence::selection_evidence(
-            &self.db,
-            &params.id,
+            &self.db, &params.id,
         )?)?)
     }
 
@@ -345,11 +344,9 @@ impl App {
     }
 
     fn link_delete(&self, params: LinkDeleteParams) -> Result<Value> {
-        let deleted = self.db.delete_entity_link(
-            &params.from_id,
-            &params.to_id,
-            params.rel.as_deref(),
-        )?;
+        let deleted =
+            self.db
+                .delete_entity_link(&params.from_id, &params.to_id, params.rel.as_deref())?;
         Ok(json!({ "deleted": deleted }))
     }
 
@@ -397,6 +394,11 @@ impl App {
                 Some(id) if !id.is_empty() => self.db.snapshot_entity_json(kind, id)?,
                 _ => None,
             };
+            if let Some(id) = target_id_hint.as_deref() {
+                if old_json.is_none() && self.db.is_retired(id)? {
+                    return Err(Error::Conflict(format!("retired identity: {id}")));
+                }
+            }
             let id = self.db.upsert_entity_from_value(kind, entity)?;
             if let Some(old) = old_json {
                 let new_json = self.db.snapshot_entity_json(kind, &id)?;
@@ -758,7 +760,7 @@ impl App {
 
         self.db.with_immediate_tx(|| {
             let mut sel = self.db.get_selection(selection_id)?;
-
+            let prior = sel.clone();
             match scope {
                 "once" => {
                     apply_once_edit(
@@ -769,7 +771,7 @@ impl App {
                         text.as_deref(),
                         params.value.as_ref(),
                     )?;
-                    self.db.upsert_selection(sel.clone())?;
+                    crate::builder::save_draft(&self.db, &mut sel, Some(&prior))?;
                 }
                 "library" => {
                     if !params.confirm_library {
@@ -796,7 +798,7 @@ impl App {
                     })?;
                     // Clear conflicting one-time text override
                     sel.presentation.text.remove(target);
-                    self.db.upsert_selection(sel.clone())?;
+                    crate::builder::save_draft(&self.db, &mut sel, Some(&prior))?;
                 }
                 other => {
                     return Err(Error::InvalidParams(format!(
@@ -1345,6 +1347,7 @@ mod tests {
 
         // Replace import keeps library_revision intact and can be reverted without double-logging
         let new_bundle = crate::interchange::LibraryBundle {
+            extensions: Default::default(),
             format_version: 1,
             profile: None,
             experience: vec![],

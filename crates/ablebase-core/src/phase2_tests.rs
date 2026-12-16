@@ -362,7 +362,10 @@ fn library_repair_migrates_retired_devops_category_map_to_skill_overrides() {
     let changes = repaired["settings_changes"].as_array().unwrap();
     assert_eq!(changes.len(), 1, "{repaired}");
     let note = changes[0].as_str().unwrap();
-    assert!(note.contains("Tools") && note.contains("skills/devops/ci-cd"), "{note}");
+    assert!(
+        note.contains("Tools") && note.contains("skills/devops/ci-cd"),
+        "{note}"
+    );
 
     // A second repair has nothing left to do.
     let again = call(&mut app, "library.repair", json!({})).unwrap();
@@ -408,7 +411,10 @@ fn library_repair_warns_when_devops_heading_is_missing() {
     let warnings = repaired["warnings"].as_array().unwrap();
     assert_eq!(warnings.len(), 1, "{repaired}");
     let w = warnings[0].as_str().unwrap();
-    assert!(w.contains("Ops Stuff") && w.contains("skills/devops/ci-cd"), "{w}");
+    assert!(
+        w.contains("Ops Stuff") && w.contains("skills/devops/ci-cd"),
+        "{w}"
+    );
     assert_eq!(repaired["settings_changes"].as_array().unwrap().len(), 1);
 
     let settings = app.db.get_settings().unwrap();
@@ -1131,9 +1137,11 @@ fn id_migrate_backups(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 fn count_skill(path: &std::path::Path, id: &str) -> i64 {
     rusqlite::Connection::open(path)
         .unwrap()
-        .query_row("SELECT COUNT(1) FROM skill WHERE id = ?1", [id], |r| {
-            r.get(0)
-        })
+        .query_row(
+            "SELECT COUNT(1) FROM entry WHERE preset='skill' AND id = ?1",
+            [id],
+            |r| r.get(0),
+        )
         .unwrap()
 }
 

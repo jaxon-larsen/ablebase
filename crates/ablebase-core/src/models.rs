@@ -441,6 +441,8 @@ impl Included {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PresentationOverrides {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<crate::builder::Outline>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub density: Option<Density>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_kind: Option<ResumeFileKind>,

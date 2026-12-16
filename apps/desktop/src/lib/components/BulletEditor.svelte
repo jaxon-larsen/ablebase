@@ -48,19 +48,7 @@
     busy = true;
     error = "";
     try {
-      const position = bullets.length;
-      const id = `${entityId}:${position}`;
-      await api("entity.upsert", {
-        kind: "bullet",
-        entity: {
-          id,
-          entity_id: entityId,
-          entity_kind: entityKind,
-          position,
-          text,
-          ...draftVisibility,
-        },
-      });
+      await api("bullet.create", { entity_id: entityId, text, ...draftVisibility });
       draft = "";
       draftVisibility = { exclude: false, exclude_from_portfolio: false };
       await reload();

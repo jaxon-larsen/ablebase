@@ -1,7 +1,5 @@
 //! Typst PDF page measurement oracle and render-time overflow bullet trimmer.
 
-use std::collections::HashSet;
-
 use ablebase_core::error::{Error, Result};
 use ablebase_core::models::{
     Density, Included, LibrarySettings, PresentationOverrides, Profile, Selection,
@@ -90,72 +88,6 @@ pub(crate) fn compile_included_metrics(
     let source = emit_typst(&doc_model);
     let compiled = compile_doc(&source, ctx.target_pages, ctx.margin_y_pt, emit_outputs)?;
     Ok((compiled, doc_model.document_map))
-}
-
-pub(crate) fn binary_search_fit_bullets(
-    ctx: &FitContext<'_>,
-    base_included: &Included,
-    pinned_bullets: &[String],
-    max_compiles: usize,
-) -> (Included, Vec<String>) {
-    let pinned_set: HashSet<&str> = pinned_bullets.iter().map(String::as_str).collect();
-    let mut kept_pinned = Vec::new();
-    let mut trimmable = Vec::new();
-    for b in &base_included.bullets {
-        if pinned_set.contains(b.as_str()) {
-            kept_pinned.push(b.clone());
-        } else {
-            trimmable.push(b.clone());
-        }
-    }
-    if trimmable.is_empty() {
-        return (base_included.clone(), Vec::new());
-    }
-
-    let make_candidate = |keep_count: usize| -> Included {
-        let keep_set: HashSet<&str> = trimmable
-            .iter()
-            .take(keep_count)
-            .map(String::as_str)
-            .chain(kept_pinned.iter().map(String::as_str))
-            .collect();
-        let mut inc = base_included.clone();
-        inc.bullets.retain(|b| keep_set.contains(b.as_str()));
-        inc.prune_orphaned_parents();
-        inc
-    };
-
-    let mut lo = 0usize;
-    let mut hi = trimmable.len();
-    let mut best = 0usize;
-    let mut compiles = 0usize;
-
-    while lo <= hi && compiles < max_compiles {
-        let mid = lo + (hi - lo) / 2;
-        if mid == trimmable.len() {
-            if hi == 0 {
-                break;
-            }
-            hi = mid.saturating_sub(1);
-            continue;
-        }
-        let candidate = make_candidate(mid);
-        compiles += 1;
-        let fits = compile_included_metrics(ctx, &candidate, false)
-            .is_ok_and(|(doc, _)| doc.page_count <= ctx.target_pages);
-        if fits {
-            best = mid;
-            lo = mid + 1;
-        } else {
-            if mid == 0 {
-                break;
-            }
-            hi = mid - 1;
-        }
-    }
-
-    let trimmed = trimmable[best..].to_vec();
-    (make_candidate(best), trimmed)
 }
 
 pub(crate) fn map_validation_render(err: Error) -> Error {

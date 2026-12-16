@@ -1,5 +1,7 @@
 # Scoring Spec
 
+A low-fit job may use general ranking. Automatic skills still stay inside the confirmed set, including an empty set, unless the user explicitly enables general skills. Scoring uses linked library text and visible output uses draft overrides.
+
 Deterministic, no-LLM relevance scoring of library evidence against a job description (JD).
 
 - **Hybrid engine (`hybrid-all-MiniLM-L6-v2-q`):** blends always-on lexical/alias scoring with quantized `all-MiniLM-L6-v2` (INT8 ONNX via `fastembed`) CPU embeddings. Embeddings only rank evidence after confirm; matching stays lexical.
@@ -90,10 +92,10 @@ For each scorable entity (`experience`, `project`, `education`, `award`, `certif
 
 - **Entity text** = title/name (+ `organization`/`code`/institution/degree/minor/venue/coauthors/semester/issuer/notes where present) + keywords
 - **Entity raw** = `Σ(matched JD term weights in entity text)` (no tier bonus, no recency nudge)
-- **Bullet raw** = `1.5 × Σ(weights of terms in bullet)` + `min(0.1 × entity_raw, 1.0)` inheritance from the parent entity
+- **Bullet raw** uses the same term weights as entries. The strongest child receives the greater of its own and the parent score once.
 - **Skill raw** = a confirmed (direct) skill uses its passage weight (`4` / `2` / `1`; see [Confirmation and fit](#confirmation)) + `0.1 × (keyword-weight sum + 0.25 × notes-weight sum)` for auxiliary hits. Direct hits always outrank pure aux hits before normalization.
 
-Normalize bullet, entity, and skill scores independently by dividing by `max(observed_max, required-passage weight)` (reference = 4), rounded to 3 decimal places — so a lone weak keyword hit cannot become `1.0`. Sparse JDs then blend non-direct skills toward general-mode ranking via `sparse_blend_pct`.
+Apply the same scale to each lexical score, `raw / (raw + 4)`, rounded to three decimals. A score of 0.5 represents four points regardless of the other candidates in the library.
 
 ## Hybrid Blend
 
@@ -121,7 +123,7 @@ ScoreResult {
   embedding_model?: string
   embedding_checksum?: string   // SHA-256 hex of model weights when embeddings ran
   schema_version: <api schema>
-  bullet_scores: map bullet_ref -> f32   // "entity_id:position"
+  bullet_scores: map bullet_ref -> f32   // "parent:uuid"
   entity_scores: map entity_id -> f32
   skill_scores: map skill_id -> f32
   required_skills: sorted unique confirmed skill IDs at required weight (incl. hand-added)

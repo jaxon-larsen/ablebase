@@ -9,10 +9,7 @@
     libraryInfo,
     matchJob,
     resumeTitle,
-    stashBuildWarnings,
-    stashOmittedSkills,
     upsertJob,
-    type Density,
     type Job,
     type MatchItem,
     type MatchProposal,
@@ -22,19 +19,20 @@
   } from "$lib/api";
   import { newEntityId } from "$lib/slug";
 
-  let mode = $state<"job" | "general">("job");
+  type Starter = {id:string;name:string;pages:number;outline:{sections:{title:string}[];style:{name:string;color:string}}};
+  let starters=$state<Starter[]>([]);
+  let starter=$state("professional");
+  let strictFit=$state(false);
+  let generalSkills=$state(false);
+  let pageTarget=$state(1);
+  let jd = $state("");
+  let mode = $derived<"job"|"general">(jd.trim()?"job":"general");
   let title = $state("");
   let company = $state("");
   let name = $state("");
-  let jd = $state("");
-  let layout = $state<Density>("standard");
-  let hasSpaciousDefault = $state(false);
   let hasLibraryRules = $state(false);
   let libraryEnforceRules = $state(false);
   let enforceRules = $state({ job: true, general: false });
-  let pageTargets = $state({ job: 1, general: 4 });
-  const tailoredPageOptions = [1, 2];
-  const comprehensivePageOptions = [2, 3, 4, 5, 6, 7, 8, 9, 10];
   let fileKind = $state<ResumeFileKind>("pdf");
   const fileKinds: ResumeFileKind[] = ["pdf", "docx"];
   let busy = $state(false);
@@ -71,10 +69,9 @@
 
   onMount(() => {
     void loadSaved();
+    void api<{starters:Starter[];saved:(Starter & {kind:string})[]}>("preset.list").then(r=>starters=[...r.starters,...r.saved.filter(item=>item.kind==="starter")]).catch(e=>error=String(e));
     void libraryInfo().then(({ settings }) => {
-      layout = settings.render.density;
-      hasSpaciousDefault = layout === "spacious";
-      pageTargets.job = settings.pack.page_target > 1 ? 2 : 1;
+
       const r = settings.rules;
       hasLibraryRules = r.enforce_rules || r.require_evidence || r.max_skills_per_heading !== null || r.detect_duplicate_skills || r.min_course_number !== null;
       libraryEnforceRules = r.enforce_rules;
@@ -108,7 +105,7 @@
   }
 
   function currentLabel() {
-    return name.trim() || (mode === "general" ? "Comprehensive resume" : null);
+    return name.trim() || (mode === "general" ? starters.find(s=>s.id===starter)?.name ?? "Resume" : null);
   }
 
   function currentJob(id: string) {
@@ -206,16 +203,13 @@
       const tailored = mode === "job";
       const built = await buildResume({
         job: currentJob(id),
-        density: layout,
-        pageTarget: pageTargets[mode],
+        pageTarget, starter, generalSkills, strictFit:strictFit && fileKind==="pdf" && pageTarget>0,
         label,
         fileKind,
         enforceRules: enforceOverride,
         acceptMatches: tailored && acceptAll,
         confirmedSkills: tailored && !acceptAll ? confirmedIds : null,
       });
-      stashBuildWarnings(built.selection_id, built.warnings ?? []);
-      stashOmittedSkills(built.selection_id, built.omitted_required_skills ?? []);
       await goto(`/resume/${encodeSelectionId(built.selection_id)}`);
     } catch (e) {
       error = String(e);
@@ -229,24 +223,26 @@
 
 <section class="build">
   <header>
-    <h1>Build resume</h1>
+    <h1>New résumé</h1>
   </header>
 
   <div class="build-grid">
     <form class="form" onsubmit={submit}>
-      <label>
-        <span>Resume type</span>
-        <select bind:value={mode} disabled={busy}>
-          <option value="job">Tailored to a job</option>
-          <option value="general">Comprehensive</option>
-        </select>
+      <fieldset class="starters" disabled={busy}>
+        <legend>Choose a starting point</legend>
+        {#each starters as item (item.id)}
+          <button type="button" aria-pressed={starter===item.id} onclick={()=>{starter=item.id; pageTarget=item.pages;strictFit=false;}}>
+            <span class="sheet" aria-hidden="true" style:color={item.outline.style.color}>
+              <b></b>
+              {#each item.outline.sections.slice(0,3) as section}<i></i><em></em>{/each}
+            </span>
+            <span><strong>{item.name}</strong><small>{item.outline.sections.slice(0,2).map(x=>x.title).join(" · ") || "Start from scratch"}</small></span>
+          </button>
+        {/each}
+      </fieldset>
+      <label>Job description (optional)
+        <textarea bind:value={jd} placeholder="Paste a posting to tailor this résumé"></textarea>
       </label>
-      {#if mode === "job"}
-        <label>
-          <span>Job description</span>
-          <textarea bind:value={jd} placeholder="Paste the job description" required></textarea>
-        </label>
-      {/if}
 
       {#if reviewing && proposal}
         <fieldset class="review" disabled={busy}>
@@ -320,27 +316,17 @@
             </p>
           {/if}
           {#if !stale && confirmedIds.length === 0}
-            <p class="muted">With no skills confirmed, the resume uses general ranking.</p>
+            <p class="muted">No skills will be added automatically unless you choose general skills.</p>
           {/if}
+          <label class="check"><input type="checkbox" bind:checked={generalSkills}/> Use general skills beyond the confirmed set</label>
         </fieldset>
       {/if}
 
       <div class="layout-options">
         <label>
-          <span>Layout</span>
-          <select bind:value={layout} disabled={busy || loadingDefaults}>
-            <option value="standard">Standard</option>
-            <option value="compact">Compact</option>
-            {#if hasSpaciousDefault}<option value="spacious">Spacious</option>{/if}
-          </select>
-        </label>
-        <label>
           <span>Page target</span>
-          <select bind:value={pageTargets[mode]} disabled={busy || loadingDefaults}>
-            {#each (mode === "job" ? tailoredPageOptions : comprehensivePageOptions) as pages (pages)}
-              <option value={pages}>{pages} {pages === 1 ? "page" : "pages"}</option>
-            {/each}
-          </select>
+          <input type="number" min="0" step="1" required bind:value={pageTarget} disabled={busy || loadingDefaults}/>
+          <small>0 for unlimited</small>
         </label>
         <label>
           <span>File kind</span>
@@ -352,6 +338,9 @@
         </label>
       </div>
 
+      {#if fileKind==="pdf" && pageTarget>0}
+        <label class="check"><input type="checkbox" bind:checked={strictFit}/> Require the PDF to fit this page target</label>
+      {/if}
       <details>
         <summary>Resume labels (optional)</summary>
         <div class="labels">
@@ -431,6 +420,16 @@
 </section>
 
 <style>
+  .starters { display:grid;grid-template-columns:repeat(auto-fit,minmax(12rem,1fr));gap:.5rem;border:0;padding:0;margin:0 }
+  .starters legend {font-weight:600;margin-bottom:.55rem}
+  .starters button {display:flex;align-items:center;text-align:left;gap:.7rem;padding:.65rem;white-space:normal}
+  .starters button[aria-pressed="true"] {border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);background:color-mix(in srgb,var(--accent) 6%,var(--panel))}
+  .starters small {display:block;color:var(--muted);margin-top:.2rem;font-size:.77rem}
+  .sheet {flex:none;background:white;border:1px solid #d8dcd9;box-shadow:0 2px 4px #1222;width:2.55rem;height:3.35rem;padding:.28rem}
+  .sheet b,.sheet i,.sheet em {display:block;background:currentColor;height:2px;width:65%}
+  .sheet i {margin:.3rem 0 .12rem;width:45%}
+  .sheet em {width:100%;height:1px;background:#a9afb5;box-shadow:0 2px #ced4d8}
+
   header {
     margin-bottom: 1.25rem;
     max-width: 40rem;

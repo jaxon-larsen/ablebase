@@ -12,8 +12,7 @@ use sha2::{Digest, Sha256};
 use crate::document::{build_document, load_profile};
 use crate::docx::{self, DocxPreview};
 use crate::fit::{
-    binary_search_fit_bullets, compile_included_metrics, effective_margin_y_pt,
-    map_validation_render, FitContext, FitReport,
+    compile_included_metrics, effective_margin_y_pt, map_validation_render, FitContext, FitReport,
 };
 
 #[derive(Debug, Clone)]
@@ -93,7 +92,11 @@ pub(crate) fn compile_selection_with_options(
     let sel = db.get_selection(selection_id)?;
     let rule_ctx = ablebase_core::validate::RuleContext::load(db, &settings, &sel.presentation)?;
     let profile = load_profile(db);
-    let target_pages = sel.page_target.ceil().max(1.0) as usize;
+    let target_pages = if sel.page_target == 0.0 {
+        usize::MAX
+    } else {
+        sel.page_target.ceil().max(1.0) as usize
+    };
     let density = sel.presentation.density.unwrap_or(settings.render.density);
     let margin_y_pt = effective_margin_y_pt(density);
     let ctx = FitContext {
@@ -105,42 +108,18 @@ pub(crate) fn compile_selection_with_options(
         margin_y_pt,
     };
 
-    let (mut compiled, mut document_map) = compile_included_metrics(&ctx, &sel.included, true)?;
-
-    let mut final_included = sel.included.clone();
-    let mut trimmed = Vec::new();
-    if compiled.page_count > target_pages {
-        if no_trim {
-            return Err(Error::Render(format!(
-                "selection '{selection_id}' rendered {} pages, exceeding {target_pages}-page target with no_trim enabled",
-                compiled.page_count
-            )));
-        }
-        if !sel.included.bullets.is_empty() {
-            let (fitted, dropped) = binary_search_fit_bullets(
-                &ctx,
-                &sel.included,
-                &sel.presentation.pinned_bullets,
-                10,
-            );
-            if !dropped.is_empty() {
-                trimmed = dropped;
-                final_included = fitted;
-                let (next_doc, next_map) = compile_included_metrics(&ctx, &final_included, true)?;
-                compiled = next_doc;
-                document_map = next_map;
-            }
-        }
+    let (compiled, document_map) = compile_included_metrics(&ctx, &sel.included, true)?;
+    let trimmed = Vec::new();
+    if no_trim && compiled.page_count > target_pages {
+        return Err(Error::Overflow {
+            pages: compiled.page_count,
+            target: target_pages,
+            protected: sel.presentation.pinned_bullets.clone(),
+        });
     }
-
-    {
-        let mut validated_sel = sel.clone();
-        validated_sel.included = final_included.clone();
-        rule_ctx
-            .require_ok(db, &validated_sel)
-            .map_err(map_validation_render)?;
-    }
-
+    rule_ctx
+        .require_ok(db, &sel)
+        .map_err(map_validation_render)?;
     let overflow_pages = compiled.page_count.saturating_sub(target_pages);
     Ok(CompiledSelection {
         template_id,
@@ -237,6 +216,13 @@ pub fn render_to_pdf_file_with_options(
         }
     }
     fs::write(dest_pdf, &compiled.pdf).map_err(|e| Error::Render(e.to_string()))?;
+    record_export(
+        db,
+        selection_id,
+        dest_pdf,
+        &sha256_hex(&compiled.pdf),
+        "pdf",
+    )?;
     Ok(FitReport {
         page_count: compiled.page_count,
         overflow_pages: compiled.overflow_pages,
@@ -250,11 +236,7 @@ pub fn preview_docx(db: &Db, selection_id: &str) -> Result<DocxPreview> {
     load_docx(db, selection_id).map(|(preview, _)| preview)
 }
 
-pub fn render_docx_selection(
-    db: &Db,
-    selection_id: &str,
-    out: &Path,
-) -> Result<DocxRenderOutput> {
+pub fn render_docx_selection(db: &Db, selection_id: &str, out: &Path) -> Result<DocxRenderOutput> {
     check_out_extension(out, "docx")?;
     let is_docx_file = !out.is_dir()
         && out
@@ -302,7 +284,14 @@ pub fn render_to_docx_file(
     path: &Path,
 ) -> Result<(usize, Vec<DocumentBlock>)> {
     let (preview, settings) = load_docx(db, selection_id)?;
-    let bytes = docx::write_docx(path, &preview.paragraphs, &settings)?;
+    let bytes = docx::write_docx(path, &preview.paragraphs, &settings, preview.style.as_ref())?;
+    record_export(
+        db,
+        selection_id,
+        path,
+        &sha256_hex(&fs::read(path).map_err(|e| Error::Render(e.to_string()))?),
+        "docx",
+    )?;
     Ok((bytes, preview.document_map))
 }
 
@@ -342,7 +331,16 @@ pub(crate) fn load_docx(
             Some(block)
         })
         .collect();
+    if let Some(s) = &doc.style {
+        settings.render.font_preset = if s.serif {
+            ablebase_core::FontPreset::Serif
+        } else {
+            ablebase_core::FontPreset::Sans
+        };
+        settings.render.accent_color = s.color.clone();
+    }
     let preview = DocxPreview {
+        style: doc.style,
         paragraphs,
         document_map,
         page_target: selection.page_target,
@@ -351,6 +349,29 @@ pub(crate) fn load_docx(
         accent_color: settings.render.accent_color.clone(),
     };
     Ok((preview, settings.render))
+}
+
+pub fn evidence_digest(db: &Db, sel: &ablebase_core::Selection) -> Result<String> {
+    let records = db
+        .records()?
+        .into_iter()
+        .filter(|r| {
+            r.id == "profile"
+                || sel.included.entities.contains(&r.id)
+                || sel.included.skills.contains(&r.id)
+                || r.bullets
+                    .iter()
+                    .any(|b| sel.included.bullets.contains(&b.id))
+        })
+        .collect::<Vec<_>>();
+    Ok(sha256_hex(
+        &serde_json::to_vec(&records).map_err(|e| Error::Internal(e.to_string()))?,
+    ))
+}
+pub fn record_export(db: &Db, id: &str, path: &Path, hash: &str, format: &str) -> Result<()> {
+    let sel = db.get_selection(id)?;
+    let key = ablebase_core::store::new_id();
+    db.set_state("export",&key,&serde_json::json!({"id":key,"selection_id":id,"time":ablebase_core::timeutil::now_iso(),"draft_revision":sel.updated_at,"evidence":evidence_digest(db,&sel)?,"path":path,"format":format,"sha256":hash}))
 }
 
 #[cfg(test)]

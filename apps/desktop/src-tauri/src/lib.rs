@@ -274,7 +274,10 @@ mod tests {
             }),
         )
         .unwrap_err();
-        assert!(err.to_string().contains("Paste a job description first."), "{err}");
+        assert!(
+            err.to_string().contains("Paste a job description first."),
+            "{err}"
+        );
         job.mode = "general".into();
         let selection_id = pack_via_api(
             &mut app,
@@ -331,13 +334,13 @@ mod tests {
     }
 
     #[test]
-    fn save_pdf_reports_evidence_trimmed_from_word_draft() {
+    fn save_pdf_preserves_word_draft_and_reports_overflow() {
         let out = tempfile::tempdir().unwrap();
         let mut handle = open_handle(Some(&out.path().join("library.db"))).unwrap();
         seed_demo_library(&mut handle.app);
 
         let selection_id = "selection/overflow";
-        let trimmed_bullet = "experience/northwind:1";
+        let long_bullet = "experience/northwind:1";
         handle
             .app
             .db
@@ -349,7 +352,7 @@ mod tests {
                 included: ablebase_core::Included {
                     section_order: vec!["experience".into()],
                     entities: vec!["experience/northwind".into()],
-                    bullets: vec!["experience/northwind:0".into(), trimmed_bullet.into()],
+                    bullets: vec!["experience/northwind:0".into(), long_bullet.into()],
                     skills: vec![],
                 },
                 score_snapshot: None,
@@ -370,7 +373,7 @@ mod tests {
                 command: "resume.edit".into(),
                 params: json!({
                     "selection_id": selection_id,
-                    "target": trimmed_bullet,
+                    "target": long_bullet,
                     "scope": "once",
                     "text": "An edited evidence bullet. ".repeat(450),
                 }),
@@ -381,9 +384,9 @@ mod tests {
         let report = save_resume_file(&handle.app.db, selection_id, &path, ResumeFileKind::Pdf);
         let response = serde_json::to_value(report.unwrap()).unwrap();
         assert!(std::fs::read(path).unwrap().starts_with(b"%PDF-"));
-        assert_eq!(response["page_count"], 1);
-        assert_eq!(response["overflow_pages"], 0);
-        assert_eq!(response["trimmed"], json!([trimmed_bullet]));
+        assert!(response["page_count"].as_u64().unwrap() > 1);
+        assert!(response["overflow_pages"].as_u64().unwrap() > 0);
+        assert_eq!(response["trimmed"], json!([]));
     }
 
     #[test]

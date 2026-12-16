@@ -1,6 +1,14 @@
 # SQLite Schema
 
-Single SQLite file (`library.db`) storing library evidence, revision snapshots, settings, jobs, selections, and render records. Primary keys are stable string slugs (e.g. `experience/acme-intern`). Ablebase initializes or upgrades supported libraries to schema version 8 and uses WAL mode and `busy_timeout`.
+## Storage in version 9
+
+The migration in [009_entries.sql](../crates/ablebase-core/migrations/009_entries.sql) replaces the individual evidence tables shown in the version 8 reference below. `entry` stores each record once, with its preset, JSON data, additional fields and separate public description. The typed interfaces project built-in presets from these records. `entity_link` retains the existing directed edges and relation names. `bullet.position` controls order. New bullets use `parent:uuid` IDs. `identity_registry` tracks original aliases and retired identities. `builder_state` stores presets, reports, draft history and export records.
+
+See [builder operations and migration](builder.md). The CLI envelope and library archive both use version 2, independently of the SQLite schema.
+
+## Version 8 reference
+
+Single SQLite file (`library.db`) storing library evidence, revision snapshots, settings, jobs, selections, and render records. Primary keys are stable string slugs (e.g. `experience/acme-intern`). Ablebase initializes or upgrades supported libraries to schema version 9 and uses WAL mode and `busy_timeout`.
 
 ## Conventions
 

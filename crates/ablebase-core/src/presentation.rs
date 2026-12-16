@@ -25,20 +25,12 @@ pub fn layout_budget_scale(density: Density, paper_size: PaperSize) -> f32 {
     density_factor * paper_factor
 }
 
-/// Target `(min_reserve, max_skills)` from presentation settings.
-/// For multi-page budgets (`page_target > 2`), drop the max cap so comprehensive resumes can grow.
-/// The reserve floor is always `min_skills` (no hidden 16-skill bump).
+/// Skill limits belong to the configuration, independently of page count.
 pub fn skill_section_bounds_from_prefs(
     prefs: &PresentationSettings,
-    page_target: f32,
+    _page_target: f32,
 ) -> (usize, Option<usize>) {
-    let min_skills = prefs.min_skills.max(1);
-    if page_target > 2.0 {
-        (min_skills, None)
-    } else {
-        let max_skills = prefs.max_skills.map(|m| m.max(min_skills));
-        (min_skills, max_skills)
-    }
+    (prefs.min_skills, prefs.max_skills)
 }
 
 pub fn default_section_order() -> Vec<String> {

@@ -235,7 +235,7 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
             e.id.clone(),
             SiteEntity {
                 slug: entity_slug(&e.id),
-                id: e.id,
+                id: e.id.clone(),
                 collection: "experience".into(),
                 name: display_name,
                 kind: "experience".into(),
@@ -245,7 +245,7 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
                 entity_type: e.employment_type,
                 start: e.start_date,
                 end: e.end_date,
-                notes: e.notes,
+                notes: db.portfolio_description(&e.id)?,
                 bullets,
                 tags: e.tags,
                 keywords: e.keywords,
@@ -269,7 +269,7 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
             ed.id.clone(),
             SiteEntity {
                 slug: entity_slug(&ed.id),
-                id: ed.id,
+                id: ed.id.clone(),
                 collection: "education".into(),
                 name: display_name,
                 kind: "education".into(),
@@ -281,7 +281,7 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
                 minor: ed.minor,
                 gpa: ed.gpa,
                 graduation: ed.graduation,
-                notes: ed.notes,
+                notes: db.portfolio_description(&ed.id)?,
                 bullets,
                 tags: ed.tags,
                 keywords: ed.keywords,
@@ -302,14 +302,14 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
             p.id.clone(),
             SiteEntity {
                 slug: entity_slug(&p.id),
-                id: p.id,
+                id: p.id.clone(),
                 collection: "projects".into(),
                 name: p.name,
                 kind: "project".into(),
                 entity_type: p.project_type,
                 status: p.status,
                 date: p.date,
-                notes: p.notes,
+                notes: db.portfolio_description(&p.id)?,
                 web,
                 bullets,
                 tags: p.tags,
@@ -332,7 +332,7 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
             s.id.clone(),
             SiteEntity {
                 slug: entity_slug(&s.id),
-                id: s.id,
+                id: s.id.clone(),
                 collection: collection.into(),
                 name: s.name,
                 kind: kind.into(),
@@ -340,7 +340,7 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
                 category: s.category,
                 years: s.years,
                 started: s.started,
-                notes: s.notes,
+                notes: db.portfolio_description(&s.id)?,
                 tags: s.tags,
                 keywords: s.keywords,
                 exclude: exclude_from_portfolio,
@@ -359,13 +359,13 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
             a.id.clone(),
             SiteEntity {
                 slug: entity_slug(&a.id),
-                id: a.id,
+                id: a.id.clone(),
                 collection: "awards".into(),
                 name: a.name,
                 kind: "award".into(),
                 date: a.date,
                 issuer: a.issuer,
-                notes: a.notes,
+                notes: db.portfolio_description(&a.id)?,
                 bullets,
                 tags: a.tags,
                 keywords: a.keywords,
@@ -386,7 +386,7 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
             c.id.clone(),
             SiteEntity {
                 slug: entity_slug(&c.id),
-                id: c.id,
+                id: c.id.clone(),
                 collection: "certifications".into(),
                 name: c.name,
                 kind: "certification".into(),
@@ -394,7 +394,7 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
                 issuer: c.issuer,
                 expires: c.expires,
                 credential_id: c.credential_id,
-                notes: c.notes,
+                notes: db.portfolio_description(&c.id)?,
                 web,
                 bullets,
                 tags: c.tags,
@@ -415,14 +415,14 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
             cls.id.clone(),
             SiteEntity {
                 slug: entity_slug(&cls.id),
-                id: cls.id,
+                id: cls.id.clone(),
                 collection: "classes".into(),
                 name: cls.name,
                 kind: "class".into(),
                 institution: cls.institution,
                 code: Some(cls.code),
                 semester: cls.semester,
-                notes: cls.notes,
+                notes: db.portfolio_description(&cls.id)?,
                 bullets,
                 tags: cls.tags,
                 keywords: cls.keywords,
@@ -446,7 +446,7 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
             pub_row.id.clone(),
             SiteEntity {
                 slug: entity_slug(&pub_row.id),
-                id: pub_row.id,
+                id: pub_row.id.clone(),
                 collection: "publications".into(),
                 name: pub_row.title.clone(),
                 kind: "publication".into(),
@@ -455,7 +455,7 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
                 date: pub_row.date,
                 venue: pub_row.venue,
                 coauthors: pub_row.coauthors,
-                notes: pub_row.notes,
+                notes: db.portfolio_description(&pub_row.id)?,
                 web,
                 bullets,
                 tags: pub_row.tags,
@@ -633,7 +633,9 @@ mod tests {
             "Tools & Technologies"
         );
         assert_eq!(value["collections"]["tools"]["tab"], "skills-tools");
-        assert!(value["collections"]["projects"].get("section_title").is_none());
+        assert!(value["collections"]["projects"]
+            .get("section_title")
+            .is_none());
 
         let tab_ids: Vec<&str> = export.tabs.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(

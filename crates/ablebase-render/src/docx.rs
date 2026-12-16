@@ -85,6 +85,7 @@ pub struct Paragraph {
 
 #[derive(Debug, Serialize)]
 pub struct DocxPreview {
+    pub style: Option<ablebase_core::builder::Style>,
     pub paragraphs: Vec<Paragraph>,
     pub document_map: Vec<DocumentBlock>,
     pub page_target: f32,
@@ -273,6 +274,28 @@ pub fn emit_docx(doc: &ResumeDocument) -> Vec<Paragraph> {
         ),
     );
 
+    if doc.style.is_some() {
+        for b in &doc.document_map {
+            let kind = match b.kind.as_str() {
+                "header" => continue,
+                "section" => ParagraphKind::Heading,
+                "entity" => ParagraphKind::Entry,
+                "bullet" => ParagraphKind::Bullet,
+                "detail" => ParagraphKind::Detail,
+                "link" => {
+                    push_line(
+                        &mut paragraphs,
+                        ParagraphKind::Body,
+                        vec![TextRun::link(&b.text, &b.text)],
+                    );
+                    continue;
+                }
+                _ => ParagraphKind::Body,
+            };
+            push_text(&mut paragraphs, kind, &b.text, Some(&b.id));
+        }
+        return paragraphs;
+    }
     for section in &doc.sections {
         match section {
             ResumeSection::Education { title, entries } => {
@@ -353,9 +376,10 @@ pub(crate) fn write_docx(
     path: &Path,
     paragraphs: &[Paragraph],
     settings: &RenderSettings,
+    design: Option<&ablebase_core::builder::Style>,
 ) -> Result<usize> {
-    let (document, relationships) = document_xml(paragraphs, settings);
-    let styles = styles_xml(settings);
+    let (document, relationships) = document_xml(paragraphs, settings, design);
+    let styles = styles_xml(settings, design);
     let types = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
@@ -377,6 +401,13 @@ pub(crate) fn write_docx(
   <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
 </w:numbering>"#
     );
+    let numbering = if let Some(s) = design {
+        numbering
+            .replace("•", &s.marker)
+            .replace("300", &((s.indent + 5.) * 20.).round().to_string())
+    } else {
+        numbering
+    };
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     for (name, part) in [
@@ -404,7 +435,11 @@ fn docx_error(error: impl std::fmt::Display) -> Error {
     Error::Render(format!("DOCX export failed: {error}"))
 }
 
-fn document_xml(paragraphs: &[Paragraph], settings: &RenderSettings) -> (String, String) {
+fn document_xml(
+    paragraphs: &[Paragraph],
+    settings: &RenderSettings,
+    design: Option<&ablebase_core::builder::Style>,
+) -> (String, String) {
     let mut document =
         format!(r#"<w:document xmlns:w="{WORD_NS}" xmlns:r="{OFFICE_RELS}"><w:body>"#);
     let mut relationships = format!(
@@ -418,6 +453,34 @@ fn document_xml(paragraphs: &[Paragraph], settings: &RenderSettings) -> (String,
         let _ = write!(document, r#"<w:p><w:pPr><w:pStyle w:val="{style}"/>"#);
         if matches!(paragraph.kind, ParagraphKind::Bullet) {
             document.push_str(r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#);
+        }
+        if let Some(s) = design {
+            if matches!(paragraph.kind, ParagraphKind::Entry) {
+                let width = match settings.paper_size {
+                    PaperSize::UsLetter => 12240,
+                    PaperSize::A4 => 11906,
+                };
+                let stop = width - (s.margin * 40.).round() as i32;
+                let _ = write!(
+                    document,
+                    r#"<w:tabs><w:tab w:val="right" w:pos="{stop}"/></w:tabs>"#
+                );
+            }
+            if s.centered
+                && matches!(
+                    paragraph.kind,
+                    ParagraphKind::Title | ParagraphKind::Contact
+                )
+            {
+                document.push_str(r#"<w:jc w:val="center"/>"#);
+            }
+            if s.rule && matches!(paragraph.kind, ParagraphKind::Heading) {
+                let _ = write!(
+                    document,
+                    r#"<w:pBdr><w:bottom w:val="single" w:sz="4" w:color="{}"/></w:pBdr>"#,
+                    s.color.trim_start_matches('#')
+                );
+            }
         }
         document.push_str("</w:pPr>");
         for run in &paragraph.runs {
@@ -441,10 +504,14 @@ fn document_xml(paragraphs: &[Paragraph], settings: &RenderSettings) -> (String,
         PaperSize::UsLetter => (12_240, 15_840),
         PaperSize::A4 => (11_906, 16_838),
     };
-    let margin = match settings.density {
-        Density::Compact => 760,
-        Density::Standard => 920,
-        Density::Spacious => 1080,
+    let margin = if let Some(s) = design {
+        (s.margin * 20.).round() as i32
+    } else {
+        match settings.density {
+            Density::Compact => 760,
+            Density::Standard => 920,
+            Density::Spacious => 1080,
+        }
     };
     let _ = write!(
         document,
@@ -498,7 +565,7 @@ fn escape_xml(value: &str) -> String {
     escaped
 }
 
-fn styles_xml(settings: &RenderSettings) -> String {
+fn styles_xml(settings: &RenderSettings, design: Option<&ablebase_core::builder::Style>) -> String {
     let font = match settings.font_preset {
         FontPreset::Sans => "Arial",
         FontPreset::Serif => "Georgia",
@@ -507,6 +574,17 @@ fn styles_xml(settings: &RenderSettings) -> String {
         Density::Compact => (19, 30, 105),
         Density::Standard => (21, 42, 135),
         Density::Spacious => (22, 60, 170),
+    };
+    let (size, spacing, section_space, name_size, heading_color) = if let Some(s) = design {
+        (
+            (s.size * 2.).round() as i32,
+            (s.leading * 20.).round() as i32,
+            (s.gap * 20.).round() as i32,
+            (s.name_size * 2.).round() as i32,
+            s.color.trim_start_matches('#'),
+        )
+    } else {
+        (size, spacing, section_space, 40, "000000")
     };
     let accent = settings.accent_color.trim_start_matches('#');
     let accent = if accent.len() == 6 && accent.bytes().all(|ch| ch.is_ascii_hexdigit()) {
@@ -522,14 +600,14 @@ fn styles_xml(settings: &RenderSettings) -> String {
   </w:docDefaults>
   <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
   <w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/>
-    <w:pPr><w:keepNext/><w:spacing w:after="45"/></w:pPr><w:rPr><w:b/><w:color w:val="000000"/><w:sz w:val="40"/></w:rPr>
+    <w:pPr><w:keepNext/><w:spacing w:after="45"/></w:pPr><w:rPr><w:b/><w:color w:val="000000"/><w:sz w:val="{name_size}"/></w:rPr>
   </w:style>
   <w:style w:type="paragraph" w:styleId="Contact"><w:name w:val="Contact"/><w:basedOn w:val="Normal"/>
     <w:pPr><w:keepNext/></w:pPr><w:rPr><w:color w:val="303030"/></w:rPr>
   </w:style>
   <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/>
     <w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before="{section_space}" w:after="40"/><w:outlineLvl w:val="0"/></w:pPr>
-    <w:rPr><w:b/><w:color w:val="000000"/><w:sz w:val="23"/></w:rPr>
+    <w:rPr><w:b/><w:color w:val="{heading_color}"/><w:sz w:val="23"/></w:rPr>
   </w:style>
   <w:style w:type="paragraph" w:styleId="ResumeEntry"><w:name w:val="Resume Entry"/><w:basedOn w:val="Normal"/>
     <w:pPr><w:keepNext/><w:spacing w:before="65" w:after="20"/></w:pPr><w:rPr><w:b/></w:rPr>

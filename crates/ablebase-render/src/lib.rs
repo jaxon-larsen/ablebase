@@ -1,5 +1,6 @@
 //! Resume rendering to PDF and editable Word documents.
 
+mod compose;
 mod document;
 mod docx;
 mod fit;
@@ -9,9 +10,9 @@ mod typst;
 pub use docx::{DocxPreview, Paragraph, ParagraphKind, TextRun};
 pub use fit::{FitReport, TypstPageOracle};
 pub use output::{
-    preview_docx, render_docx_selection, render_selection, render_selection_with_options,
-    render_to_docx_file, render_to_pdf_file, render_to_pdf_file_with_options, sha256_hex,
-    DocxRenderOutput, RenderOutput,
+    evidence_digest, preview_docx, record_export, render_docx_selection, render_selection,
+    render_selection_with_options, render_to_docx_file, render_to_pdf_file,
+    render_to_pdf_file_with_options, sha256_hex, DocxRenderOutput, RenderOutput,
 };
 
 #[cfg(test)]
@@ -427,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn binary_search_fit_and_no_trim_flag_work() {
+    fn strict_overflow_fails_and_warn_preserves_content() {
         let db = Db::open_in_memory().unwrap();
         db.upsert_profile(Profile {
             id: "profile".into(),
@@ -512,7 +513,7 @@ mod tests {
             true,
         )
         .unwrap_err();
-        assert!(err.to_string().contains("no_trim"));
+        assert_eq!(err.code(), "page_overflow");
 
         let out = render_selection(
             &db,
@@ -520,8 +521,8 @@ mod tests {
             &std::env::temp_dir().join("ablebase_fit_ok"),
         )
         .unwrap();
-        assert_eq!(out.page_count, 1);
-        assert!(!out.trimmed.is_empty());
+        assert!(out.page_count > 1);
+        assert!(out.trimmed.is_empty());
         assert!(out.fill_ratio.is_some());
     }
 

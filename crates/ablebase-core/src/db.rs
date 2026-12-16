@@ -7,7 +7,7 @@ use crate::error::{Error, Result};
 const MIGRATION_001: &str = include_str!("../migrations/001_init.sql");
 const MIGRATION_007: &str = include_str!("../migrations/007_portfolio_visibility.sql");
 const MIGRATION_008: &str = include_str!("../migrations/008_skill_match_flags.sql");
-const CURRENT_SCHEMA: &str = "8";
+const CURRENT_SCHEMA: &str = "9";
 
 const MIGRATION_006: &str = "
 CREATE TABLE IF NOT EXISTS library_revision (
@@ -66,6 +66,17 @@ impl Db {
         let _ = conn.pragma_update(None, "journal_mode", "WAL");
         let mut db = Self::from_conn(conn);
         db.skill_id_backup = Some(skill_id_backup_path(path));
+        if matches!(
+            db.read_schema_version()?.as_deref(),
+            Some("5" | "6" | "7" | "8")
+        ) {
+            let mut backup = path.as_os_str().to_owned();
+            backup.push(format!(".before-entries-{}.db", crate::store::new_id()));
+            db.conn.execute(
+                "VACUUM INTO ?1",
+                [std::path::PathBuf::from(backup).to_string_lossy().as_ref()],
+            )?;
+        }
         db.migrate()?;
         db.run_data_migrations()?;
         for warning in &db.migration_warnings {
@@ -151,6 +162,7 @@ impl Db {
                 }
                 Some("6") => true,
                 Some("7") => false,
+                Some("8") => return self.migrate_entries(),
                 Some(CURRENT_SCHEMA) => return Ok(()),
                 Some(other) => {
                     return Err(Error::Internal(format!(
@@ -162,7 +174,7 @@ impl Db {
                 self.conn.execute_batch(MIGRATION_007)?;
             }
             self.conn.execute_batch(MIGRATION_008)?;
-            Ok(())
+            self.migrate_entries()
         })
     }
 
@@ -195,6 +207,90 @@ mod tests {
     fn migrate_fresh_in_memory() {
         let db = Db::open_in_memory().unwrap();
         assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA);
+    }
+
+    #[test]
+    fn migration_preserves_references_without_inferring_confirmation() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATION_001).unwrap();
+        conn.execute_batch(MIGRATION_007).unwrap();
+        conn.execute_batch(MIGRATION_008).unwrap();
+        conn.execute_batch(r#"
+        INSERT INTO project(id,name,notes,created_at,updated_at) VALUES('projects/demo','Demo','Published','','');
+        INSERT INTO skill(id,name,created_at,updated_at) VALUES('skills/tool','Tool','','');
+        INSERT INTO bullet(id,entity_id,entity_kind,position,text) VALUES('projects/demo:0','projects/demo','project',0,'Original');
+        INSERT INTO job(id,created_at,updated_at) VALUES('job/demo','','');
+        INSERT INTO selection(id,job_id,included_json,presentation_json,score_snapshot,created_at,updated_at)
+        VALUES('selection/demo','job/demo','{"bullets":["projects/demo:0"],"skills":["skills/tool"]}',
+        '{"pinned_bullets":["projects/demo:0"],"text":{"projects/demo:0":"Draft only"}}',
+        '{"bullet_scores":{"projects/demo:0":1}}','','');
+        INSERT INTO selection(id,job_id,confirmed_skills_json,created_at,updated_at) VALUES('selection/none','job/demo','[]','','');
+        "#).unwrap();
+        let db = Db::from_conn(conn);
+        db.migrate().unwrap();
+        let sel = db.get_selection("selection/demo").unwrap();
+        let id = &sel.included.bullets[0];
+        assert_ne!(id, "projects/demo:0");
+        assert_eq!(&sel.presentation.pinned_bullets[0], id);
+        assert_eq!(sel.presentation.text[id], "Draft only");
+        assert_eq!(sel.score_snapshot.unwrap()["bullet_scores"][id], 1);
+        assert_eq!(sel.included.skills, ["skills/tool"]);
+        assert_eq!(sel.confirmed_skills, None);
+        assert_eq!(
+            db.get_selection("selection/none").unwrap().confirmed_skills,
+            Some(vec![])
+        );
+        assert_eq!(
+            db.portfolio_description("projects/demo")
+                .unwrap()
+                .as_deref(),
+            Some("Published")
+        );
+        db.conn()
+            .execute("DELETE FROM bullet WHERE id=?1", [id])
+            .unwrap();
+        let created = db
+            .create_bullet("projects/demo", "Different", false, false)
+            .unwrap();
+        assert_ne!(&created, id);
+        assert!(db.is_retired(id).unwrap());
+        assert!(db.get_bullet("projects/demo:0").is_err());
+        let archive = db.export_library_bundle(true).unwrap();
+        let copy = Db::open_in_memory().unwrap();
+        copy.import_library_bundle(&archive, crate::interchange::ImportMode::Replace, None)
+            .unwrap();
+        assert!(copy.is_retired(id).unwrap());
+        assert_eq!(copy.get_bullet(&created).unwrap().position, 0);
+    }
+
+    #[test]
+    fn migration_prunes_dangling_selection_evidence() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATION_001).unwrap();
+        conn.execute_batch(MIGRATION_007).unwrap();
+        conn.execute_batch(MIGRATION_008).unwrap();
+        conn.execute_batch(
+            r#"
+        INSERT INTO project(id,name,created_at,updated_at) VALUES('projects/kept','Kept','','');
+        INSERT INTO bullet(id,entity_id,entity_kind,position,text) VALUES('projects/kept:0','projects/kept','project',0,'Bullet');
+        INSERT INTO job(id,created_at,updated_at) VALUES('job/demo','','');
+        INSERT INTO selection(id,job_id,included_json,presentation_json,created_at,updated_at)
+        VALUES('selection/stale','job/demo',
+            '{"entities":["projects/kept","projects/deleted"],"bullets":["projects/kept:0","projects/deleted:0"],"skills":["skills/deleted"]}',
+            '{"pinned_bullets":["projects/deleted:0"],"pinned_entities":["projects/deleted"],"hidden":["projects/deleted"]}',
+            '','');
+        "#,
+        )
+        .unwrap();
+        let db = Db::from_conn(conn);
+        db.migrate().unwrap();
+        let sel = db.get_selection("selection/stale").unwrap();
+        assert_eq!(sel.included.entities, ["projects/kept"]);
+        assert_eq!(sel.included.bullets.len(), 1);
+        assert!(sel.included.skills.is_empty());
+        assert!(sel.presentation.pinned_bullets.is_empty());
+        assert!(sel.presentation.pinned_entities.is_empty());
+        assert!(sel.presentation.hidden.is_empty());
     }
 
     #[test]

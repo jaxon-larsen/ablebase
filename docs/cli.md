@@ -1,6 +1,8 @@
 # JSON & CLI Reference
 
-Automation surface and CLI subcommands over `ablebase-core`, `ablebase-optimize`, and `ablebase-render`. Every JSON request and response requires `schema_version` (`1`).
+Start with [the résumé builder](builder.md) for schema 2 workflows, including sections, placements, design, history and strict build validation. The older `pack` entry point creates an original-format draft.
+
+Automation surface and CLI subcommands over `ablebase-core`, `ablebase-optimize`, and `ablebase-render`. Every JSON request and response requires `schema_version` (`2`).
 
 ## Invocation
 
@@ -15,6 +17,7 @@ Human subcommands wrap the same handlers:
 ```text
 ablebase match --job <id>
 ablebase score --job <id> [--accept-matches] [--skills <id,id,…>]
+ablebase resume build [--job <id>] [--starter <name-or-id>] [--pages <n>] [--fit-policy warn|strict] [--format pdf|docx] [--selection <id>] [--skills <id,id,...>] [--accept-matches] [--general-skills]
 ablebase pack [--job <id>] [--pages 1] [--selection <id>] [--general] [--density compact|standard|spacious] [--label <str>] [--format pdf|docx] [--no-rules | --enforce-rules] [--accept-matches] [--skills <id,id,…>]
 ablebase render --selection <id> [--out <dir-or-file>] [--format pdf|docx] [--no-trim]
 ablebase edit --selection <id> --target <ref> --scope once|library [--text <str>] [--field <name>] [--confirm-library] [--render] [--format pdf|docx] [--out <dir-or-file>]
@@ -40,11 +43,11 @@ Global `--db <path>` overrides DB resolution (`--db` → `ABLEBASE_DB` → `stat
 ### Request / Response
 
 ```json
-{ "schema_version": 1, "id": "req-1", "command": "score", "params": { "job_id": "job/acme" } }
+{ "schema_version": 2, "id": "req-1", "command": "score", "params": { "job_id": "job/acme" } }
 ```
 
-Success: `{ "schema_version": 1, "id": "req-1", "ok": true, "result": {} }` (exit `0`).  
-Error: `{ "schema_version": 1, "id": "req-1", "ok": false, "error": { "code": "not_found", "message": "...", "details": {} } }`.
+Success: `{ "schema_version": 2, "id": "req-1", "ok": true, "result": {} }` (exit `0`).
+Error: `{ "schema_version": 2, "id": "req-1", "ok": false, "error": { "code": "not_found", "message": "...", "details": {} } }`.
 
 | Code | Exit | Meaning |
 |---|---|---|
@@ -55,6 +58,7 @@ Error: `{ "schema_version": 1, "id": "req-1", "ok": false, "error": { "code": "n
 | `conflict` | 1 | Slug/state conflict |
 | `db_error` | 1 | SQLite error |
 | `render_error` | 1 | Typst/PDF render failure |
+| `page_overflow` | 1 | Strict PDF fit or `--no-trim` overflow |
 | `pack_error` | 1 | Packer failure |
 | `internal` | 1 | Unexpected internal error |
 
@@ -136,7 +140,7 @@ Entity JSON uses [schema.md](schema.md) field names in snake_case with friendly 
 | `resume.edit` | `selection_id`, `target`, `scope` (`once` \| `library`), optional `text` / `value`, optional `field`, `confirm_library` (required `true` for `library`) | `{ "selection", "scope", "target", "field" }` |
 | `validate` | `selection_id`, optional `strict` (bool), optional `check_links` (bool) | `{ "ok", "selection_id", "enforced", "errors", "warnings", "skill_heading_counts", "links"? }` |
 | `links.check` | optional `selection_id`, optional `include_excluded` (bool), optional `strict` (bool) | `{ "ok", "checked", "broken", "inconclusive", "items": [...] }` |
-| `render` | `selection_id`, optional `out_dir` (default `output`; `--out` in CLI accepts a directory or `.pdf`/`.docx` file path), optional `format` (`pdf` \| `docx`; inferred from `.docx` `--out` in CLI). A `.pdf`/`.docx` `out_dir` whose extension disagrees with `format` is an `InvalidParams` error (for example `--format pdf --out x.docx`); other paths are treated as directories, optional `no_trim` (bool) | PDF returns `{ "render_id", "pdf_path", "page_count", "overflow_pages", "fill_ratio", "trimmed", "pdf_bytes", "pdf_sha256", "document_map", "document_map_path" }`. DOCX returns `{ "render_id", "docx_path", "docx_bytes", "docx_sha256", "document_map" }`. |
+| `render` | `selection_id`, optional `out_dir` (default `output`; `--out` in CLI accepts a directory or `.pdf`/`.docx` file path), optional `format` (`pdf` \| `docx`; inferred from `.docx` `--out` in CLI). A `.pdf`/`.docx` `out_dir` whose extension disagrees with `format` is an `InvalidParams` error (for example `--format pdf --out x.docx`); other paths are treated as directories, optional `no_trim` (bool; rejects PDF overflow instead of preserving overflow pages) | PDF returns `{ "render_id", "pdf_path", "page_count", "overflow_pages", "fill_ratio", "trimmed", "pdf_bytes", "pdf_sha256", "document_map", "document_map_path" }`. DOCX returns `{ "render_id", "docx_path", "docx_bytes", "docx_sha256", "document_map" }`. |
 
 Notes:
 - `pack` always re-scores (`scored: true`), defaults `selection_id` to `selection/{job_id}` (`selection/job/general` for `general: true`), preserves existing `presentation` when overwriting, and runs bounded PDF fitting when `file_kind != "docx"`. Evidence / duplicate / course gates always apply. `rules.max_skills_per_heading` (when set) and the umbrella cap (when `umbrella_clouds` is non-empty) also always gate. `general: true` defaults `enforce_rules=false` (advisory validate) unless `--enforce-rules` is passed; `--no-rules` forces the same non-strict packing. Neither relaxes pack gates.
@@ -199,13 +203,13 @@ Queue files may be one object, an array, or `{ listings: [...] }` (YAML or JSON)
 <a id="automation-loop"></a>
 ## Automation Loop
 
-1. Update evidence: `entity.upsert` / `entity.delete` / `link.upsert`
-2. Store target JD: `job.upsert` or `job.load` (or pass `general: true` directly to `pack`)
-3. Match: `match` → review `matched` / `unresolved` / `unmatched_jd_terms`
-4. Confirm and pack: `pack` with `accept_matches: true` or `confirmed_skills` → `selection/{job_id}`
-5. Optional edits: `selection.patch` (include / exclude / pin, `bullet_order`, `entity_order`) or `resume.edit` (text, headings, section order, graduation override)
-6. Compile PDF & outline: `render` → `pdf_path`, `page_count`, `document_map`, `*.map.json`
-7. Optional portfolio data export with `site.export` or `ablebase export-site --out <site-root>`.
+1. Create or update library entries and their links.
+2. Store the job with `job.upsert` or `job.load`.
+3. Run `match` and review matched and unresolved terms.
+4. Confirm with `accept_matches` or `confirmed_skills` when calling `resume.build`. Automated one-page applications use `starter: "technical"`, `page_target: 1`, `file_kind: "pdf"` and `fit_policy: "strict"`.
+5. Inspect `resume.get` and use `placement.add`, `placement.remove`, `resume.update` or `resume.edit` for changes. Keep identifiers exactly as returned.
+6. Validate the draft and export. Require one page and zero overflow after edits as well. On any failure, stop before marking an application ready.
+7. Optionally export the portfolio graph with `site.export`.
 
 ### Queue switch-over (apply bot)
 
@@ -215,9 +219,9 @@ A bot moving its queue onto Ablebase runs the same path non-interactively. Paths
 ablebase job load --file /workspace/shared-queue/queue.yaml --all --status ready
 ablebase job list
 ablebase match --job job/acme-backend
-ablebase pack --job job/acme-backend --accept-matches
+ablebase resume build --job job/acme-backend --starter technical --pages 1 --format pdf --fit-policy strict --accept-matches
 # or, after editing the proposal:
-ablebase pack --job job/acme-backend --skills skills/languages/python,skills/tools/docker
+ablebase resume build --job job/acme-backend --starter technical --pages 1 --format pdf --fit-policy strict --skills skills/languages/python,skills/tools/docker
 ablebase validate --selection selection/job/acme-backend
-ablebase render --selection selection/job/acme-backend --out /workspace/shared-queue/out-2
+ablebase render --no-trim --selection selection/job/acme-backend --out /workspace/shared-queue/out-2
 ```

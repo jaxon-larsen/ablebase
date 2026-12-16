@@ -4,7 +4,13 @@ use thiserror::Error;
 /// CLI / API error with stable machine codes (docs/cli.md).
 #[derive(Debug, Error)]
 pub enum Error {
-    #[error("unsupported schema_version: {0}")]
+    #[error("strict PDF fit failed: {pages} pages exceed target {target}")]
+    Overflow {
+        pages: usize,
+        target: usize,
+        protected: Vec<String>,
+    },
+    #[error("unsupported schema_version: {0}. Use schema_version 2 and the current Ablebase CLI")]
     UnsupportedSchema(i64),
 
     #[error("unknown command: {0}")]
@@ -42,6 +48,7 @@ impl Error {
             Self::Conflict(_) => "conflict",
             Self::Db(_) => "db_error",
             Self::Render(_) => "render_error",
+            Self::Overflow { .. } => "page_overflow",
             Self::Pack(_) => "pack_error",
             Self::Internal(_) => "internal",
         }
@@ -67,6 +74,14 @@ impl Error {
     }
 
     pub fn details(&self) -> Value {
+        if let Self::Overflow {
+            pages,
+            target,
+            protected,
+        } = self
+        {
+            return json!({"page_count":pages,"page_target":target,"overflow_pages":pages.saturating_sub(*target),"protected":protected,"remedy":"Refit or reduce protected content before export."});
+        }
         json!({})
     }
 }

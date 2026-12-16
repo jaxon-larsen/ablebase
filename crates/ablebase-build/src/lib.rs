@@ -4,13 +4,15 @@
 //! [`dispatch`] is the unified JSON protocol entry (pack/render/site.export + core commands).
 
 mod dispatch;
+mod editor;
 
 pub use dispatch::{dispatch, execute, handle_request, pack, render, site_export};
 
 use ablebase_core::models::{Included, Job, LibrarySettings, ResumeFileKind, Selection};
 use ablebase_core::{Db, Error, Result};
 use ablebase_optimize::{
-    collect_omitted_required_skills, DroppedItem, OmittedSkill, PackOptions, PageMetrics, PageOracle,
+    collect_omitted_required_skills, DroppedItem, OmittedSkill, PackOptions, PageMetrics,
+    PageOracle,
 };
 use serde::{Deserialize, Serialize};
 
@@ -81,6 +83,15 @@ pub fn build_resume(db: &Db, mut req: BuildRequest) -> Result<BuildReport> {
     let selection_override = req.selection_id.clone();
     let options = req.options.clone();
     let fit_pdf = should_fit_pdf(&options);
+    let strict = options.strict_fit;
+    if !page_target.is_finite()
+        || page_target < 0.0
+        || (strict && (!fit_pdf || page_target < 1.0 || page_target.fract() != 0.0))
+    {
+        return Err(Error::InvalidParams(
+            "strict fitting requires a positive integer PDF target".into(),
+        ));
+    }
     let job = req.job;
 
     db.with_immediate_tx(|| {
@@ -105,6 +116,24 @@ pub fn build_resume(db: &Db, mut req: BuildRequest) -> Result<BuildReport> {
             options,
             make_oracle,
         )?;
+        if strict {
+            let oracle =
+                ablebase_render::TypstPageOracle::new(db, &db.get_settings()?, &out.selection);
+            let (pages, _) = oracle.measure(&out.selection.included)?;
+            if pages > page_target as usize {
+                let p = &out.selection.presentation;
+                return Err(Error::Overflow {
+                    pages,
+                    target: page_target as usize,
+                    protected: p
+                        .pinned_bullets
+                        .iter()
+                        .chain(&p.pinned_entities)
+                        .cloned()
+                        .collect(),
+                });
+            }
+        }
         let trimmed = out
             .fit
             .as_ref()
@@ -118,7 +147,7 @@ pub fn build_resume(db: &Db, mut req: BuildRequest) -> Result<BuildReport> {
             &trimmed,
             &out.rule_ctx,
         );
-        Ok(BuildReport {
+        let report = BuildReport {
             selection_id: out.selection.id,
             included: out.selection.included,
             used_units: out.pack.used_units,
@@ -133,7 +162,9 @@ pub fn build_resume(db: &Db, mut req: BuildRequest) -> Result<BuildReport> {
             scored: true,
             embedding_model: out.scores.embedding_model,
             embedding_checksum: out.scores.embedding_checksum,
-        })
+        };
+        db.set_state("report", &report.selection_id, &serde_json::json!(report))?;
+        Ok(report)
     })
 }
 

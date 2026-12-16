@@ -721,20 +721,7 @@ pub fn is_general_job(job: &Job) -> bool {
     job.mode == "general" || job.jd_text.trim().is_empty()
 }
 
-/// The "only confirmed skills" filter shared by the packer and PDF fitting.
-///
-/// `Some(set)` means only skills in `set` (plus pinned ones) may print; an empty set means
-/// only pinned skills. `None` means confirmation is off and normal ranking (including the
-/// `min_skills` top-up) applies. It is off for general jobs, for the low-lexical-fit fallback,
-/// and when no confirmed list was stored.
-///
-/// `scores.confirmed_none` (an explicit `--skills=` without `--accept-matches`, set by the
-/// packer) keeps `Some(empty)` even under the low-fit fallback: with nothing confirmed, lexical
-/// fit is always 0, so the fallback would otherwise turn "confirm nothing" into "print
-/// everything". An empty list from `--accept-matches` with zero matches keeps the fallback.
-///
-/// Score snapshots saved before `low_fit_fallback` existed lack the flag, so the old
-/// `fit_summary` prefix still counts as a fallback here (and only here).
+/// Ranking fallback changes scores, never the set of approved skills.
 pub fn confirmed_skill_filter(
     general_job: bool,
     scores: &ScoreResult,
@@ -746,10 +733,6 @@ pub fn confirmed_skill_filter(
     let confirmed = confirmed?;
     if scores.confirmed_none {
         return Some(HashSet::new());
-    }
-    let low_fit = scores.low_fit_fallback || scores.fit_summary.starts_with("Low lexical fit");
-    if low_fit {
-        return None;
     }
     Some(confirmed.iter().cloned().collect())
 }
@@ -847,19 +830,30 @@ mod tests {
     }
 
     #[test]
-    fn confirmed_skill_filter_is_off_for_general_jobs_and_low_fit_fallback() {
+    fn low_fit_does_not_expand_confirmation() {
         let one = vec!["skills/languages/rust".to_string()];
         let tailored = scores_for_filter(false, "");
         assert_eq!(confirmed_skill_filter(true, &tailored, Some(&one)), None);
         let fallback = scores_for_filter(true, "anything");
-        assert_eq!(confirmed_skill_filter(false, &fallback, Some(&one)), None);
+        assert_eq!(
+            confirmed_skill_filter(false, &fallback, Some(&one)),
+            Some(one.iter().cloned().collect())
+        );
         // Older snapshots: no flag, only the summary text.
-        let legacy =
-            scores_for_filter(false, "Low lexical fit (1 < 3); using general-mode ranking.");
-        assert_eq!(confirmed_skill_filter(false, &legacy, Some(&one)), None);
-        // Accept-matches with zero matches: empty list, low fit, no explicit flag -> fallback.
+        let legacy = scores_for_filter(
+            false,
+            "Low lexical fit (1 < 3); using general-mode ranking.",
+        );
+        assert_eq!(
+            confirmed_skill_filter(false, &legacy, Some(&one)),
+            Some(one.iter().cloned().collect())
+        );
+        // Accept-matches with zero matches: empty list, low fit, no automatic additions.
         let empty: Vec<String> = vec![];
-        assert_eq!(confirmed_skill_filter(false, &fallback, Some(&empty)), None);
+        assert_eq!(
+            confirmed_skill_filter(false, &fallback, Some(&empty)),
+            Some(HashSet::new())
+        );
         // Explicit `--skills=`: still nothing, even though it always scores as low fit.
         let mut explicit_none = scores_for_filter(true, "anything");
         explicit_none.confirmed_none = true;
@@ -867,7 +861,10 @@ mod tests {
             confirmed_skill_filter(false, &explicit_none, Some(&empty)),
             Some(HashSet::new())
         );
-        assert_eq!(confirmed_skill_filter(true, &explicit_none, Some(&empty)), None);
+        assert_eq!(
+            confirmed_skill_filter(true, &explicit_none, Some(&empty)),
+            None
+        );
     }
 
     fn skill(name: &str) -> Skill {
