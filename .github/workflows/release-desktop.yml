@@ -10,12 +10,17 @@ on:
         description: "Release semver matching Cargo.toml / tauri.conf.json (e.g. 0.2.0)"
         required: true
 
+# A tag push and a manual dispatch must not race each other to publication.
+concurrency:
+  group: ablebase-desktop-release
+  cancel-in-progress: false
+
 jobs:
   prepare:
     runs-on: ubuntu-latest
     outputs:
+      draft: ${{ steps.prepare.outputs.draft }}
       tag: ${{ steps.meta.outputs.tag }}
-      version: ${{ steps.meta.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -26,17 +31,19 @@ jobs:
       - name: Validate release version and updater signing config
         id: meta
         env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
           RELEASES_GITHUB_TOKEN: ${{ secrets.RELEASES_GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          if [ "${{ github.ref_type }}" = "tag" ]; then
-            TAG="${{ github.ref_name }}"
+          if [ "$REF_TYPE" = "tag" ]; then
+            TAG="$REF_NAME"
           else
-            RAW="${{ inputs.version }}"
+            RAW="$INPUT_VERSION"
             TAG="v${RAW#v}"
           fi
-          VER="${TAG#v}"
           node apps/desktop/scripts/version-check.mjs --tag "$TAG"
 
           PUBKEY="$(node -e 'const c=require("./apps/desktop/src-tauri/tauri.conf.json"); console.log((c.plugins?.updater?.pubkey || "").trim())')"
@@ -53,35 +60,17 @@ jobs:
             exit 1
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=$VER" >> "$GITHUB_OUTPUT"
 
-      - name: Ensure draft release exists in jaxon-larsen/ablebase-releases
+      - name: Find the release or create a new draft
+        id: prepare
         env:
           GH_TOKEN: ${{ secrets.RELEASES_GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tag }}
-        run: |
-          set -euo pipefail
-          REPO="jaxon-larsen/ablebase-releases"
-          if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
-            # Leave an already published release published. Turning it back into a
-            # draft hides it from the updater if a later publish step fails.
-            draft="$(gh release view "$TAG" -R "$REPO" --json isDraft --jq .isDraft)"
-            if [ "$draft" = "true" ]; then
-              gh release edit "$TAG" -R "$REPO" --title "Ablebase $TAG"
-            fi
-          else
-            cat <<'EOF' > /tmp/release-notes.md
-          Unsigned OS installers (signed with Tauri updater key) and standalone CLI archives for Windows, macOS, and Linux.
-
-          - Desktop ships ONNX Runtime in `resources/` when available at build time and checks `ablebase-releases` for updates.
-          - Standalone CLI (`ablebase-cli-*`) ships with ONNX Runtime side-by-side and supports `ablebase update`.
-          - Ranking defaults to `off` (lexical + BM25). Enable Lightweight ML in Settings or via `embed.enable` + `embed.preflight`.
-          EOF
-            gh release create "$TAG" -R "$REPO" --draft --title "Ablebase $TAG" --notes-file /tmp/release-notes.md
-          fi
+        run: node apps/desktop/scripts/release.mjs prepare "$TAG" >> "$GITHUB_OUTPUT"
 
   release:
     needs: prepare
+    if: needs.prepare.outputs.draft == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -134,6 +123,13 @@ jobs:
           npm run stage:ort
           ls -la src-tauri/resources
 
+      - name: Confirm draft before Tauri upload
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: node apps/desktop/scripts/release.mjs guard "$TAG"
+
       - name: Build and upload Tauri app
         uses: tauri-apps/tauri-action@v0
         env:
@@ -154,6 +150,7 @@ jobs:
 
   cli:
     needs: prepare
+    if: needs.prepare.outputs.draft == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -173,6 +170,9 @@ jobs:
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -248,92 +248,26 @@ jobs:
           GH_TOKEN: ${{ secrets.RELEASES_GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
+          set -euo pipefail
+          node apps/desktop/scripts/release.mjs guard "$TAG"
           gh release upload "$TAG" "${{ matrix.artifact }}" "${{ matrix.artifact }}.sha256" -R jaxon-larsen/ablebase-releases --clobber
 
   publish:
     needs: [prepare, release, cli]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      (needs.prepare.outputs.draft == 'false' ||
+       (needs.release.result == 'success' && needs.cli.result == 'success'))
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
 
-      - name: Assemble latest.json + SHA256SUMS.txt and publish release
+      - name: Publish draft or verify existing release
         env:
           GH_TOKEN: ${{ secrets.RELEASES_GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.tag }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          set -euo pipefail
-          REPO="jaxon-larsen/ablebase-releases"
-          TMP="$(mktemp -d)"
-          gh release download "$TAG" -R "$REPO" -p "*.sig" -p "*.sha256" -D "$TMP"
-
-          node - "$TMP" "$REPO" "$TAG" "$VERSION" <<'EOF'
-          const fs = require("node:fs");
-          const path = require("node:path");
-          const [dir, repo, tag, version] = process.argv.slice(2);
-          const files = fs.readdirSync(dir);
-          const platforms = {};
-          for (const file of files) {
-            if (!file.endsWith(".sig")) continue;
-            const sig = fs.readFileSync(path.join(dir, file), "utf8").trim();
-            const asset = file.slice(0, -4);
-            const url = `https://github.com/${repo}/releases/download/${tag}/${encodeURIComponent(asset)}`;
-            if (asset.endsWith("-setup.exe")) {
-              platforms["windows-x86_64"] = { signature: sig, url };
-            } else if (asset.endsWith(".msi") && !platforms["windows-x86_64"]) {
-              platforms["windows-x86_64"] = { signature: sig, url };
-            } else if (asset.endsWith(".AppImage")) {
-              platforms["linux-x86_64"] = { signature: sig, url };
-            } else if (asset.endsWith(".app.tar.gz")) {
-              platforms["darwin-aarch64"] = { signature: sig, url };
-            }
-          }
-          for (const req of ["windows-x86_64", "linux-x86_64", "darwin-aarch64"]) {
-            if (!platforms[req]) {
-              throw new Error(`Missing updater signature asset for platform '${req}'`);
-            }
-          }
-          const manifest = {
-            version,
-            notes: `Ablebase ${tag}`,
-            pub_date: new Date().toISOString(),
-            platforms,
-          };
-          fs.writeFileSync(path.join(dir, "latest.json"), JSON.stringify(manifest, null, 2) + "\n");
-
-          const sums = files
-            .filter((f) => f.endsWith(".sha256"))
-            .sort()
-            .map((f) => fs.readFileSync(path.join(dir, f), "utf8").trim())
-            .filter(Boolean)
-            .join("\n") + "\n";
-          fs.writeFileSync(path.join(dir, "SHA256SUMS.txt"), sums);
-          EOF
-
-          is_draft() {
-            gh release view "$TAG" -R "$REPO" --json isDraft --jq .isDraft
-          }
-          draft="$(is_draft)"
-          if [[ "$draft" == true ]]; then
-            gh release upload "$TAG" "$TMP/latest.json" "$TMP/SHA256SUMS.txt" -R "$REPO" --clobber
-            # GitHub may commit publication even when the PATCH returns HTTP 500.
-            if ! gh release edit "$TAG" -R "$REPO" --draft=false; then
-              echo "::warning::Publish request failed. Checking the actual release state."
-            fi
-          fi
-
-          # Rerunning this job on a published release must never replace live files.
-          [[ "$(is_draft)" == false ]] || { echo "::error::Release is not public"; exit 1; }
-          gh release download "$TAG" -R "$REPO" -p latest.json -p SHA256SUMS.txt -D "$TMP/live"
-          cmp "$TMP/SHA256SUMS.txt" "$TMP/live/SHA256SUMS.txt"
-          node - "$TMP" <<'EOF'
-          const assert = require("node:assert/strict");
-          const dir = process.argv[2];
-          const expected = require(dir + "/latest.json");
-          const live = require(dir + "/live/latest.json");
-          // A rerun generates a new timestamp, but the published date must stay intact.
-          assert.ok(Number.isFinite(Date.parse(live.pub_date)), "Invalid updater publication date");
-          assert.deepEqual(live, { ...expected, pub_date: live.pub_date });
-          EOF
+          MODE: ${{ needs.prepare.outputs.draft == 'true' && 'publish' || 'verify' }}
+        run: node apps/desktop/scripts/release.mjs "$MODE" "$TAG"

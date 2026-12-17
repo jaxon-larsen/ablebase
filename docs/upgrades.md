@@ -2,6 +2,24 @@
 
 Candidate directions for future Ablebase releases, grounded in a local evidence library, user-confirmed claims, and deterministic resume selection. The [portfolio and companion boundaries](architecture.md#skillsbase-cutover) remain separate from this backlog.
 
+## Resume builder retrospective · v0.2.1
+
+The goal was a builder that people in any profession could use with minimal setup and customize as needed. Ablebase now supports flexible sections, reusable entries, standalone bullets and several ways to present the same content. The main gap is still the experience of creating a first resume.
+
+The interface carries assumptions from the original software internship workflow. For example, a new library defaults to a minimum of 10 skills and a maximum of 16. Someone writing a nursing resume may need to highlight licenses and clinical rotations without listing ten skills. They should be able to do that without changing a global setting.
+
+Nine starters and five styles offer different section orders, typography and spacing, but most share a similar page layout. Editing also varies by content type. A job title is editable in the preview, while grouped skills require the outline. Splitting related controls across **Design**, **Draft options**, **Document options** and **Section settings** makes users guess where to look.
+
+Keep local storage, reusable evidence, draft-specific wording, optional job tailoring, PDF and Word export, and CLI automation. Reconsider which controls belong in the everyday editing flow. Remove redundant ones and move profession-specific rules into opt-in presets.
+
+### Suggested next step
+
+Prototype one complete [resume creation flow](builder.md) before adding more features. Build it around four concepts users already know — **resume, section, entry and template**. Start with two visually distinct page layouts. Let someone choose a template, type directly on the page or reuse library content, rearrange sections, optionally tailor the draft to a job, and export.
+
+Test the prototype against the current builder with the same fictional applicants. Include a nurse with licenses, a restaurant manager with promotions at one employer, a researcher with a long publication list and a student tailoring a one-page internship resume.
+
+For each case, record where someone needs help, opens settings or encounters an irrelevant warning. Check that they can edit titles, dates and bullets consistently and switch templates without losing content. Use those observations to decide what to keep, combine or remove before changing the underlying data model again.
+
 ## Import and Onboarding
 
 Desktop restore reads Ablebase ZIPs. Scripts can create records using the [JSON API](cli.md).

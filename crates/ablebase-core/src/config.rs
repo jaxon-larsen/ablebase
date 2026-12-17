@@ -177,8 +177,8 @@ pub fn app_data_db_path() -> PathBuf {
         .join("library.db")
 }
 
-/// Platform local-app-data host state path (e.g. `%LOCALAPPDATA%\ablebase\state.json`).
-pub fn app_state_path() -> PathBuf {
+// State and preview files must follow the same Windows profile override.
+fn local_app_dir() -> PathBuf {
     #[cfg(windows)]
     let local_data = env::var_os("LOCALAPPDATA")
         .filter(|path| !path.is_empty())
@@ -189,15 +189,16 @@ pub fn app_state_path() -> PathBuf {
     local_data
         .unwrap_or_else(|| PathBuf::from("."))
         .join("ablebase")
-        .join("state.json")
+}
+
+/// Platform local-app-data host state path (e.g. `%LOCALAPPDATA%\ablebase\state.json`).
+pub fn app_state_path() -> PathBuf {
+    local_app_dir().join("state.json")
 }
 
 /// Platform local-app-data output directory (e.g. `%LOCALAPPDATA%\ablebase\output`).
 pub fn app_local_output_dir() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("ablebase")
-        .join("output")
+    local_app_dir().join("output")
 }
 
 fn absolutize_path(path: &Path) -> PathBuf {
