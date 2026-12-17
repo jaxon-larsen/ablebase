@@ -10,7 +10,7 @@ use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
 
 #[derive(Parser, Debug)]
-#[command(name = "ablebase", about = "Evidence-grounded resume engine")]
+#[command(name = "ablebase", version, about = "Evidence-grounded resume engine")]
 struct Cli {
     #[arg(long, global = true)]
     db: Option<PathBuf>,
@@ -100,6 +100,18 @@ enum SelectionAction {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
+    /// Check for and install standalone CLI updates from ablebase-releases
+    Update {
+        /// Check whether a newer version is available without downloading
+        #[arg(long)]
+        check: bool,
+        /// Install a specific version (defaults to latest)
+        #[arg(long)]
+        version: Option<String>,
+        /// Print JSON output
+        #[arg(long)]
+        json: bool,
+    },
     /// Unified resume builder
     Resume {
         #[command(subcommand)]
@@ -315,6 +327,17 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    ablebase_core::self_update::cleanup_old_self_update_backups();
+
+    if let Commands::Update {
+        check,
+        version,
+        json: as_json,
+    } = &cli.command
+    {
+        return run_cli_update(*check, version.as_deref(), *as_json);
+    }
+
     let mut app = App::open(cli.db.as_deref())?;
 
     match cli.command {
@@ -589,7 +612,48 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Commands::Library {
             action: LibraryAction::Repair,
         } => dispatch_print(&mut app, "library.repair", json!({})),
+        Commands::Update { .. } => unreachable!("handled before opening DB"),
     }
+}
+
+fn run_cli_update(
+    check_only: bool,
+    version: Option<&str>,
+    as_json: bool,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let current = env!("CARGO_PKG_VERSION");
+    if check_only {
+        let info = ablebase_core::self_update::check_cli_update(current)?;
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&info)?);
+        } else if info.update_available {
+            println!(
+                "Update available: {} -> {} ({})",
+                info.current_version, info.latest_version, info.artifact_name
+            );
+        } else {
+            println!("ablebase {} is up to date.", info.current_version);
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let exe = std::env::current_exe()?;
+    let outcome = ablebase_core::self_update::install_cli_update(&exe, current, version)?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+    } else if outcome.updated {
+        println!(
+            "Updated ablebase {} -> {} at {}",
+            outcome.previous_version, outcome.updated_version, outcome.cli_path
+        );
+    } else {
+        println!(
+            "ablebase {} ({})",
+            outcome.previous_version,
+            outcome.skipped_reason.as_deref().unwrap_or("no changes")
+        );
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// `--skills a,b` → trimmed ids; `--skills=` → an explicit empty confirmation.

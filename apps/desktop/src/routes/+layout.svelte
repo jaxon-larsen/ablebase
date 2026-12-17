@@ -5,6 +5,12 @@
   import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
   import { isTauri } from "@tauri-apps/api/core";
   import { libraryInfo, openDb, repairLibrary, type LibraryInfo } from "$lib/api";
+  import {
+    dismissUpdateBanner,
+    initUpdateCheck,
+    installAndRestart,
+    updaterState,
+  } from "$lib/updater.svelte";
 
   let { children } = $props();
 
@@ -43,6 +49,7 @@
     } catch (e) {
       error = String(e);
     }
+    void initUpdateCheck();
   });
 
   async function openLibrary() {
@@ -136,6 +143,32 @@
     </div>
   {:else if repairStatus}
     <p class="muted banner-info" role="status">{repairStatus}</p>
+  {/if}
+
+  {#if !updaterState.dismissed && updaterState.availableVersion}
+    <div class="banner-info row-banner" role="status">
+      <span>
+        <strong>Ablebase v{updaterState.availableVersion}</strong> is available.
+        {#if updaterState.status === "downloading"}
+          Downloading ({(updaterState.downloadedBytes / 1_000_000).toFixed(1)}{updaterState.contentLength ? ` / ${(updaterState.contentLength / 1_000_000).toFixed(1)}` : ""} MB)…
+        {:else if updaterState.status === "installing"}
+          Installing update…
+        {/if}
+      </span>
+      <span class="banner-actions">
+        <button
+          type="button"
+          class="primary"
+          disabled={updaterState.status === "downloading" || updaterState.status === "installing"}
+          onclick={() => void installAndRestart()}
+        >
+          Update &amp; restart
+        </button>
+        {#if updaterState.status !== "downloading" && updaterState.status !== "installing"}
+          <button type="button" onclick={dismissUpdateBanner}>Dismiss</button>
+        {/if}
+      </span>
+    </div>
   {/if}
 
   <main class="main">
@@ -254,6 +287,19 @@
 
   .banner-warn span {
     margin-left: 0.75rem;
+  }
+
+  .row-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.65rem;
+  }
+
+  .banner-actions {
+    display: flex;
+    gap: 0.5rem;
   }
 
   .main {

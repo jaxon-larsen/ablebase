@@ -13,7 +13,8 @@ Ablebase is a **local evidence library** and **tailored resume builder**:
 - **Packer (`ablebase-optimize`):** Calibrated greedy page-budget selection (`pack_greedy`) plus closed-loop selection fitting (`pack_and_fit` / `fit_selection_with_oracle`) over an abstract `PageOracle` seam; eligibility gates always apply ([packer.md](packer.md)).
 - **Render (`ablebase-render`):** Builds a format-neutral `ResumeDocument` once (`document`), then sinks to Typst PDF/SVG (`typst`) and OOXML DOCX (`docx`); `fit` provides `TypstPageOracle` page measurement and optional strict overflow checks (`--no-trim`), and `output` owns public render entry points. Word determines DOCX pagination. Does not invent content (e.g. GPA scale).
 - **Automation (`ablebase-cli`):** JSON stdin/stdout API plus thin subcommand wrappers ([cli.md](cli.md)).
-- **Desktop (`apps/desktop`):** Tauri 2 + SvelteKit shell calling the same engine.
+- **Desktop (`apps/desktop`):** Tauri 2 + SvelteKit shell calling the same engine, with signed self-updates via `tauri-plugin-updater` against `jaxon-larsen/ablebase-releases` (keeping user-installed standalone `ablebase` CLI versions aligned).
+- **Distribution:** `release-desktop.yml` publishes signed Desktop installers, `latest.json`, CLI archives, and `SHA256SUMS.txt` at matching semver versions; `ablebase update` updates the standalone CLI with SHA-256 verification.
 - **Seams:** Content → library vocabulary → job → ranking policy → eligibility rules → selection → presentation → render. Keep concerns on the right seam.
 
 ```mermaid

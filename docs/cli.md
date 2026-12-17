@@ -31,6 +31,8 @@ ablebase revision revert --id <revision_id>
 ablebase job load --file <path> [--id <listing_id>] [--all] [--status <status>]
 ablebase job list
 ablebase library repair
+ablebase update [--check] [--version <semver>] [--json]
+ablebase --version
 ablebase export-site --out <json-or-site-root> [--include-excluded] [--resume <selection_id>=<dest_path>]...
 ```
 

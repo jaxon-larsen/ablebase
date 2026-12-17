@@ -21,6 +21,12 @@
     type MlTier,
     type PaperSize,
   } from "$lib/api";
+  import {
+    checkForUpdates,
+    installAndRestart,
+    loadUpdaterMeta,
+    updaterState,
+  } from "$lib/updater.svelte";
 
   const DEFAULT_SECTION_TITLES: Record<string, string> = {
     education: "Education",
@@ -445,7 +451,10 @@
     }
   }
 
-  onMount(load);
+  onMount(() => {
+    void load();
+    void loadUpdaterMeta();
+  });
 </script>
 
 <section class="settings">
@@ -696,6 +705,53 @@
         {/each}
       </ul>
     {/if}
+  </section>
+
+  <section class="panel" aria-labelledby="updates-heading">
+    <h2 id="updates-heading">App updates</h2>
+    <p class="muted">
+      {#if updaterState.appVersion}
+        Installed version: v{updaterState.appVersion}
+      {:else}
+        Desktop updater status
+      {/if}
+      {#if updaterState.status === "checking"}
+        — Checking for updates…
+      {:else if updaterState.status === "up-to-date"}
+        — Up to date.
+      {:else if updaterState.status === "available" && updaterState.availableVersion}
+        — v{updaterState.availableVersion} is ready to install.
+      {:else if updaterState.status === "downloading"}
+        — Downloading ({(updaterState.downloadedBytes / 1_000_000).toFixed(1)}{updaterState.contentLength ? ` / ${(updaterState.contentLength / 1_000_000).toFixed(1)}` : ""} MB)…
+      {:else if updaterState.status === "installing"}
+        — Installing and restarting…
+      {/if}
+    </p>
+    {#if updaterState.error}
+      <p class="err" role="alert">{updaterState.error}</p>
+    {/if}
+    {#if updaterState.cliNotice}
+      <p class="muted" role="status">{updaterState.cliNotice}</p>
+    {/if}
+    <div class="actions">
+      <button
+        type="button"
+        disabled={busy || updaterState.status === "checking" || updaterState.status === "downloading" || updaterState.status === "installing"}
+        onclick={() => void checkForUpdates({ silent: false })}
+      >
+        Check for updates
+      </button>
+      {#if updaterState.availableVersion}
+        <button
+          type="button"
+          class="primary"
+          disabled={busy || updaterState.status === "downloading" || updaterState.status === "installing"}
+          onclick={() => void installAndRestart()}
+        >
+          Update &amp; restart (v{updaterState.availableVersion})
+        </button>
+      {/if}
+    </div>
   </section>
 
   {#if error}<p class="err" role="alert">{error}</p>{/if}

@@ -16,6 +16,7 @@ pub mod models;
 pub mod presentation;
 pub mod revision;
 pub mod scoring;
+pub mod self_update;
 pub mod site_export;
 pub mod store;
 #[doc(hidden)]

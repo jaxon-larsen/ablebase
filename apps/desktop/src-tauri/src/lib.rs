@@ -145,6 +145,28 @@ fn save_resume(
     })
 }
 
+#[tauri::command]
+fn updater_configured(app: tauri::AppHandle) -> bool {
+    app.config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|v| v.get("pubkey"))
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+#[tauri::command]
+async fn sync_installed_cli(
+    target_version: String,
+) -> Result<Option<ablebase_core::self_update::CliUpdateOutcome>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        ablebase_core::self_update::sync_installed_cli(&target_version).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 fn save_resume_file(
     db: &ablebase_core::Db,
     selection_id: &str,
@@ -174,6 +196,8 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Arc::new(AppState {
             inner: Mutex::new(handle),
         }))
@@ -184,6 +208,8 @@ pub fn run() {
             render_selection,
             preview_docx,
             save_resume,
+            updater_configured,
+            sync_installed_cli,
         ])
         .setup(|_| {
             #[cfg(windows)]
