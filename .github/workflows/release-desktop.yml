@@ -63,7 +63,12 @@ jobs:
           set -euo pipefail
           REPO="jaxon-larsen/ablebase-releases"
           if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
-            gh release edit "$TAG" -R "$REPO" --draft=true --title "Ablebase $TAG"
+            # Leave an already published release published. Turning it back into a
+            # draft hides it from the updater if a later publish step fails.
+            draft="$(gh release view "$TAG" -R "$REPO" --json isDraft --jq .isDraft)"
+            if [ "$draft" = "true" ]; then
+              gh release edit "$TAG" -R "$REPO" --title "Ablebase $TAG"
+            fi
           else
             cat <<'EOF' > /tmp/release-notes.md
           Unsigned OS installers (signed with Tauri updater key) and standalone CLI archives for Windows, macOS, and Linux.

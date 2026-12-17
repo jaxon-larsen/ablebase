@@ -211,6 +211,9 @@ pub fn install_cli_update_at(
         )));
     }
 
+    let resolved = resolve_cli_target(target_exe);
+    let target_exe = resolved.as_path();
+
     let target_dir = target_exe
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -427,8 +430,16 @@ pub fn detect_installed_cli() -> Option<PathBuf> {
     if let Some(local) = dirs::data_local_dir() {
         candidates.push(local.join("ablebase").join(bin_name));
         candidates.push(local.join("ablebase").join("bin").join(bin_name));
+        // Installed layout used on Windows and Linux: .../Ablebase/cli/ablebase
+        candidates.push(local.join("Ablebase").join("cli").join(bin_name));
+        candidates.push(local.join("ablebase").join("cli").join(bin_name));
     }
-    candidates.into_iter().find(|p| p.is_file())
+    candidates.into_iter().find(|p| p.is_file()).map(|p| resolve_cli_target(&p))
+}
+
+/// Follow a symlink so an update replaces the real CLI binary, not the link.
+fn resolve_cli_target(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 pub fn probe_cli_version(cli_path: &Path) -> Result<Option<String>> {
