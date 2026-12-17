@@ -768,6 +768,55 @@ fn append_unique(v: &mut Vec<String>, id: &str) {
         v.push(id.into())
     }
 }
+
+const SKILL_TARGET: &str = "Skills included: ";
+
+pub fn skill_target_warning(count: usize, target: usize, confirmed_only: bool) -> Option<String> {
+    if count >= target {
+        return None;
+    }
+    let action = if confirmed_only {
+        "Confirm more skills for this job or lower the minimum in Settings."
+    } else {
+        "Choose more skills from your library or lower the minimum in Settings."
+    };
+    Some(format!(
+        "{SKILL_TARGET}{count}. Your minimum is {target}. {action}"
+    ))
+}
+
+/// A build report is a snapshot. Refresh its skill count after fitting or editing,
+/// without changing historical reports or unrelated warnings.
+pub fn draft_skill_warning(sel: &Selection, outline: &Outline, target: usize) -> Option<String> {
+    let confirmed = sel
+        .confirmed_skills
+        .as_ref()
+        .filter(|_| !outline.general_skills);
+    if confirmed.is_some_and(Vec::is_empty)
+        || !outline.sections.iter().any(|s| {
+            !s.hidden
+                && !s.manual_only
+                && s.max_entries != Some(0)
+                && s.sources.iter().any(|source| source == "skill")
+        })
+        || sel.score_snapshot.as_ref().is_none_or(|scores| {
+            !scores["skill_scores"].as_object().is_some_and(|skills| {
+                skills.keys().any(|id| {
+                    !sel.presentation.hidden.contains(id)
+                        && confirmed.is_none_or(|ids| ids.contains(id))
+                })
+            })
+        })
+    {
+        return None;
+    }
+    skill_target_warning(sel.included.skills.len(), target, confirmed.is_some())
+}
+
+pub fn is_skill_warning(message: &str) -> bool {
+    message.starts_with(SKILL_TARGET) || message.starts_with("skills: printed ")
+}
+
 pub fn sync(db: &Db, sel: &mut Selection, o: &Outline) -> Result<Vec<String>> {
     let records = db.records()?;
     let valid: HashSet<_> = records

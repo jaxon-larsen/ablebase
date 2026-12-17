@@ -111,7 +111,7 @@
     </div>
     <nav aria-label="Primary">
       <a href="/" class:active={$page.url.pathname === "/"}>Library</a>
-      <a href="/build" class:active={$page.url.pathname.startsWith("/build")}>Build resume</a>
+      <a href="/build" class:active={$page.url.pathname.startsWith("/build")}>Résumés</a>
       <a href="/settings" class:active={$page.url.pathname.startsWith("/settings")}>Settings</a>
     </nav>
     <div class="right">
@@ -183,6 +183,15 @@
     flex-direction: column;
   }
 
+  @media (min-width: 741px) and (min-height: 491px) {
+    .shell:has(:global(.library)):not(:has(.banner-warn)) { height:100dvh }
+    .main:has(:global(.library)) { min-height:0 }
+  }
+  @media (max-width: 940px) { .brand .tag, .right .db { display:none } }
+  @media (max-width: 660px) {
+    .shell .top { grid-template-columns:1fr auto; gap:.4rem; padding:.5rem }
+    nav { grid-row:2; grid-column:1/-1 }
+  }
   .top {
     display: grid;
     grid-template-columns: 1fr auto 1fr;

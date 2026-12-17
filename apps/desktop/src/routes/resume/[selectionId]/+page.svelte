@@ -1,5 +1,7 @@
 <script lang="ts">
   import OutlineEditor from "$lib/components/OutlineEditor.svelte";
+  let outline = $state<OutlineEditor>();
+  const pending = $derived(outline?.hasPendingChanges() ?? false);
   let revision=$state(0);
   let modern=$state(false);
   import { page } from "$app/stores";
@@ -133,8 +135,7 @@
   const otherFileKind = $derived<ResumeFileKind>(fileKind === "pdf" ? "docx" : "pdf");
   const documentMap = $derived(word?.document_map ?? result?.document_map);
   const renderedIds = $derived(documentMap ? new Set(documentMap.map((block) => block.id)) : null);
-  // Composite entry lines contain organization and dates. Edit their individual
-  // fields in the outline. A repeated source shares one wording override.
+  // Bullet wording can also update the library. Composite lines use the field editor.
   const editableBlocks = $derived(Array.from(new Map(documentMap?.filter(({kind,id})=>
     modern ? kind==="bullet" && id.includes(":") : kind==="bullet"||kind==="entity"||kind==="skill"
   ).map(block=>[block.id,block])).values()));
@@ -152,19 +153,19 @@
     error = "";
     status = "";
     try {
+      const info=await api<{warnings:string[];report:{warnings?:string[];omitted_required_skills?:OmittedSkill[]}|null;selection:ResumeSelection}>("review.get",{id:targetId});
       if (loadedSelectionId !== targetId) {
         result = null;
         word = null;
         pdfUrl = "";
         editTarget = null;
         showEvidence = false;
-        const selection = await api<ResumeSelection>("selection.get", { id: targetId });
+        const selection = info.selection;
         fileKind = selection.presentation.file_kind ?? "pdf";
         modern=!!(selection.presentation as {outline?:unknown}).outline;
         loadedSelectionId = targetId;
         void loadTitle(selection);
       }
-      const info=await api<{warnings:string[];report:{warnings?:string[];omitted_required_skills?:OmittedSkill[]}|null;selection:ResumeSelection}>("review.get",{id:targetId});
       buildWarnings=Array.from(new Set([...info.warnings,...(info.report?.warnings??[])]));
       omittedSkills=info.report?.omitted_required_skills??[];
       modern=!!(info.selection.presentation as {outline?:unknown}).outline;
@@ -235,7 +236,7 @@
   }
 
   async function exportResume(kind: ResumeFileKind) {
-    if (!documentMap || rendering || renderError || exporting) return;
+    if (!documentMap || pending || rendering || renderError || exporting) return;
     saveMenuOpen = false;
     exporting = true;
     error = "";
@@ -290,7 +291,13 @@
 
   function openTextEditor(id: string) {
     if (!rendering && !exporting && !renderError) {
+      if (pending) return;
+      error = "";
       editTarget = editableBlocks.find((block) => block.id === id) ?? null;
+      if (!editTarget && modern) {
+        const block = documentMap?.find(b => b.id === id);
+        if (block) void outline?.editBlock(block);
+      }
     }
   }
 </script>
@@ -305,13 +312,13 @@
       <button type="button" disabled={rendering || exporting} onclick={() => (showReview = true)}>
         Review
       </button>
-      <button type="button" disabled={rendering || exporting} onclick={() => (showOptions = true)}>
+      <button type="button" disabled={pending || rendering || exporting} onclick={() => (showOptions = true)}>
         Draft options
       </button>
       {#if !modern}<button type="button" disabled={rendering || exporting} onclick={() => (showEvidence = true)}>
         Choose evidence
       </button>{/if}
-      {#if documentMap && !rendering && !exporting && !renderError}
+      {#if documentMap && !pending && !rendering && !exporting && !renderError}
         <details class="save-menu" bind:open={saveMenuOpen}>
           <summary>Save as…</summary>
           <div class="file-options">
@@ -327,7 +334,7 @@
 
   {#if buildWarnings.length}
     <div class="warn" role="alert">
-      <strong>Built with warnings</strong>
+      <strong>Review before exporting</strong>
       <ul>
         {#each buildWarnings as warning (warning)}<li>{warning}</li>{/each}
       </ul>
@@ -338,7 +345,7 @@
   {#if evidenceNotice}<p class="muted" role="status">{evidenceNotice}</p>{/if}
 
   <div class="workspace">
-    <OutlineEditor {selectionId} {revision} onSaved={async()=>{await load()}}/>
+    <OutlineEditor bind:this={outline} {selectionId} {revision} onSaved={async()=>{await load()}}/>
   <section class="preview" aria-label="Resume preview">
     <div class="preview-bar">
       <span class="muted" role="status">
@@ -350,8 +357,13 @@
           {result.page_count} {result.page_count === 1 ? "page" : "pages"}
         {/if}
       </span>
-      {#if editableBlocks.length && !renderError}
-        <button type="button" disabled={rendering || exporting} onclick={() => (editTarget = editableBlocks[0])}>Edit text</button>
+      {#if pending}
+        <span class="muted">Apply changes to update the preview and export.</span>
+      {:else if modern}
+        <span class="muted">Click a heading, entry or bullet to edit.</span>
+      {/if}
+      {#if editableBlocks.length && !pending && !renderError}
+        <button type="button" disabled={rendering || exporting} onclick={() => openTextEditor(editableBlocks[0].id)}>{modern ? "Edit bullets" : "Edit text"}</button>
       {/if}
     </div>
 

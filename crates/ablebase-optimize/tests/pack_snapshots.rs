@@ -573,7 +573,10 @@ fn tailored_confirm_does_not_top_up_unconfirmed_skills_above_confirmed_set() {
     let skills = ids(&out.included.skills);
     assert_eq!(skills, HashSet::from([SK_PYTHON, SK_PYTEST]));
     assert!(
-        out.warnings.iter().any(|w| w.contains("min_skills")),
+        out.warnings
+            .iter()
+            .any(|w| w.contains("Skills included: 2. Your minimum is 4.")
+                && w.contains("Confirm more skills")),
         "expected transparent min_skills warning without injecting unconfirmed skills: {:?}",
         out.warnings
     );
@@ -610,10 +613,10 @@ fn tailored_empty_confirmation_prints_no_unconfirmed_skills() {
         out.included.skills
     );
     assert!(
-        out.warnings
+        !out.warnings
             .iter()
-            .any(|w| w.contains("min_skills") && w.contains("only confirmed or pinned")),
-        "expected the confirmed-only min_skills warning: {:?}",
+            .any(|w| ablebase_core::builder::is_skill_warning(w)),
+        "an explicit empty confirmation should not prompt for more skills: {:?}",
         out.warnings
     );
 }

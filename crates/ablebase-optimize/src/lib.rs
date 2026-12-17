@@ -716,22 +716,16 @@ pub fn pack_greedy(mut input: PackInput) -> Result<PackOutput> {
         }
     }
     let mut warnings = Vec::new();
-    if included.skills.len() < min_skill_reserve {
-        if input.confirmed_skills.is_some() {
-            warnings.push(format!(
-                "skills: printed {} of the {} minimum (presentation.min_skills); \
-                 only confirmed or pinned skills are included for tailored builds",
-                included.skills.len(),
-                min_skill_reserve
-            ));
-        } else {
-            warnings.push(format!(
-                "skills: printed {} of the {} minimum (presentation.min_skills); \
-                 no more eligible skills fit the rules and page budget",
-                included.skills.len(),
-                min_skill_reserve
-            ));
-        }
+    if !input
+        .confirmed_skills
+        .as_ref()
+        .is_some_and(HashSet::is_empty)
+    {
+        warnings.extend(ablebase_core::builder::skill_target_warning(
+            included.skills.len(),
+            min_skill_reserve,
+            input.confirmed_skills.is_some(),
+        ));
     }
 
     // Publications, classes, certifications, then awards, with leftover budget (docs/packer.md)
@@ -1912,7 +1906,11 @@ mod tests {
         let out = pack_greedy(skills_input(few, 1.0, rule_ctx.clone())).unwrap();
         assert_eq!(out.included.skills.len(), 2);
         assert_eq!(out.warnings.len(), 1);
-        assert!(out.warnings[0].contains("min_skills"), "{:?}", out.warnings);
+        assert!(
+            out.warnings[0].contains("Your minimum is 5"),
+            "{:?}",
+            out.warnings
+        );
 
         // Rule gates still apply during the top-up (heading cap of 1 leaves 1 printed).
         let mut capped = rule_ctx;

@@ -199,6 +199,19 @@ pub fn handle(db: &Db, cmd: &str, p: &Value) -> Result<Value> {
                 }
             }
             let settings = db.get_settings()?;
+            if let Some(messages) = report["warnings"].as_array_mut() {
+                let was_short = messages
+                    .iter()
+                    .any(|m| m.as_str().is_some_and(builder::is_skill_warning));
+                messages.retain(|m| !m.as_str().is_some_and(builder::is_skill_warning));
+                if was_short {
+                    if let Some(message) =
+                        builder::draft_skill_warning(&sel, &o, settings.presentation.min_skills)
+                    {
+                        messages.push(json!(message));
+                    }
+                }
+            }
             let omissions = required
                 .iter()
                 .filter_map(|id| {
@@ -264,6 +277,26 @@ pub fn handle(db: &Db, cmd: &str, p: &Value) -> Result<Value> {
                         sel.presentation.text.insert(key.clone(), text.into());
                     } else {
                         sel.presentation.text.remove(key);
+                    }
+                }
+            }
+            if let Some(fields) = p.get("fields") {
+                for (key, value) in fields
+                    .as_object()
+                    .ok_or_else(|| Error::InvalidParams("fields must be an object".into()))?
+                {
+                    match value {
+                        Value::Null => {
+                            sel.presentation.fields.remove(key);
+                        }
+                        Value::String(text) => {
+                            sel.presentation.fields.insert(key.clone(), text.clone());
+                        }
+                        _ => {
+                            return Err(Error::InvalidParams(
+                                "Expected field text or null to reset".into(),
+                            ))
+                        }
                     }
                 }
             }

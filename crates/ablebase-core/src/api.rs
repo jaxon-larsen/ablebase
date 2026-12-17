@@ -1329,7 +1329,29 @@ mod tests {
             "Rust"
         );
 
-        // Delete snapshots entity + bullets and reverts cleanly
+        // A typed delete must preserve the builder fields and skill heading as well.
+        let skill_id = "skills/languages/rust";
+        let fields = json!([{"label":"Level", "value":"Advanced", "role":"", "hidden":false}]);
+        app.db
+            .entry_write_inner(
+                &json!({
+                    "id": skill_id, "preset":"skill", "data":{}, "fields": fields,
+                    "description":"Systems programming"
+                }),
+                false,
+                false,
+            )
+            .unwrap();
+        let mut settings = app.db.get_settings().unwrap();
+        settings
+            .presentation
+            .skill_headings
+            .push("Languages".into());
+        settings
+            .presentation
+            .skill_heading_overrides
+            .insert(skill_id.into(), "Languages".into());
+        app.db.upsert_settings(&settings).unwrap();
         app.handle(Request {
             schema_version: SCHEMA_VERSION,
             id: None,
@@ -1346,6 +1368,17 @@ mod tests {
             .find(|r| r.action == "delete")
             .unwrap();
         app.db.revert_revision(del_rev.id).unwrap();
+        let restored = app.db.records().unwrap().remove(0);
+        assert_eq!(restored.fields, fields);
+        assert_eq!(restored.description.as_deref(), Some("Systems programming"));
+        assert_eq!(
+            app.db
+                .get_settings()
+                .unwrap()
+                .presentation
+                .skill_heading_overrides[skill_id],
+            "Languages"
+        );
         assert_eq!(
             app.db.get_skill("skills/languages/rust").unwrap().name,
             "Rust"

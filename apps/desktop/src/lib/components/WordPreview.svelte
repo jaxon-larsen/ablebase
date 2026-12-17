@@ -9,7 +9,7 @@
 
   const tags = { title: "h2", heading: "h3", contact: "p", entry: "p", detail: "p", body: "p", bullet: "p" } as const;
   const editableIds = $derived(new Set(preview.document_map.filter((block) =>
-    preview.style ? block.kind === "bullet" && block.id.includes(":") : block.kind === "bullet" || block.kind === "entity" || block.kind === "skill",
+    preview.style ? !block.id.startsWith("group/") && (block.kind !== "detail" || block.id.split("/").length === 2) : block.kind === "bullet" || block.kind === "entity" || block.kind === "skill",
   ).map((block) => block.id)));
 </script>
 
@@ -32,7 +32,24 @@
 >
   {#each preview.paragraphs as paragraph}
     <svelte:element this={tags[paragraph.kind]} class={'word-' + paragraph.kind}>
-      {#if paragraph.kind === "bullet"}<span class="bullet-mark" aria-hidden="true">{preview.style?.marker??"•"}</span>{/if}{#each paragraph.runs as run}{#if run.block_id && editableIds.has(run.block_id)}{@const id = run.block_id}<button type="button" class="word-edit" {disabled} onclick={() => onEdit(id)} title="Edit text">{run.text}</button>{:else if run.href}<a href={run.href} target="_blank" rel="noreferrer">{run.text}</a>{:else if paragraph.kind==="entry" && run.text.includes("\t")}<span class="dated"><span>{run.text.split("\t")[0]}</span><span>{run.text.split("\t")[1]}</span></span>{:else}<span class="word-run">{run.text}</span>{/if}{/each}
+      {#if paragraph.kind === "bullet"}
+        <span class="bullet-mark" aria-hidden="true">{preview.style?.marker ?? "•"}</span>
+      {/if}
+      {#each paragraph.runs as run}
+        {#if run.block_id && editableIds.has(run.block_id)}
+          {@const id = run.block_id}
+          <button type="button" class="word-edit" class:entry={paragraph.kind === "entry"}
+            {disabled} onclick={() => onEdit(id)} title="Edit text">
+            {#if paragraph.kind === "entry" && run.text.includes("\t")}
+              <span class="dated"><span>{run.text.split("\t")[0]}</span><span>{run.text.split("\t")[1]}</span></span>
+            {:else}{run.text}{/if}
+          </button>
+        {:else if run.href}
+          <a href={run.href} target="_blank" rel="noreferrer">{run.text}</a>
+        {:else}
+          <span class="word-run">{run.text}</span>
+        {/if}
+      {/each}
     </svelte:element>
   {/each}
 </article>
@@ -71,6 +88,7 @@
   .word.custom .bullet-mark {left:var(--word-indent)}
   .word.centered :global(.word-title), .word.centered :global(.word-contact) {text-align:center}
   .word.ruled :global(.word-heading) {border-bottom:1px solid var(--word-accent)}
+  .entry { width:100% }
   .dated {display:flex;justify-content:space-between;gap:10pt}
   .dated span:last-child {white-space:nowrap;font-weight:400}
   .word-run,
@@ -86,7 +104,7 @@
     font: inherit;
     color: inherit;
     text-align: inherit;
-    white-space: inherit;
+    white-space: pre-wrap;
     max-width: 100%;
     overflow-wrap: inherit;
   }

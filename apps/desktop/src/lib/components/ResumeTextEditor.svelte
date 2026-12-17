@@ -31,7 +31,7 @@
   onMount(() => {
     select(initial);
     dialog.showModal();
-    target.focus();
+    textArea.focus();
   });
 
   async function save(event: SubmitEvent) {

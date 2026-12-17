@@ -19,7 +19,11 @@
   } from "$lib/api";
   import { newEntityId } from "$lib/slug";
 
-  type Starter = {id:string;name:string;pages:number;outline:{sections:{title:string}[];style:{name:string;color:string}}};
+  import { page } from "$app/stores";
+  import TemplatePreview from "$lib/components/TemplatePreview.svelte";
+  import { loadTemplates, type Starter } from "$lib/templates";
+
+  let skillQuery = $state("");
   let starters=$state<Starter[]>([]);
   let starter=$state("professional");
   let strictFit=$state(false);
@@ -67,9 +71,18 @@
     return librarySkills.filter((s) => !s.exclude && !listed.has(s.id));
   });
 
+  const matches = $derived(addable.filter(skill => skill.name.toLowerCase().includes(skillQuery.trim().toLowerCase())));
+
   onMount(() => {
     void loadSaved();
-    void api<{starters:Starter[];saved:(Starter & {kind:string})[]}>("preset.list").then(r=>starters=[...r.starters,...r.saved.filter(item=>item.kind==="starter")]).catch(e=>error=String(e));
+    void loadTemplates().then(items => {
+      starters = items;
+      const chosen = items.find(item => item.id === $page.url.searchParams.get("starter"));
+      if (chosen) {
+        starter = chosen.id;
+        pageTarget = chosen.pages;
+      }
+    }).catch(e => error = String(e));
     void libraryInfo().then(({ settings }) => {
 
       const r = settings.rules;
@@ -170,6 +183,7 @@
     const skill = addable.find((s) => s.id === event.currentTarget.value);
     if (skill) added = [...added, skill];
     event.currentTarget.value = "";
+    skillQuery = "";
   }
 
   function removeAdded(id: string) {
@@ -227,21 +241,24 @@
   </header>
 
   <div class="build-grid">
-    <form class="form" onsubmit={submit}>
+    <div class="gallery">
       <fieldset class="starters" disabled={busy}>
-        <legend>Choose a starting point</legend>
+        <legend>Choose a template</legend>
         {#each starters as item (item.id)}
           <button type="button" aria-pressed={starter===item.id} onclick={()=>{starter=item.id; pageTarget=item.pages;strictFit=false;}}>
-            <span class="sheet" aria-hidden="true" style:color={item.outline.style.color}>
-              <b></b>
-              {#each item.outline.sections.slice(0,3) as section}<i></i><em></em>{/each}
-            </span>
-            <span><strong>{item.name}</strong><small>{item.outline.sections.slice(0,2).map(x=>x.title).join(" · ") || "Start from scratch"}</small></span>
+            <TemplatePreview {item} />
           </button>
         {/each}
       </fieldset>
+      {#each starters.filter(item => item.id === starter) as item}
+        <p class="muted" aria-live="polite">{item.outline.sections.filter(s => !s.hidden).map(s => s.title).join(" · ") || "Add your own sections in the editor."}</p>
+      {/each}
+    </div>
+    <div class="side">
+    <form class="form" onsubmit={submit}>
+      <h2>{starters.find(s => s.id === starter)?.name ?? "New résumé"}</h2>
       <label>Job description (optional)
-        <textarea bind:value={jd} placeholder="Paste a posting to tailor this résumé"></textarea>
+        <textarea rows="2" disabled={busy} bind:value={jd} placeholder="Paste a posting to tailor this résumé"></textarea>
       </label>
 
       {#if reviewing && proposal}
@@ -251,7 +268,7 @@
             <p class="muted">The job description changed. Review skills again before building.</p>
           {:else}
             <p class="muted">
-              Checked skills count as asked for by this job. Uncheck wrong matches; add skills the matcher missed.
+              Choose skills to include for this job. You can add more from your library below.
             </p>
           {/if}
 
@@ -300,10 +317,14 @@
 
           {#if addable.length}
             <label>
+              <span>Find a library skill</span>
+              <input type="search" placeholder="Search skills" bind:value={skillQuery} />
+            </label>
+            <label>
               <span>Add a skill</span>
               <select onchange={addSkill}>
-                <option value="">Choose a library skill…</option>
-                {#each addable as skill (skill.id)}
+                <option value="">{matches.length ? "Choose a library skill…" : "No matches"}</option>
+                {#each matches as skill (skill.id)}
                   <option value={skill.id}>{skill.name}</option>
                 {/each}
               </select>
@@ -312,7 +333,7 @@
 
           {#if proposal.unmatched_jd_terms.length}
             <p class="muted terms">
-              Job terms no skill claims: {proposal.unmatched_jd_terms.join(", ")}
+              No matching library skill for {proposal.unmatched_jd_terms.join(", ")}
             </p>
           {/if}
           {#if !stale && confirmedIds.length === 0}
@@ -329,7 +350,7 @@
           <small>0 for unlimited</small>
         </label>
         <label>
-          <span>File kind</span>
+          <span>Format</span>
           <select bind:value={fileKind} disabled={busy || loadingDefaults}>
             {#each fileKinds as kind (kind)}
               <option value={kind}>{FILE_KIND_LABELS[kind]}</option>
@@ -342,7 +363,7 @@
         <label class="check"><input type="checkbox" bind:checked={strictFit}/> Require the PDF to fit this page target</label>
       {/if}
       <details>
-        <summary>Resume labels (optional)</summary>
+        <summary>Name and other options</summary>
         <div class="labels">
           {#if mode === "job"}
             <label><span>Company</span><input bind:value={company} /></label>
@@ -353,7 +374,7 @@
         {#if hasLibraryRules}
           <label class="rule-toggle">
             <input type="checkbox" bind:checked={enforceRules[mode]} disabled={busy || loadingDefaults} />
-            <span>Strict rules: treat validate findings as errors (heading caps apply whenever set; course level and evidence always apply)</span>
+            <span>Require all validation checks to pass before building</span>
           </label>
         {/if}
       </details>
@@ -366,7 +387,7 @@
       {/if}
 
       <div class="actions">
-        <button class="primary" type="submit" disabled={busy || loadingDefaults}>
+        <button class="primary" type="submit" disabled={busy || loadingDefaults || !starters.length}>
           {#if busy}
             Working…
           {:else if mode === "general"}
@@ -416,19 +437,29 @@
         </ul>
       {/if}
     </aside>
+    </div>
   </div>
 </section>
 
 <style>
-  .starters { display:grid;grid-template-columns:repeat(auto-fit,minmax(12rem,1fr));gap:.5rem;border:0;padding:0;margin:0 }
+  .starters { display:grid;gap:.5rem;border:0;padding:0;margin:0 }
   .starters legend {font-weight:600;margin-bottom:.55rem}
   .starters button {display:flex;align-items:center;text-align:left;gap:.7rem;padding:.65rem;white-space:normal}
   .starters button[aria-pressed="true"] {border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);background:color-mix(in srgb,var(--accent) 6%,var(--panel))}
-  .starters small {display:block;color:var(--muted);margin-top:.2rem;font-size:.77rem}
-  .sheet {flex:none;background:white;border:1px solid #d8dcd9;box-shadow:0 2px 4px #1222;width:2.55rem;height:3.35rem;padding:.28rem}
-  .sheet b,.sheet i,.sheet em {display:block;background:currentColor;height:2px;width:65%}
-  .sheet i {margin:.3rem 0 .12rem;width:45%}
-  .sheet em {width:100%;height:1px;background:#a9afb5;box-shadow:0 2px #ced4d8}
+  .side { display:grid; gap:1rem; min-width:0 }
+  .gallery { min-width:0 }
+  .starters { min-width:0; grid-template-columns:repeat(3,minmax(0,1fr)) }
+  .starters button { min-width:0 }
+  .starters button:hover { border-color:var(--accent) }
+  .form h2 { margin:0 }
+  .form .layout-options { grid-template-columns:1fr 1fr }
+  .review { min-width:0 }
+  @media(max-width:1130px) {
+    .starters { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  }
+  @media(max-width:920px) {
+    .starters button { flex-direction:column; text-align:center }
+  }
 
   header {
     margin-bottom: 1.25rem;
@@ -437,7 +468,7 @@
 
   .build-grid {
     display: grid;
-    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) minmax(21rem, 33%);
     align-items: start;
     gap: 1rem;
   }
@@ -454,7 +485,7 @@
   .form {
     display: flex;
     flex-direction: column;
-    gap: 0.85rem;
+    gap: 0.58rem;
   }
 
   .saved ul {

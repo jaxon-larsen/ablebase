@@ -29,6 +29,13 @@ pub struct LibraryRevision {
 #[derive(Debug, Serialize, Deserialize)]
 struct DeleteSnapshot {
     entity: Value,
+    // Typed entity snapshots omit these columns. Older revisions lack them.
+    #[serde(default)]
+    fields: Option<Value>,
+    #[serde(default)]
+    portfolio_description: Option<String>,
+    #[serde(default)]
+    skill_heading: Option<String>,
     #[serde(default)]
     bullets: Vec<Bullet>,
     #[serde(default)]
@@ -154,8 +161,29 @@ impl Db {
         } else {
             self.list_entity_links(Some(id))?
         };
+        let (fields, portfolio_description) = if kind == EntityKind::Bullet {
+            (None, None)
+        } else {
+            let (fields, description): (String, Option<String>) = self.conn().query_row(
+                "SELECT fields, portfolio_description FROM entry WHERE id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            (Some(crate::store::decode(&fields)?), description)
+        };
+        let skill_heading = if kind == EntityKind::Skill {
+            self.get_settings()?
+                .presentation
+                .skill_heading_overrides
+                .remove(id)
+        } else {
+            None
+        };
         let snap = DeleteSnapshot {
             entity,
+            fields,
+            portfolio_description,
+            skill_heading,
             bullets,
             links,
         };
@@ -411,7 +439,25 @@ impl Db {
                     })?;
                     let snap: DeleteSnapshot = serde_json::from_str(old)
                         .map_err(|e| Error::Internal(format!("parse delete snapshot: {e}")))?;
-                    self.upsert_entity_from_value_with_options(kind, &snap.entity, false)?;
+                    let restored_id =
+                        self.upsert_entity_from_value_with_options(kind, &snap.entity, false)?;
+                    if let Some(fields) = snap.fields {
+                        self.conn().execute(
+                            "UPDATE entry SET fields=?2, portfolio_description=?3 WHERE id=?1",
+                            params![restored_id, fields.to_string(), snap.portfolio_description],
+                        )?;
+                    }
+                    if let Some(heading) = snap.skill_heading {
+                        let mut settings = self.get_settings()?;
+                        // The user may have removed this heading since the deletion.
+                        if settings.presentation.skill_headings.contains(&heading) {
+                            settings
+                                .presentation
+                                .skill_heading_overrides
+                                .insert(restored_id, heading);
+                            self.upsert_settings(&settings)?;
+                        }
+                    }
                     for b in snap.bullets {
                         self.upsert_bullet(b)?;
                     }

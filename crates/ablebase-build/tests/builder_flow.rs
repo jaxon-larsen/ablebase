@@ -74,6 +74,42 @@ fn editor_uses_stable_sources_and_draft_history() {
 }
 
 #[test]
+fn preview_edits_change_only_the_draft_and_undo_together() {
+    let mut app = blank();
+    let created = call(
+        &mut app,
+        "entry.create",
+        json!({
+            "selection_id":"selection/demo", "section_id":"lead", "preset":"grant",
+            "data":{"title":"Example", "date":"2020"}
+        }),
+    )
+    .unwrap();
+    let id = created["selection"]["included"]["entities"][0]
+        .as_str()
+        .unwrap();
+    let date = format!("{id}/date");
+    call(
+        &mut app,
+        "resume.update",
+        json!({
+            "selection_id":"selection/demo", "text":{(id):"Updated"}, "fields":{(&date):"2025"}
+        }),
+    )
+    .unwrap();
+    let draft = app.db.get_selection("selection/demo").unwrap();
+    assert_eq!(draft.presentation.text[id], "Updated");
+    assert_eq!(draft.presentation.fields[&date], "2025");
+    let source = app.db.records().unwrap().remove(0);
+    assert_eq!(source.primary(), "Example");
+    assert_eq!(source.data["date"], "2020");
+    call(&mut app, "history.undo", json!({"id":"selection/demo"})).unwrap();
+    let draft = app.db.get_selection("selection/demo").unwrap();
+    assert!(!draft.presentation.text.contains_key(id));
+    assert!(!draft.presentation.fields.contains_key(&date));
+}
+
+#[test]
 fn strict_rebuild_rolls_back_on_protected_overflow() {
     let mut app = blank();
     let data = json!({"title":"Long example ".repeat(1200)});

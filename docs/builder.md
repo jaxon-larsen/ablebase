@@ -1,6 +1,10 @@
 # Building a résumé
 
-Choose a starter, optionally paste a job description, and confirm skills. In the editor, expand a section to add library evidence, create an entry or place a bullet on its own. Use Design to change the look independently of the content. Changes to the design and section structure live in the draft. A saved preset supplies a copy, so deleting it leaves existing drafts intact.
+Browse the template samples on the Library screen or open **Résumés** to see all templates and saved drafts. Selecting a template previews its section order and page target. A résumé draft is created when you build. Optionally paste a job description and confirm skills.
+
+In a template-based résumé, click the name, section heading, summary, entry title, date or bullet in the preview to edit it. Entry fields are saved together for this draft. Bullet edits can also update the library if you select that option. Use **Apply all** to preview pending outline edits or **Discard** to return to the saved draft. Use **Undo** to revert a saved draft change.
+
+In the editor, expand a section to add library evidence, create an entry or place a bullet on its own. Use Design to change the look independently of the content. Changes to the design and section structure live in the draft. A saved preset supplies a copy, so deleting it leaves existing drafts intact.
 
 ## Command line
 
@@ -29,7 +33,7 @@ Send one JSON request to `ablebase --db library.db json` per call. Read IDs from
 | `entry.list`, `entry.create`, `entry.update` | Write `preset`, `data`, optional `fields` and `description`. Updates require `id`. For creation, adding `selection_id` and `section_id` places the new entry atomically. |
 | `bullet.create` | Supply `entity_id` and `text`. For a draft also supply selection, section and placement IDs. |
 | `placement.add`, `placement.remove` | Use `selection_id`, `section_id`, `source` and optional `bullets`. Remove by `placement_id`. |
-| `resume.update` | Supply `selection_id` and a replacement `outline`, `page_target`, `label` or a `text` map keyed by source ID. Clear an override with an empty string. |
+| `resume.update` | Supply `selection_id` and a replacement `outline`, `page_target`, `label` or a `text` map keyed by source ID. Clear a text override with an empty string. Use a `fields` map for individual values such as `experience/demo/start_date`. A blank field suppresses the value and `null` restores the library value. |
 | `resume.refit` | Preview a list of removals for a draft. Pass `apply: true` to apply the proposal. Manual placements stay protected. |
 | `resume.duplicate`, `history.undo`, `history.redo`, `history.exports` | Supply `selection_id`. Draft undo leaves shared evidence intact. Exports record the location and hash. The file remains under user control. |
 | `preset.save`, `preset.delete` | Supply a name and kind with `style`, `outline` and `pages`, or entry `fields`. Delete by preset ID. |

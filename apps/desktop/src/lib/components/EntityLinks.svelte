@@ -48,6 +48,9 @@
     ),
   );
 
+  let query = $state("");
+  const matches = $derived(availableTargets.filter(item => item.label.toLowerCase().includes(query.trim().toLowerCase())));
+
   let loadedFor = $state("");
   $effect(() => {
     const key = `${entityKind}:${entityId}`;
@@ -98,6 +101,7 @@
       const rel = entityKind === "skill" || target.kind === "skill" ? "skills" : "related";
       await api("link.upsert", { from_id, to_id, rel });
       selectedTarget = "";
+      query = "";
       await loadAll();
     } catch (e) {
       error = String(e);
@@ -152,6 +156,9 @@
   {/if}
 
   {#if availableTargets.length}
+    <input type="search" aria-label="Search available links"
+      placeholder={entityKind === "skill" ? "Search evidence" : "Search skills"}
+      bind:value={query} oninput={() => selectedTarget = ""} />
     <div class="add-row">
       <select
         aria-label={entityKind === "skill" ? "Choose evidence to link" : "Choose skill to link"}
@@ -159,9 +166,9 @@
         disabled={busy || loading}
       >
         <option value="">
-          {entityKind === "skill" ? "Link to project, role, class, or credential…" : "Link a skill…"}
+          {!matches.length ? "No matches" : entityKind === "skill" ? "Link to project, role, class, or credential…" : "Link a skill…"}
         </option>
-        {#each availableTargets as opt (opt.id)}
+        {#each matches as opt (opt.id)}
           <option value={opt.id}>{opt.label}</option>
         {/each}
       </select>

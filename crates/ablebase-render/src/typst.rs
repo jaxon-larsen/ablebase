@@ -14,6 +14,7 @@ use typst_layout::PagedDocument;
 use typst_library::diag::{FileError, FileResult};
 use typst_library::foundations::Bytes;
 use typst_library::layout::{Frame, FrameItem};
+use typst_library::model::{Destination, Document};
 use typst_syntax::{FileId, Source};
 
 use crate::document::{
@@ -145,6 +146,19 @@ fn compute_fill_ratio(doc: &PagedDocument, target_pages: usize, margin_y_pt: f64
     Some(((total * 1000.0).round() / 1000.0) as f32)
 }
 
+// Keep preview click targets out of the submitted PDF while preserving external
+// links and the exact page layout used by the SVG and fitting calculations.
+fn remove_edit_links(frame: &mut Frame) {
+    frame.retain(|item| match item {
+        FrameItem::Link(Destination::Url(url), _) => !url.starts_with("block:"),
+        FrameItem::Group(group) => {
+            remove_edit_links(&mut group.frame);
+            true
+        }
+        _ => true,
+    });
+}
+
 pub(crate) fn compile_doc(
     source: &str,
     target_pages: usize,
@@ -174,7 +188,17 @@ pub(crate) fn compile_doc(
     let page_count = doc.pages().len();
     let fill_ratio = compute_fill_ratio(&doc, target_pages, margin_y_pt);
     let (pdf, svg) = if emit_outputs {
-        let pdf = typst_pdf::pdf(&doc, &Default::default())
+        let pages = doc
+            .pages()
+            .iter()
+            .cloned()
+            .map(|mut page| {
+                remove_edit_links(&mut page.frame);
+                page
+            })
+            .collect();
+        let printable = PagedDocument::new(pages, doc.info().clone());
+        let pdf = typst_pdf::pdf(&printable, &Default::default())
             .map_err(|e| Error::Render(format!("pdf export failed: {e:?}")))?;
         let svg = if !doc.pages().is_empty() {
             let pages_svg: Vec<String> = doc
@@ -471,7 +495,6 @@ pub fn emit_typst(doc: &ResumeDocument) -> String {
     out.push_str(
         r##"#show link: it => {
   if type(it.dest) == str and it.dest.starts-with("block:") {
-    set text(fill: rgb("#111111"))
     it
   } else {
     set text(fill: link-blue)
@@ -573,19 +596,24 @@ pub fn emit_typst(doc: &ResumeDocument) -> String {
         let contact = contact_line(&doc.header);
         let _ = writeln!(
             out,
-            r#"#align({align})[#text(size: {}pt,weight: "bold")[{name}]
+            r#"#align({align})[#text(size: {}pt,weight: "bold")[#block-link("profile", [{name}])]
 #v(4pt, weak: false)
 {contact} {links}]"#,
             s.name_size
         );
         for b in &doc.document_map {
-            let t = escape_typst(&b.text);
+            let t = b
+                .text
+                .lines()
+                .map(escape_typst)
+                .collect::<Vec<_>>()
+                .join("#linebreak()");
             let id = escape_typst_string(&b.id);
             let target = format!(r#"#block-link("{id}", [{t}])"#);
             let line = match b.kind.as_str() {
                 "header" => continue,
                 "section" => format!(
-                    r#"#v({}pt,weak: true) #block(width: 100%,sticky: true,above: 0pt,below: 4pt)[#text(fill: accent,weight: "bold",size: {}pt)[{t}]{}]"#,
+                    r#"#v({}pt,weak: true) #block(width: 100%,sticky: true,above: 0pt,below: 4pt)[#text(fill: accent,weight: "bold",size: {}pt)[{target}]{}]"#,
                     s.gap,
                     s.size + 1.,
                     if s.rule {
@@ -609,14 +637,16 @@ pub fn emit_typst(doc: &ResumeDocument) -> String {
                     } else {
                         let date = escape_typst(date);
                         format!(
-                            r#"#grid(columns: (1fr,auto),column-gutter: 9pt,[{title}],[#text(fill: accent)[{date}]])"#
+                            r#"#grid(columns: (1fr,auto),column-gutter: 9pt,[{title}],[#text(fill: accent)[#block-link("{id}", [{date}])]])"#
                         )
                     };
                     format!("#block(width: 100%,above: 6pt,below: 3pt)[{row}]")
                 }
                 "bullet" => format!("#list([{target}])"),
                 "link" => typst_link(&b.text, &b.text),
+                "detail" if b.id.matches('/').count() == 1 => format!("#emph[{target}]"),
                 "detail" => format!("#emph[{t}]"),
+                _ if b.id.starts_with("group/") => t,
                 _ => target,
             };
             let _ = writeln!(out, "{line}\n");
@@ -711,6 +741,25 @@ pub fn emit_typst(doc: &ResumeDocument) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn printable_frames_keep_external_links_only() {
+        use typst_library::layout::{Point, Size};
+        use typst_library::model::Url;
+
+        let mut frame = Frame::soft(Size::zero());
+        for url in ["block:experience/demo:0", "https://example.com"] {
+            frame.push(
+                Point::zero(),
+                FrameItem::Link(Destination::Url(Url::new(url).unwrap()), Size::zero()),
+            );
+        }
+        remove_edit_links(&mut frame);
+        assert_eq!(frame.items().count(), 1);
+        assert!(
+            matches!(frame.items().next(), Some((_, FrameItem::Link(Destination::Url(url), _))) if url.starts_with("https:"))
+        );
+    }
 
     #[test]
     fn sans_and_serif_compile_with_zero_warnings_without_system_fonts() {

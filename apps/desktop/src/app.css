@@ -85,7 +85,7 @@ select {
 }
 
 textarea {
-  min-height: 10rem;
+  min-height: 3.5rem;
   resize: vertical;
 }
 

@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { api, encodeSelectionId } from "$lib/api";
-  import { goto } from "$app/navigation";
+  import { tick } from "svelte";
+  import { api, encodeSelectionId, type DocumentBlock } from "$lib/api";
+  import { beforeNavigate, goto } from "$app/navigation";
   type Item = { id: string; source: string; manual: boolean; bullets: string[]; arrangement: string };
   type Section = {
     id: string;
@@ -60,7 +61,7 @@
       job_id: string;
       confirmed_skills?: string[] | null;
       page_target: number;
-      presentation: { outline?: Outline; file_kind?: string; text: Record<string, string> };
+      presentation: { fields?: Record<string, string>; outline?: Outline; file_kind?: string; text: Record<string, string> };
     };
     undo: boolean;
     redo: boolean;
@@ -109,6 +110,12 @@
   let preview = $state<{ outline: Outline; removed: string[]; page_count: number }>();
 
   let available = $derived(entries.filter((e) => !e.data.exclude));
+  let query = $state("");
+  const filtered = $derived.by(() => {
+    const q = query.trim().toLowerCase();
+    return q ? available.filter(e => [name(e), e.preset, e.data.aliases, e.data.organization, ...e.bullets.map(b => b.text)]
+      .join(" ").toLowerCase().includes(q)) : available;
+  });
   const modes = ["", "dated", "compact", "paragraph", "bullet", "grouped", "labeled", "citation"];
   const get = (id: string) => entries.find((e) => e.id === id.split(":")[0]);
   function name(e?: Entry) {
@@ -120,6 +127,32 @@
     if (from >= 0 && to >= 0 && to < items.length) {
       items.splice(to, 0, items.splice(from, 1)[0]);
     }
+  }
+  let original = $state("");
+  function fingerprint() {
+    return JSON.stringify([draft?.outline, draft?.selection.page_target, wording]);
+  }
+  export function hasPendingChanges() {
+    return !!draft && fingerprint() !== original;
+  }
+  beforeNavigate(({ cancel }) => {
+    if (hasPendingChanges() && !window.confirm("Leave this résumé and discard unapplied changes?")) cancel();
+  });
+
+  async function discardChanges() {
+    busy = true;
+    error = "";
+    try {
+      await load(selectionId);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function requireApplied() {
+    if (!hasPendingChanges()) return true;
+    error = "Apply your outline changes before continuing.";
+    return false;
   }
   let generation = 0;
   async function load(id: string) {
@@ -138,6 +171,8 @@
       starterOptions = [...options.starters, ...saved.filter((p) => p.kind === "starter")];
       styles = [...options.styles, ...saved.filter((p) => p.kind === "style").map((p) => p.style)];
       wording = { ...next.selection.presentation.text };
+      original = fingerprint();
+      preview = undefined;
       kinds = types.items;
       if (!draft.outline.sections.some((s) => s.id === active)) active = draft.outline.sections[0]?.id ?? "";
     } catch (e) {
@@ -149,7 +184,7 @@
     void load(selectionId);
   });
   async function change(command: string, params: Record<string, unknown> = {}) {
-    if (busy) return;
+    if (busy || (command !== "resume.update" && !requireApplied())) return;
     busy = true;
     error = "";
     try {
@@ -162,10 +197,13 @@
         await goto("/resume/" + encodeSelectionId(result.id));
         return;
       }
-      text = "";
-      fields = {};
-      extras = [];
+      if (command === "bullet.create") text = "";
+      if (command === "entry.create") {
+        fields = {};
+        extras = [];
+      }
       source = "";
+      query = "";
       preview = undefined;
       shared = undefined;
       libraryName = "";
@@ -178,12 +216,16 @@
     }
   }
   function save() {
-    if (draft)
-      void change("resume.update", {
-        outline: $state.snapshot(draft.outline),
-        page_target: draft.selection.page_target,
-        text: $state.snapshot(wording),
-      });
+    if (!draft) return;
+    if (!Number.isInteger(draft.selection.page_target) || draft.selection.page_target < 0) {
+      error = "Enter a whole number of pages, or 0 for unlimited length.";
+      return;
+    }
+    void change("resume.update", {
+      outline: $state.snapshot(draft.outline),
+      page_target: draft.selection.page_target,
+      text: $state.snapshot(wording),
+    });
   }
   function refill() {
     if (!draft) return;
@@ -197,6 +239,7 @@
     });
   }
   async function fit() {
+    if (!requireApplied()) return;
     try {
       preview = await api("resume.refit", { selection_id: selectionId });
     } catch (e) {
@@ -224,11 +267,11 @@
     save();
   }
   function editShared(e: Entry) {
+    if (!requireApplied()) return;
     shared = $state.snapshot(e);
     libraryName = name(e);
     excluded = !!e.data.exclude;
     tags = Array.isArray(e.data.tags) ? e.data.tags.join(", ") : "";
-    extras = $state.snapshot(e.fields);
   }
   function saveShared() {
     if (!shared) return;
@@ -253,7 +296,7 @@
           : {}),
       },
       description: shared.description,
-      fields: $state.snapshot(extras),
+      fields: $state.snapshot(shared.fields),
     });
   }
   function submitEntry() {
@@ -268,7 +311,93 @@
     if (data.years) data.years = Number(data.years);
     void change("entry.create", { section_id: active, preset, data, fields: $state.snapshot(extras) });
   }
+  const labels: Record<string, string> = {
+    organization: "Organization", location: "Location", degree: "Degree", minor: "Minor", gpa: "GPA",
+    project_type: "Project type", issuer: "Issuer", code: "Code", start_date: "Start date",
+    end_date: "End date", graduation: "Graduation", date: "Date", semester: "Semester",
+    coauthors: "Authors", venue: "Venue", volume: "Volume", issue: "Issue", pages: "Pages", doi: "DOI"
+  };
+  let dialog: HTMLDialogElement;
+  let editing = $state<DocumentBlock>();
+  let primary = $state("");
+  let initial = $state("");
+  let values = $state<Record<string, string>>({});
+  let originals = $state<Record<string, string>>({});
+  let defaults = $state<Record<string, string>>({});
+
+  export async function editBlock(block: DocumentBlock) {
+    if (!draft || busy || !requireApplied()) return;
+    const section = draft.outline.sections.find(s => s.id === block.section);
+    const entry = get(block.id);
+    const summary = block.id === "profile/summary";
+    const header = block.kind === "header";
+    if (!header && (!section || (!entry && !summary && block.kind !== "section"))) return;
+    editing = block;
+    error = "";
+    const isHeading = block.kind === "section";
+    primary = initial = isHeading ? section!.title : summary || header ? block.text : wording[block.id] ?? name(entry);
+    const data = entry?.data ?? {};
+    const overrides = draft.selection.presentation.fields ?? {};
+    defaults = {};
+    values = {};
+    if (!isHeading && !summary && !header) {
+      for (const key of Object.keys(labels)) {
+        const path = block.id + "/" + key;
+        if (data[key] == null && !(path in overrides) &&
+            !(entry?.preset === "experience" && ["start_date", "end_date", "location"].includes(key))) continue;
+        defaults[key] = Array.isArray(data[key]) ? data[key].join(", ") : String(data[key] ?? "");
+        values[key] = overrides[path] ?? defaults[key];
+      }
+    }
+    originals = { ...values };
+    await tick();
+    dialog.showModal();
+    dialog.querySelector<HTMLElement>("input, textarea")?.focus();
+  }
+
+  async function applyBlock(event: SubmitEvent) {
+    event.preventDefault();
+    if (!editing || !draft || !primary.trim()) return;
+    const id = editing.id;
+    if (editing.kind === "section") {
+      const section = draft.outline.sections.find(s => s.id === editing?.section);
+      await change("section.update", { section: { ...section, title: primary.trim() } });
+    } else {
+      const fields: Record<string, string | null> = {};
+      for (const [key, value] of Object.entries(values)) {
+        if (value !== originals[key]) fields[id + "/" + key] = value === defaults[key] ? null : value;
+      }
+      const text = primary === initial ? {} : { [id]: primary.trim() };
+      await change("resume.update", { text, fields });
+    }
+    if (!error) dialog.close();
+  }
 </script>
+
+<dialog bind:this={dialog} aria-labelledby="entry-heading" onclose={() => editing = undefined}
+  oncancel={e => { if (busy) e.preventDefault() }}>
+  {#if editing}
+    <form onsubmit={applyBlock}>
+      <h2 id="entry-heading">{editing.kind === "section" ? "Rename section" : editing.id === "profile/summary" ? "Edit summary" : "Edit entry"}</h2>
+      <p class="muted">Changes apply only to this résumé.</p>
+      {#if editing.id === "profile/summary"}
+        <label>Summary<textarea rows="5" bind:value={primary}></textarea></label>
+      {:else}
+        <label>{editing.kind === "section" ? "Section title" : editing.kind === "header" ? "Full name" : "Title or name"}<input required bind:value={primary}/></label>
+      {/if}
+      <div class="parts">
+        {#each Object.keys(values) as key}
+          <label>{labels[key]}<input bind:value={values[key]}/></label>
+        {/each}
+      </div>
+      {#if error}<p class="err" role="alert">{error}</p>{/if}
+      <footer>
+        <button type="button" disabled={busy} onclick={() => dialog.close()}>Cancel</button>
+        <button class="primary" disabled={busy || !primary.trim()}>Save changes</button>
+      </footer>
+    </form>
+  {/if}
+</dialog>
 
 <aside aria-label="Résumé builder">
   <div class="row tabs">
@@ -278,7 +407,14 @@
     <button disabled={!draft?.redo || busy} onclick={() => change("history.redo")}>Redo</button>
   </div>
   {#if error}<p class="err" role="alert">{error}</p>{/if}
-  {#snippet fieldEditor()}
+  {#if hasPendingChanges()}
+    <div class="row pending" role="status">
+      <span>Unapplied changes</span>
+      <button class="primary" disabled={busy} onclick={save}>Apply all</button>
+      <button disabled={busy} onclick={discardChanges}>Discard</button>
+    </div>
+  {/if}
+  {#snippet fieldEditor(extras: Extra[])}
     {#each extras as field, k}
       <div class="row">
         <input aria-label="Field label" placeholder="Label" bind:value={field.label} /><input
@@ -341,13 +477,10 @@
           <label>Portfolio description<textarea bind:value={shared.description}></textarea></label>
           <small>Public when this entry is included on the portfolio. Notes stay private.</small>
         {/if}
-        {@render fieldEditor()}
+        {@render fieldEditor(shared.fields)}
         <button class="primary" disabled={!libraryName.trim()} onclick={saveShared}>Update library</button>
         <button
-          onclick={() => {
-            shared = undefined;
-            extras = [];
-          }}>Cancel</button
+          onclick={() => { shared = undefined; }}>Cancel</button
         >
       {:else if design}
         <label
@@ -456,6 +589,7 @@
                   active = active === s.id ? "" : s.id;
                   selected = "";
                   source = "";
+                  query = "";
                   fields = {};
                   extras = [];
                   text = "";
@@ -605,9 +739,11 @@
                 {/each}
                 <details>
                   <summary>+ From library</summary>
+                  <input type="search" placeholder="Search skills, entries or bullets" aria-label="Search library evidence"
+                    bind:value={query} oninput={() => source = ""} />
                   <select aria-label="Library evidence" bind:value={source}>
-                    <option value="">Choose evidence…</option>
-                    {#each available as e}<option value={e.id}>{name(e)}</option>
+                    <option value="">{filtered.length ? "Choose evidence…" : "No matches"}</option>
+                    {#each filtered as e}<option value={e.id}>{name(e)}</option>
                       {#each e.bullets.filter((b) => !b.exclude) as b}<option value={b.id}>↳ {b.text}</option
                         >{/each}
                     {/each}
@@ -639,7 +775,7 @@
                   {#if preset !== "profile"}
                     <label>Tags<input placeholder="Comma separated" bind:value={fields.tags} /></label>
                   {/if}
-                  {@render fieldEditor()}
+                  {@render fieldEditor(extras)}
                   <details>
                     <summary>Entry presets</summary>
                     {#each saved.filter((item) => item.kind === "entry") as item}
@@ -801,7 +937,7 @@
         {#if draft.selection.presentation.file_kind !== "docx"}
           <button disabled={!draft.selection.page_target} onclick={fit}>Fit to target</button>
         {/if}
-        {#if preview}
+        {#if preview && !hasPendingChanges()}
           <p>{preview.page_count} pages after removing {preview.removed.length} items</p>
           {#each preview.removed as id}<p>
               {get(id)?.bullets.find((b) => b.id === id)?.text ?? name(get(id))}
@@ -857,9 +993,25 @@
 </aside>
 
 <style>
+  dialog { width:min(36rem,95vw); max-height:90vh; border:1px solid var(--line); border-radius:10px; background:var(--panel); color:var(--ink) }
+  dialog::backdrop { background:rgb(28 36 33 / 45%) }
+  form, .parts { display:grid; gap:.7rem }
+  .parts { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  dialog p, dialog h2 { margin:0 }
+  footer { display:flex; justify-content:end; gap:.5rem }
+  .pending {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    flex-wrap: wrap;
+    background: var(--panel);
+    padding: .4rem 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .pending span { flex: 1 }
   aside {
     position: sticky;
-    top: 0.75rem;
+    top: 4.5rem;
     max-height: calc(100vh - 5rem);
     overflow: auto;
     min-width: 0;

@@ -6,7 +6,7 @@ Ablebase uses deterministic passage-weighted lexical and BM25 ranking with opt-i
 
 ## Install (end users)
 
-Download an unsigned installer from [GitHub Releases](https://github.com/jaxon-larsen/ablebase/releases):
+Download the installer for your platform from [GitHub Releases](https://github.com/jaxon-larsen/ablebase-releases/releases). The installers are unsigned at the operating system level. Ablebase verifies signed desktop updates.
 
 | Platform | Artifact |
 |---|---|
@@ -14,7 +14,11 @@ Download an unsigned installer from [GitHub Releases](https://github.com/jaxon-l
 | macOS | `.dmg` |
 | Linux | `.AppImage` or `.deb` |
 
-On first run, **Ablebase** creates a library under platform app data (`%APPDATA%\ablebase\library.db` on Windows). Use **Open…** / **New…** in the header to switch databases, and link skills to supporting evidence in the Library view. In **Build resume**, paste a job description for a tailored resume (with a skill-confirmation checklist) or choose **Comprehensive** for a longer general-purpose draft. Choose a layout, page target, and file kind, edit wording or inclusion in the Resume editor (**Choose evidence**, **Draft options**, **Review**), and use **Save as…** to export a PDF or an editable Word document. In **Settings**, configure resume defaults, ML resume-generation tools, and validation rules, save portfolio JSON with **Export library…**, back up and restore the full library, or revert recent library edits.
+On first run, **Ablebase** creates a library under platform app data (`%APPDATA%\ablebase\library.db` on Windows). Use **Open…** / **New…** in the header to switch databases, and link skills to supporting evidence in the Library view.
+
+Open **Résumés** to browse templates or return to a saved draft. Choose a page target and format, then optionally paste a job description to review matching skills. In the [résumé builder](docs/builder.md), add evidence from the library or click a heading, entry, date or bullet in the preview to edit it. Apply any pending changes and use **Save as…** to export a PDF or editable Word document.
+
+In **Settings**, configure resume defaults, ML resume-generation tools, and validation rules, save portfolio JSON with **Export library…**, back up and restore the full library, or revert recent library edits.
 
 > Builds are unsigned — Windows SmartScreen / macOS Gatekeeper may warn.
 
