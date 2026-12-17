@@ -312,5 +312,28 @@ jobs:
           fs.writeFileSync(path.join(dir, "SHA256SUMS.txt"), sums);
           EOF
 
-          gh release upload "$TAG" "$TMP/latest.json" "$TMP/SHA256SUMS.txt" -R "$REPO" --clobber
-          gh release edit "$TAG" -R "$REPO" --draft=false
+          is_draft() {
+            gh release view "$TAG" -R "$REPO" --json isDraft --jq .isDraft
+          }
+          draft="$(is_draft)"
+          if [[ "$draft" == true ]]; then
+            gh release upload "$TAG" "$TMP/latest.json" "$TMP/SHA256SUMS.txt" -R "$REPO" --clobber
+            # GitHub may commit publication even when the PATCH returns HTTP 500.
+            if ! gh release edit "$TAG" -R "$REPO" --draft=false; then
+              echo "::warning::Publish request failed. Checking the actual release state."
+            fi
+          fi
+
+          # Rerunning this job on a published release must never replace live files.
+          [[ "$(is_draft)" == false ]] || { echo "::error::Release is not public"; exit 1; }
+          gh release download "$TAG" -R "$REPO" -p latest.json -p SHA256SUMS.txt -D "$TMP/live"
+          cmp "$TMP/SHA256SUMS.txt" "$TMP/live/SHA256SUMS.txt"
+          node - "$TMP" <<'EOF'
+          const assert = require("node:assert/strict");
+          const dir = process.argv[2];
+          const expected = require(dir + "/latest.json");
+          const live = require(dir + "/live/latest.json");
+          // A rerun generates a new timestamp, but the published date must stay intact.
+          assert.ok(Number.isFinite(Date.parse(live.pub_date)), "Invalid updater publication date");
+          assert.deepEqual(live, { ...expected, pub_date: live.pub_date });
+          EOF
