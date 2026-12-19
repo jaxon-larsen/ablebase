@@ -57,7 +57,7 @@ The JSON API exposes `included_json` as `included` and `presentation_json` as `p
 }
 ```
 
-Use `selection.get` for both saved choices and the resolved `document_map`. Use `resume.get` for the editable outline and history state. A saved skill confirmation of `[]` means the caller explicitly confirmed no skills. An absent confirmation carries no such decision.
+Use `selection.get` for saved choices, `printed` IDs, and the resolved `document_map`. Use `resume.get` for the editable outline and history state. A saved skill confirmation of `[]` means the caller explicitly confirmed no skills. An absent confirmation carries no such decision.
 
 ## Backup, import and migration
 

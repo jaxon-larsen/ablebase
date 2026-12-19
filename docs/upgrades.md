@@ -25,7 +25,7 @@ Desktop restore reads Ablebase ZIPs. Scripts can create records using the [JSON 
 
 ## Job Coverage and Resume Review
 
-The [scoring engine](scoring.md#scoreresult) ranks evidence and reports matched and missing terms, and the desktop **Review** dialog already surfaces `validate` findings, summary job coverage, and `links.check`. Consider these additions.
+The [scoring engine](scoring.md#scoreresult) ranks evidence and reports matched and missing terms. After each saved reload the résumé page shows `validate` findings and omitted required skills. **Review** shows those rule findings, coverage against the draft's confirmed skills, and `links.check`. Evidenced check bugs and the small corrections are in [review and draft-check fixes](review-check-fixes.md). Consider these additions.
 
 - **Map coverage to JD excerpts.** Link each job-description excerpt to the supporting bullet, skill, or credential in the draft (or available in the library), and let users jump to or pin evidence directly from the coverage view. [Teal Job Matcher](https://help.tealhq.com/en/articles/12060992-using-the-job-matcher) · [Huntr keyword matching](https://help.huntr.co/en/articles/11030569-keyword-extraction-matching)
 - **Explain draft inclusion decisions.** Surface practical reasons per item—such as a matching term, linked project, pinned status, or page-budget trim—alongside [packer](packer.md) output.

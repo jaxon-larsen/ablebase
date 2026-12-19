@@ -990,10 +990,13 @@ fn sync_inner(db: &Db, sel: &mut Selection, o: &Outline, update_pins: bool) -> R
         let used = SectionUsage::visible(s, &valid);
         for x in &s.placements {
             if !valid.contains(x.source.as_str()) {
-                warnings.push(format!(
-                    "{} contains unavailable evidence: {}",
-                    s.title, x.source
-                ));
+                // Hidden placements stay on the outline for undo. They are not missing evidence.
+                if !p.hidden.iter().any(|id| id == &x.source) {
+                    warnings.push(format!(
+                        "{} contains unavailable evidence: {}",
+                        s.title, x.source
+                    ));
+                }
                 continue;
             }
             let mut add_bullet = |id: &str| {
@@ -1002,7 +1005,7 @@ fn sync_inner(db: &Db, sel: &mut Selection, o: &Outline, update_pins: bool) -> R
                     if update_pins && x.manual {
                         append_unique(&mut p.pinned_bullets, id)
                     }
-                } else {
+                } else if !p.hidden.iter().any(|hidden| hidden == id) {
                     warnings.push(format!("Unavailable bullet: {id}"))
                 }
             };
@@ -1042,4 +1045,112 @@ fn sync_inner(db: &Db, sel: &mut Selection, o: &Outline, update_pins: bool) -> R
     }
     sel.included = picks;
     Ok(warnings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{Job, Skill};
+    use crate::Db;
+
+    fn skill(id: &str, name: &str) -> Skill {
+        Skill {
+            id: id.into(),
+            name: name.into(),
+            category: None,
+            skill_kind: "skill".into(),
+            years: None,
+            started: None,
+            notes: None,
+            keywords: vec![],
+            tags: vec![],
+            aliases: vec![],
+            case_sensitive: false,
+            needs_context: vec![],
+            exclude: false,
+            exclude_from_portfolio: None,
+            sort_hint: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    fn draft_with_skill(hidden: bool) -> (Db, Selection, Outline) {
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_skill(skill("skills/python", "Python")).unwrap();
+        db.upsert_job(Job {
+            id: "job/j".into(),
+            title: None,
+            company: None,
+            source_url: None,
+            jd_text: "Python".into(),
+            mode: "job".into(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+        let outline = Outline {
+            sections: vec![Section {
+                id: "skills".into(),
+                title: "Skills".into(),
+                sources: vec!["skill".into()],
+                placements: vec![Placement {
+                    id: "place/python".into(),
+                    source: "skills/python".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut presentation = PresentationOverrides {
+            outline: Some(outline.clone()),
+            ..Default::default()
+        };
+        if hidden {
+            presentation.hidden.push("skills/python".into());
+        }
+        let sel = Selection {
+            id: "selection/s".into(),
+            job_id: "job/j".into(),
+            label: None,
+            page_target: 1.0,
+            included: Included::default(),
+            score_snapshot: None,
+            presentation,
+            confirmed_skills: Some(vec!["skills/python".into()]),
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        (db, sel, outline)
+    }
+
+    #[test]
+    fn hidden_placements_are_kept_without_unavailable_warnings() {
+        let (db, mut sel, outline) = draft_with_skill(true);
+        let warnings = sync(&db, &mut sel, &outline).unwrap();
+        assert!(
+            warnings.iter().all(|w| !w.contains("unavailable")),
+            "{warnings:?}"
+        );
+        assert!(sel.included.skills.is_empty());
+        assert_eq!(
+            sel.presentation.outline.as_ref().unwrap().sections[0].placements[0].source,
+            "skills/python"
+        );
+    }
+
+    #[test]
+    fn missing_placements_still_warn_as_unavailable() {
+        let (db, mut sel, mut outline) = draft_with_skill(false);
+        outline.sections[0].placements[0].source = "skills/missing".into();
+        sel.presentation.outline = Some(outline.clone());
+        let warnings = sync(&db, &mut sel, &outline).unwrap();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("unavailable evidence: skills/missing")),
+            "{warnings:?}"
+        );
+    }
 }

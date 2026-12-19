@@ -21,6 +21,8 @@ export type IncludedEvidence = {
   skills: string[];
 };
 
+export type PrintedEvidence = IncludedEvidence;
+
 export type ResumeSelection = {
   id: string;
   job_id: string;
@@ -30,6 +32,8 @@ export type ResumeSelection = {
   /** Resolved PDF blocks and stale bullet references returned by selection.get. */
   document_map?: DocumentBlock[];
   unresolved_bullets?: string[];
+  /** Printed IDs after `presentation.hidden`. Present on `selection.get`. */
+  printed?: PrintedEvidence;
   presentation: {
     hidden: string[];
     removed_bullets?: Record<string, string[]>;
@@ -66,6 +70,15 @@ export type OmittedSkill = {
   name: string;
   heading: string;
   reason: string;
+};
+
+export type ReviewGet = {
+  selection: ResumeSelection;
+  printed: PrintedEvidence;
+  report: {
+    warnings?: string[];
+    omitted_required_skills?: OmittedSkill[];
+  } | null;
 };
 
 export type ValidationIssue = {

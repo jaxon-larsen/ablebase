@@ -142,7 +142,7 @@ pub fn build_resume(db: &Db, mut req: BuildRequest) -> Result<BuildReport> {
             .unwrap_or_default();
         let omitted_required_skills = collect_omitted_required_skills(
             &out.scores.required_skills,
-            &out.selection.included.skills,
+            &out.selection.printed().skills,
             &out.selection.presentation.hidden,
             &out.pack.dropped,
             &trimmed,

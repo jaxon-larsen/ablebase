@@ -230,7 +230,8 @@ pub fn collect_omitted_required_skills(
     let trimmed_set: HashSet<&str> = trimmed.iter().map(String::as_str).collect();
     let mut out = Vec::new();
     for sid in required_skills {
-        if included_set.contains(sid.as_str()) {
+        // Original-format drafts keep hidden skills in `included`. Hidden skills do not print.
+        if included_set.contains(sid.as_str()) && !hidden_set.contains(sid.as_str()) {
             continue;
         }
         let name = rule_ctx
@@ -2952,4 +2953,19 @@ fn optional_existing_first_preserves_rank_within_each_group() {
         bullets,
         ["projects/prior:1", "projects/prior:0", "projects/new:0"]
     );
+}
+
+#[test]
+fn hidden_required_skills_are_omitted_even_if_still_included() {
+    let omitted = collect_omitted_required_skills(
+        &["skills/python".into()],
+        &["skills/python".into()],
+        &["skills/python".into()],
+        &[],
+        &[],
+        &ablebase_core::validate::RuleContext::default(),
+    );
+    assert_eq!(omitted.len(), 1);
+    assert_eq!(omitted[0].id, "skills/python");
+    assert_eq!(omitted[0].reason, "hidden");
 }

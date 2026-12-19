@@ -27,6 +27,7 @@
     type RenderResult,
     type ResumeFileKind,
     type ResumeSelection,
+    type ValidateResult,
   } from "$lib/api";
   import { slugify } from "$lib/slug";
 
@@ -46,6 +47,7 @@
   let evidenceNotice = $state("");
   let buildWarnings = $state<string[]>([]);
   let omittedSkills = $state<OmittedSkill[]>([]);
+  let ruleIssues = $state<string[]>([]);
   let pdfUrl = $state("");
   let showEvidence = $state(false);
   let showReview = $state(false);
@@ -168,6 +170,13 @@
       }
       buildWarnings=Array.from(new Set([...info.warnings,...(info.report?.warnings??[])]));
       omittedSkills=info.report?.omitted_required_skills??[];
+      try {
+        const validation = await api<ValidateResult>("validate", { selection_id: targetId });
+        ruleIssues = [...validation.errors, ...validation.warnings].map((issue) => issue.message);
+      } catch (e) {
+        ruleIssues = [];
+        error = String(e);
+      }
       modern=!!(info.selection.presentation as {outline?:unknown}).outline;
       evidenceNotice="";
       revision++;
@@ -332,11 +341,13 @@
     </div>
   </header>
 
-  {#if buildWarnings.length}
+  {#if buildWarnings.length || omittedSkills.length || ruleIssues.length}
     <div class="warn" role="alert">
       <strong>Review before exporting</strong>
       <ul>
         {#each buildWarnings as warning (warning)}<li>{warning}</li>{/each}
+        {#each omittedSkills as skill (skill.id)}<li>Omitted required skill: {skill.name} ({skill.reason})</li>{/each}
+        {#each ruleIssues as issue (issue)}<li>{issue}</li>{/each}
       </ul>
     </div>
   {/if}
@@ -388,7 +399,7 @@
 {/if}
 
 {#if showReview}
-  <ResumeReview {selectionId} {omittedSkills} onClose={() => (showReview = false)} />
+  <ResumeReview {selectionId} onClose={() => (showReview = false)} />
 {/if}
 
 {#if showOptions}

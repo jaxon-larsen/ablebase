@@ -2,8 +2,10 @@
 use ablebase_core::{
     builder::{self, required, Outline, Placement, Section},
     store::new_id,
+    validate::RuleContext,
     Db, Error, Result, Selection,
 };
+use ablebase_optimize::{collect_omitted_required_skills, DroppedItem};
 use builder::sync;
 use serde_json::{json, Value};
 
@@ -215,18 +217,6 @@ pub fn handle(db: &Db, cmd: &str, p: &Value) -> Result<Value> {
             }
             let mut warnings = sync(db, &mut sel, &o)?;
             let mut report = db.state("report", id)?.unwrap_or(json!({}));
-            let mut required = Vec::new();
-            if let Some(list) = sel
-                .score_snapshot
-                .as_ref()
-                .and_then(|v| v["required_skills"].as_array())
-            {
-                for sid in list.iter().filter_map(Value::as_str) {
-                    if !sel.included.skills.iter().any(|k| k == sid) {
-                        required.push(sid.to_string())
-                    }
-                }
-            }
             let settings = db.get_settings()?;
             if let Some(messages) = report["warnings"].as_array_mut() {
                 let was_short = messages
@@ -241,22 +231,35 @@ pub fn handle(db: &Db, cmd: &str, p: &Value) -> Result<Value> {
                     }
                 }
             }
-            let omissions = required
-                .iter()
-                .filter_map(|id| {
-                    let skill = db.get_skill(id).ok()?;
-                    let heading = ablebase_core::presentation::resolve_skill_heading(
-                        &skill,
-                        &sel.presentation,
-                        &settings.presentation,
-                    );
-                    let reason = report["omitted_required_skills"]
-                        .as_array()
-                        .and_then(|a| a.iter().find(|r| r["id"] == id.as_str()))
-                        .and_then(|v| v["reason"].as_str())
-                        .unwrap_or("not_placed");
-                    Some(json!({"id":id,"name":skill.name,"heading":heading,"reason":reason}))
+            let required_skills = sel
+                .score_snapshot
+                .as_ref()
+                .and_then(|v| v["required_skills"].as_array())
+                .map(|list| {
+                    list.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
                 })
+                .unwrap_or_default();
+            let dropped: Vec<DroppedItem> =
+                serde_json::from_value(report.get("dropped").cloned().unwrap_or(json!([])))
+                    .unwrap_or_default();
+            let trimmed: Vec<String> =
+                serde_json::from_value(report.get("trimmed").cloned().unwrap_or(json!([])))
+                    .unwrap_or_default();
+            let rule_ctx = RuleContext::load(db, &settings, &sel.presentation)?;
+            let omissions = collect_omitted_required_skills(
+                &required_skills,
+                &sel.printed().skills,
+                &sel.presentation.hidden,
+                &dropped,
+                &trimmed,
+                &rule_ctx,
+            );
+            let required = omissions
+                .iter()
+                .map(|skill| skill.id.clone())
                 .collect::<Vec<_>>();
             report["omitted_required_skills"] = json!(omissions);
             let exports = db.states("export")?;
@@ -270,7 +273,7 @@ pub fn handle(db: &Db, cmd: &str, p: &Value) -> Result<Value> {
                 }
             }
             return Ok(
-                json!({"selection":sel,"outline":o,"report":report,"warnings":warnings,"missing":required,"undo":db.state("undo",id)?.is_some_and(|v|v.as_array().is_some_and(|a|!a.is_empty())),"redo":db.state("redo",id)?.is_some_and(|v|v.as_array().is_some_and(|a|!a.is_empty()))}),
+                json!({"selection":sel,"printed":sel.printed(),"outline":o,"report":report,"warnings":warnings,"missing":required,"undo":db.state("undo",id)?.is_some_and(|v|v.as_array().is_some_and(|a|!a.is_empty())),"redo":db.state("redo",id)?.is_some_and(|v|v.as_array().is_some_and(|a|!a.is_empty()))}),
             );
         }
         "history.undo" | "history.redo" => return history(db, &sel, &cmd[8..]),

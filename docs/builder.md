@@ -47,7 +47,7 @@ Send one JSON request to `ablebase --db library.db json` per call. Read IDs from
 | `preset.list` | Built-in starters and styles plus user presets. |
 | `resume.build` | `job_id` or `general`, `starter`, `page_target`, `selection_id`, `file_kind`, `fit_policy`. For jobs send `accept_matches` or `confirmed_skills`. |
 | `resume.list` | List saved drafts. |
-| `resume.get`, `review.get` | Supply `selection_id` to inspect the resolved outline, warnings, history state and build report. |
+| `resume.get`, `review.get` | Supply `selection_id` or `id` to inspect the resolved outline, warnings, history state, `printed` IDs and build report. Hidden placements stay on the outline and are omitted from printed evidence without an unavailable-evidence warning. |
 | `section.add`, `section.update`, `section.remove` | Send `selection_id` and a `section` object with a title or a `section_id` for removal. Updates replace the section. |
 | `entry.list` | List available records and their bullets. |
 | `entry.create`, `entry.update` | Write `preset`, `data`, optional `fields` and `description`. Updates require `id`. For creation, adding `selection_id` and `section_id` places the new entry atomically. |

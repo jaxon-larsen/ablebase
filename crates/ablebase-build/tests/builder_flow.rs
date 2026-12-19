@@ -854,3 +854,140 @@ fn budget_reports_final_picks_after_remeasurement_and_refill() {
     assert_eq!(unlimited["budget_units"], 0.);
     assert_eq!(unlimited["used_units"], 34.);
 }
+
+#[test]
+fn hidden_required_skills_are_omitted_without_unavailable_warnings() {
+    let mut app = review_app();
+    call(
+        &mut app,
+        "settings.patch",
+        json!({"rules":{"require_evidence":false}}),
+    )
+    .unwrap();
+    call(
+        &mut app,
+        "entity.upsert",
+        json!({"kind":"skill","entity":{"id":"skills/languages/python","name":"Python","category":"languages"}}),
+    )
+    .unwrap();
+    call(
+        &mut app,
+        "job.upsert",
+        json!({"job":{"id":"job/python","title":"Python","mode":"job","jd_text":"Required: Python"}}),
+    )
+    .unwrap();
+    call(
+        &mut app,
+        "resume.build",
+        json!({"selection_id":DRAFT,"job_id":"job/python","accept_matches":true,"starter":"technical","page_target":0}),
+    )
+    .unwrap();
+    call(
+        &mut app,
+        "resume.edit",
+        json!({"selection_id":DRAFT,"scope":"once","field":"hidden","target":"skills/languages/python"}),
+    )
+    .unwrap();
+    let review = call(&mut app, "review.get", json!({"id": DRAFT})).unwrap();
+    let warnings = review["warnings"].to_string();
+    assert!(
+        !warnings.contains("unavailable"),
+        "hidden placements should stay quiet: {warnings}"
+    );
+    let omitted = review["report"]["omitted_required_skills"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        omitted.iter().any(|skill| {
+            skill["id"] == "skills/languages/python" && skill["reason"] == "hidden"
+        }),
+        "{omitted:?}"
+    );
+    assert_eq!(review["printed"]["skills"], json!([]));
+    let stored = view(&mut app);
+    assert_eq!(stored["printed"]["skills"], json!([]));
+
+    call(
+        &mut app,
+        "pack",
+        json!({"selection_id":"selection/orig","job_id":"job/python","accept_matches":true,"page_target":0}),
+    )
+    .unwrap();
+    call(
+        &mut app,
+        "resume.edit",
+        json!({"selection_id":"selection/orig","scope":"once","field":"hidden","target":"skills/languages/python"}),
+    )
+    .unwrap();
+    let original = call(&mut app, "selection.get", json!({"id":"selection/orig"})).unwrap();
+    assert_eq!(
+        original["included"]["skills"],
+        json!(["skills/languages/python"])
+    );
+    assert_eq!(original["printed"]["skills"], json!([]));
+}
+
+#[test]
+fn original_printed_bullets_follow_hidden_parents() {
+    let mut app = review_app();
+    add_project(&mut app, PROJECT, "Alpha");
+    call(
+        &mut app,
+        "pack",
+        json!({"selection_id":"selection/orig","general":true,"page_target":0}),
+    )
+    .unwrap();
+    let before = call(&mut app, "selection.get", json!({"id":"selection/orig"})).unwrap();
+    let parent_bullets: Vec<String> = before["included"]["bullets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|id| id.as_str())
+        .filter(|id| id.starts_with(&format!("{PROJECT}:")))
+        .map(str::to_string)
+        .collect();
+    assert!(
+        !parent_bullets.is_empty(),
+        "original pack should include project bullets: {before}"
+    );
+    call(
+        &mut app,
+        "resume.edit",
+        json!({"selection_id":"selection/orig","scope":"once","field":"hidden","target":PROJECT}),
+    )
+    .unwrap();
+    let original = call(&mut app, "selection.get", json!({"id":"selection/orig"})).unwrap();
+    for id in &parent_bullets {
+        assert!(
+            original["included"]["bullets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|bullet| bullet == id),
+            "original included should keep hidden-parent bullets: {original}"
+        );
+        assert!(
+            !original["printed"]["bullets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|bullet| bullet == id),
+            "printed bullets should drop a hidden parent: {original}"
+        );
+    }
+    let printed: std::collections::BTreeSet<_> = original["printed"]["bullets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|id| id.as_str())
+        .collect();
+    let mapped: std::collections::BTreeSet<_> = original["document_map"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|block| block["kind"] == "bullet")
+        .filter_map(|block| block["id"].as_str())
+        .collect();
+    assert_eq!(printed, mapped);
+}

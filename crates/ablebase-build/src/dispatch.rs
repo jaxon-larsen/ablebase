@@ -157,6 +157,7 @@ pub fn execute(app: &mut App, cmd: Command) -> Result<Value> {
             let mut result = serde_json::to_value(&sel)?;
             result["document_map"] = json!(map);
             result["unresolved_bullets"] = json!(unresolved);
+            result["printed"] = json!(sel.printed());
             Ok(result)
         }
         Command::Pack(p) => pack(app, p),

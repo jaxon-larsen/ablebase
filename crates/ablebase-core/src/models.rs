@@ -522,6 +522,50 @@ pub struct Selection {
     pub updated_at: String,
 }
 
+/// Evidence that prints. Original-format drafts can keep hidden IDs in `included`.
+/// A hidden parent also drops its bullets.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct PrintedEvidence {
+    pub entities: Vec<String>,
+    pub bullets: Vec<String>,
+    pub skills: Vec<String>,
+}
+
+impl Selection {
+    pub fn printed(&self) -> PrintedEvidence {
+        let hidden: std::collections::HashSet<&str> = self
+            .presentation
+            .hidden
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let keep = |id: &str| !hidden.contains(id);
+        PrintedEvidence {
+            entities: self
+                .included
+                .entities
+                .iter()
+                .filter(|id| keep(id))
+                .cloned()
+                .collect(),
+            bullets: self
+                .included
+                .bullets
+                .iter()
+                .filter(|id| keep(id) && crate::BulletRef::entity_id_of(id).is_none_or(keep))
+                .cloned()
+                .collect(),
+            skills: self
+                .included
+                .skills
+                .iter()
+                .filter(|id| keep(id))
+                .cloned()
+                .collect(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScoreResult {
     pub engine: String,

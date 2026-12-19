@@ -134,7 +134,7 @@ If a snapshot fails, the IDs stay unchanged. A collision leaves the affected IDs
 
 - **Settings** covers layout, ranking, skill counts, rules, portfolio export, backups, restore and library revision history. [Backup scope](schema.md#backup-import-and-migration) differs between Desktop and the default JSON request.
 - **Library** edits relationships through **Supporting evidence** and **Linked skills**.
-- **Review** shows validation, job coverage and on-demand link checks. **Draft options** sets the draft name, density and education display fields.
+- After each saved reload, the résumé page shows build warnings, omitted required skills and `validate` findings. **Review** shows the same rule findings, coverage against the draft's confirmed skills, and on-demand link checks. **Draft options** sets the draft name, density and education display fields.
 - **JSON API** provides `settings.preset` for `neutral` and `tech-starter`. Use `settings.patch` for vocabulary, skill headings, aliases, stop terms, passage headings, watchlists, duplicate groups and sparse ranking weights. [Host ranking commands](cli.md#host-ml-ranking-tiers) manage model preparation.
 
 ## Development notes

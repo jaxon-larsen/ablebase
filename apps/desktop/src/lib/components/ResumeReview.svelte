@@ -7,17 +7,17 @@
     type LinkCheckReport,
     type MatchProposal,
     type OmittedSkill,
+    type PrintedEvidence,
     type ResumeSelection,
+    type ReviewGet,
     type ValidateResult,
   } from "$lib/api";
 
   let {
     selectionId,
-    omittedSkills = [],
     onClose,
   }: {
     selectionId: string;
-    omittedSkills?: OmittedSkill[];
     onClose: () => void;
   } = $props();
 
@@ -26,22 +26,28 @@
   let checkingLinks = $state(false);
   let error = $state("");
   let selection = $state<ResumeSelection | null>(null);
+  let printed = $state<PrintedEvidence | null>(null);
+  let omittedSkills = $state<OmittedSkill[]>([]);
   let job = $state<Job | null>(null);
   let validation = $state<ValidateResult | null>(null);
   let proposal = $state<MatchProposal | null>(null);
   let linkReport = $state<LinkCheckReport | null>(null);
   let linkError = $state("");
 
-  const includedSkillSet = $derived(new Set(selection?.included.skills ?? []));
-  const confirmedSkillSet = $derived(new Set(selection?.confirmed_skills ?? []));
-  const coveredMatches = $derived(
-    (proposal?.matched ?? []).filter((m) => includedSkillSet.has(m.skill_id)),
+  const includedSkillSet = $derived(new Set(printed?.skills ?? []));
+  const confirmedIds = $derived(
+    selection?.confirmed_skills ?? selection?.score_snapshot?.required_skills ?? [],
   );
-  const confirmedMissing = $derived(
-    (proposal?.matched ?? []).filter(
-      (m) => confirmedSkillSet.has(m.skill_id) && !includedSkillSet.has(m.skill_id),
-    ),
-  );
+  const skillNames = $derived.by(() => {
+    const names: Record<string, string> = {};
+    for (const item of [...(proposal?.matched ?? []), ...(proposal?.unresolved ?? [])]) {
+      names[item.skill_id] = item.name;
+    }
+    for (const skill of omittedSkills) names[skill.id] = skill.name;
+    return names;
+  });
+  const coveredConfirmed = $derived(confirmedIds.filter((id) => includedSkillSet.has(id)));
+  const confirmedMissing = $derived(confirmedIds.filter((id) => !includedSkillSet.has(id)));
   // Hide omitted skills that have since been added back to the resume (e.g. via Choose evidence).
   const visibleOmitted = $derived(omittedSkills.filter((s) => !includedSkillSet.has(s.id)));
   const headingEntries = $derived(
@@ -57,16 +63,18 @@
     loading = true;
     error = "";
     try {
-      const [sel, val] = await Promise.all([
-        api<ResumeSelection>("selection.get", { id: selectionId }),
+      const [review, val] = await Promise.all([
+        api<ReviewGet>("review.get", { id: selectionId }),
         api<ValidateResult>("validate", { selection_id: selectionId }),
       ]);
-      selection = sel;
+      selection = review.selection;
+      printed = review.printed;
+      omittedSkills = review.report?.omitted_required_skills ?? [];
       validation = val;
-      const loadedJob = await api<Job>("job.get", { id: sel.job_id });
+      const loadedJob = await api<Job>("job.get", { id: review.selection.job_id });
       job = loadedJob;
       if (loadedJob.mode === "job") {
-        proposal = await matchJob(sel.job_id);
+        proposal = await matchJob(review.selection.job_id);
       } else {
         proposal = null;
       }
@@ -144,10 +152,10 @@
             <p class="muted">{selection.score_snapshot.fit_summary}</p>
           {/if}
           <p>
-            <strong>In draft:</strong>
-            {coveredMatches.length} of {proposal.matched.length} matched
-            {#if coveredMatches.length}
-              ({coveredMatches.map((m) => m.name).join(", ")})
+            <strong>On this draft:</strong>
+            {coveredConfirmed.length} of {confirmedIds.length} confirmed
+            {#if coveredConfirmed.length}
+              ({coveredConfirmed.map((id) => skillNames[id] ?? id).join(", ")})
             {/if}
           </p>
           {#if visibleOmitted.length}
@@ -157,7 +165,7 @@
             </p>
           {:else if confirmedMissing.length}
             <p class="muted">
-              Confirmed but not on page: {confirmedMissing.map((m) => m.name).join(", ")}
+              Confirmed but not on page: {confirmedMissing.map((id) => skillNames[id] ?? id).join(", ")}
             </p>
           {/if}
           {#if proposal.unmatched_jd_terms.length}

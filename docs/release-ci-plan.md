@@ -1,6 +1,6 @@
 # Ablebase release and CI improvement plan
 
-This plan records the CI and release work against [CI](../.github/workflows/ci.yml), [release packaging](../.github/workflows/release-desktop.yml) and the [publisher](../apps/desktop/scripts/release.mjs). The workflow changes in sections 1–4 are implemented in the current workflows. Follow the [release checklist](releases.md) to publish. Remaining acceptance is measurement across comparable runs and the next approved release.
+This plan records the CI and release work against [CI](../.github/workflows/ci.yml), [release packaging](../.github/workflows/release-desktop.yml) and the [publisher](../apps/desktop/scripts/release.mjs). The workflow changes in sections 1–4 are implemented in the current workflows. Follow the [release checklist](releases.md) to publish. Warm CI timing is recorded below. Remaining acceptance is the next approved release.
 
 Keep the annotated tag trigger, all supported platforms, signed updates, strict publication checks and existing CLI artifact names. Keep release credentials out of CI and pull requests.
 
@@ -19,6 +19,26 @@ Keep the annotated tag trigger, all supported platforms, signed updates, strict 
 | Cache occupancy | 18 caches totaling 11.25 GB during release | Check retention before adding caches. Confirm the configured limit and measure evictions. |
 
 The first preparation job created a draft, then its immediate list query missed it. The retry found it. The default-branch CI caches had different job keys from the release jobs. GitHub also isolates caches across tags. A shared key needs a compatible default-branch cache to work.
+
+## Warm measurements on b53a061
+
+The landing [push CI](https://github.com/jaxon-larsen/ablebase/actions/runs/50526089194) on `b53a061` took 29m 03s while it filled a cold Windows Desktop cache. The three later dispatches below are the warm comparable set.
+
+Comparable warm CI is the ordinary path: cargo test, desktop checks, and the Windows and Linux CLI artifacts. Manual `workflow_dispatch` always warms the Windows Desktop cache, so dispatch whole-run duration includes that extra job. Release reuse still looks only at a successful default-branch push run.
+
+Three sequential warm dispatches on `b53a061` all hit the Rust caches and passed Clippy, workspace tests, frontend checks, and CLI `--version` smokes as `ablebase 0.2.2`. Linux CI installed Poppler `pdftotext` 26.01.0. The cargo test job still started near 14 GiB free, removed `/usr/share/dotnet`, and finished near 9.0 GiB free. Linux CLI disk cleanup skipped at 13 GiB free.
+
+| Run | Ordinary path | cargo test | Windows CLI | Linux CLI | Desktop checks | Dispatch total | Warm-up |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| [50529566911](https://github.com/jaxon-larsen/ablebase/actions/runs/50529566911) | 3m 47s | 2m 53s | 3m 47s | 1m 37s | 31s | 7m 20s | 7m 14s |
+| [50530441347](https://github.com/jaxon-larsen/ablebase/actions/runs/50530441347) | 4m 44s | 4m 44s | 3m 33s | 1m 53s | 20s | 7m 20s | 7m 16s |
+| [50531380400](https://github.com/jaxon-larsen/ablebase/actions/runs/50531380400) | 4m 54s | 4m 54s | 2m 51s | 1m 32s | 22s | 6m 05s | 5m 59s |
+
+Ordinary-path times above are the longest ordinary job. Median ordinary warm CI is 4m 44s, under the five-minute goal. The later cargo test jobs spent about 1m 07s to 1m 09s restoring a 1.17 GiB cache and 1m 33s to 1m 38s compiling tests, so runner variance still moves that job. Warm-up stayed near 6m to 7m after a cache hit and compiled Desktop in 4m 36s to 5m 39s. Each dispatch used about 16 to 18 runner minutes. Warm-up is already limited to Windows.
+
+[Release dry-run 50529563985](https://github.com/jaxon-larsen/ablebase/actions/runs/50529563985) passed the 25 release safeguards and actionlint in 19s, with publication jobs skipped. `v0.2.2` remains the published release. A dry run cannot prove the fifteen-minute warm three-platform release goal. Measure that on the next approved unused version. Do not move `v0.2.2` or replace its public assets to test the workflow.
+
+At measurement time the repository held 16 Actions caches totaling 10.33 GB, including leftover `v0.2.2` tag caches and older Linux test caches. No eviction was observed across these warm runs.
 
 ## 1. Make publication reliable
 
@@ -50,9 +70,9 @@ The first preparation job created a draft, then its immediate list query missed 
 
 ## Rollout and acceptance
 
-Sections 1–4 are implemented in the current workflows. Keep the original rollout order below as the acceptance record. Remaining work is measurement and the next approved release.
+Sections 1–4 are implemented in the current workflows. Keep the original rollout order below as the acceptance record. Warm CI measurement is recorded above. Remaining work is the next approved release.
 
 1. Land release correctness and simulated regressions first. Add a dry run that cannot publish or access production signing credentials. Use test keys and local staging for signing checks.
 2. Land CLI reuse, then runtime staging and Desktop caching, then CI cleanup in separate changes. Retain a manual clean-build path. Test a warm run, a forced cold run, an expired artifact, and refusal of a wrong SHA.
-3. Compare at least three comparable runs before drawing conclusions. Initial goals are median warm CI below five minutes and a warm three-platform release rehearsal below fifteen minutes. Report actual timings and costs. If warm-up costs more overall, narrow it to selected platforms.
+3. Compare at least three comparable runs before drawing conclusions. The warm CI goal was median ordinary-path CI below five minutes. Measured median is 4m 44s. The warm three-platform release goal remains below fifteen minutes and is still unmeasured. Report actual timings and costs. If warm-up costs more overall, narrow it to selected platforms. Warm-up is already Windows-only.
 4. On the next approved release, verify every package, updater metadata, a disposable upgrade from the prior release, and public rerun safety. Never move a published tag or replace verified public assets to test workflow changes.

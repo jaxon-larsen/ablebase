@@ -10,7 +10,7 @@ Send one schema 2 request at a time to `ablebase --db library.db json`. Read the
 {"schema_version":2,"command":"selection.get","params":{"id":"selection/job/demo"}}
 ```
 
-Read `document_map` for the ordered blocks the PDF will use. The saved `included` lists can contain hidden evidence. Old position keys resolve automatically when the bullet still exists. Review `presentation.hidden` and `unresolved_bullets` if a previous edit is missing. Use `entry.list` to look up the current bullet ID before reapplying a stale edit. To remove a stale text override, send `resume.update` with the old key mapped to an empty string in `text`.
+Read `document_map` for the ordered blocks the PDF will use. Read `printed` for the entity, bullet and skill IDs that print. Original-format `included` lists can still name hidden evidence. Template drafts refresh `included` from visible placements after a visibility edit. Old position keys resolve automatically when the bullet still exists. Review `presentation.hidden` and `unresolved_bullets` if a previous edit is missing. Use `entry.list` to look up the current bullet ID before reapplying a stale edit. To remove a stale text override, send `resume.update` with the old key mapped to an empty string in `text`.
 
 Copy the full ID from the response. Replace the synthetic ID below with a bullet on your draft. Preview the edit with `dry_run: true`, compare `before` and `after`, then send the request again without `dry_run` to save it.
 

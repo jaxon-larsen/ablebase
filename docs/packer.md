@@ -58,4 +58,4 @@ Original-format drafts use the configured section order. Template outlines use s
 
 ## Reading a build report
 
-Use `overflow_pages`, `fill_ratio` and `trimmed` to evaluate measured fit. PDF export reports `page_count`. The final `used_units` estimate can differ from the rendered result. Check `warnings` for skill shortfalls or fallback ranking. `omitted_required_skills` explains required skills absent after fitting, including hidden and trimmed choices. See the [shared build report](../crates/ablebase-build/src/lib.rs) and [scoring guide](scoring.md).
+Use `overflow_pages`, `fill_ratio` and `trimmed` to evaluate measured fit. PDF export reports `page_count`. The final `used_units` estimate can differ from the rendered result. Check `warnings` for skill shortfalls or fallback ranking. `omitted_required_skills` explains required skills absent after fitting, including hidden and trimmed choices. A hidden required skill is omitted even if an original-format `included.skills` list still names it. See the [shared build report](../crates/ablebase-build/src/lib.rs) and [scoring guide](scoring.md).

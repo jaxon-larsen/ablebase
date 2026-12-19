@@ -139,7 +139,7 @@ Entity JSON uses [typed model](../crates/ablebase-core/src/models.rs) field name
 | `job.list` | _(none)_ | `{ "items": [...] }` |
 | `match` (alias `job.match`) | `job_id` | `MatchProposal`: `{ job_id, mode, matched, unresolved, unmatched_jd_terms }` (see [Match → confirm → pack](#match-confirm-pack)) |
 | `selection.list` | _(none)_ | `{ "items": [...] }` |
-| `selection.get` | `id` | saved selection plus `document_map` (ordered PDF blocks after overrides) and `unresolved_bullets` (stale IDs) |
+| `selection.get` | `id` | saved selection plus `document_map` (ordered PDF blocks after overrides), `printed` (entity, bullet and skill IDs that print after `presentation.hidden`) and `unresolved_bullets` (stale IDs) |
 | `selection.patch` | `id`, optional `dry_run`, `title_only`, `include` (ID list or `{ entities, bullets, skills }` lists), `exclude` / `unhide` (ID lists), `pin_bullets`, `pin_entities`, `bullet_order` / `entity_order` (ID lists; `null` or `[]` restores default order) | updated selection |
 | `selection.evidence` | `id` | evidence picker catalog (`included_ids`, section/group/choice tree with eligibility) |
 | `selection.apply_evidence` | `id`, `include` / `exclude` / `unhide` (same shape as patch) | updated selection (pins newly included bullets/entities) |

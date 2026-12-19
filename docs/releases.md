@@ -1,6 +1,6 @@
 # Release checklist
 
-Run commands from the repository root. See the [CI and release improvement plan](release-ci-plan.md) for timing evidence, implemented workflow changes, and remaining measurement. The [desktop release workflow](../.github/workflows/release-desktop.yml) runs in `jaxon-larsen/ablebase`. Installers, CLI archives and updater metadata live in [ablebase-releases](https://github.com/jaxon-larsen/ablebase-releases/releases). Publishing there makes the update available to users.
+Run commands from the repository root. See the [CI and release improvement plan](release-ci-plan.md) for timing evidence, implemented workflow changes, and the remaining release verification. The [desktop release workflow](../.github/workflows/release-desktop.yml) runs in `jaxon-larsen/ablebase`. Installers, CLI archives and updater metadata live in [ablebase-releases](https://github.com/jaxon-larsen/ablebase-releases/releases). Publishing there makes the update available to users.
 
 ## Before tagging
 
