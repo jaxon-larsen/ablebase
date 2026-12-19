@@ -126,7 +126,7 @@ async function exercise(page) {
   console.log("Passed templates, PDF entry edits, multiline bullets and overflow recovery");
 
   await find("a.back").click();
-  await find(".form select").selectOption("docx");
+  await page.getByRole("combobox", { name: "Format", exact: true }).selectOption("docx");
   await click("Build resume");
   await find(".word").waitFor();
   assert.ok(!(await find(".word").innerText()).includes("Demo Assistant"), "Edit leaked into another draft");

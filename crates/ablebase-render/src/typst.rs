@@ -262,6 +262,12 @@ fn contact_line(header: &crate::document::DocumentHeader) -> String {
     parts.join(" $dot$ ")
 }
 
+fn block_text(text: &str) -> String {
+    escape_typst(text)
+        .replace("\r\n", "\n")
+        .replace(['\r', '\n'], "#linebreak()")
+}
+
 fn typst_bullets(bullets: &[DocumentBlock]) -> String {
     bullets
         .iter()
@@ -269,7 +275,7 @@ fn typst_bullets(bullets: &[DocumentBlock]) -> String {
             format!(
                 "[#block-link(\"{}\", [{}])]",
                 escape_typst_string(&block.id),
-                escape_typst(&block.text)
+                block_text(&block.text)
             )
         })
         .collect::<Vec<_>>()
@@ -602,12 +608,7 @@ pub fn emit_typst(doc: &ResumeDocument) -> String {
             s.name_size
         );
         for b in &doc.document_map {
-            let t = b
-                .text
-                .lines()
-                .map(escape_typst)
-                .collect::<Vec<_>>()
-                .join("#linebreak()");
+            let t = block_text(&b.text);
             let id = escape_typst_string(&b.id);
             let target = format!(r#"#block-link("{id}", [{t}])"#);
             let line = match b.kind.as_str() {
@@ -741,6 +742,18 @@ pub fn emit_typst(doc: &ResumeDocument) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn original_bullets_preserve_line_breaks_and_escape_markup() {
+        let bullet = DocumentBlock {
+            id: "experience/demo:0".into(),
+            kind: "bullet".into(),
+            section: "experience".into(),
+            text: "First\r\nSecond\n#literal".into(),
+            group: None,
+        };
+        assert!(typst_bullets(&[bullet]).contains(r"First#linebreak()Second#linebreak()\#literal"));
+    }
 
     #[test]
     fn printable_frames_keep_external_links_only() {
