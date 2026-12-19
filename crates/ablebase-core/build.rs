@@ -19,9 +19,23 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 // Must match the major.minor expected by `ort` (via fastembed).
-const ORT_VERSION: &str = "1.24.4";
+// The pin lives in ort-runtime.json so Desktop staging and this build script share it.
+fn ort_version() -> &'static str {
+    static VERSION: OnceLock<String> = OnceLock::new();
+    VERSION.get_or_init(|| {
+        const SPEC: &str = include_str!("ort-runtime.json");
+        let marker = "\"version\": \"";
+        let start = SPEC.find(marker).expect("ort-runtime.json is missing version") + marker.len();
+        let end = SPEC[start..]
+            .find('"')
+            .expect("ort-runtime.json version is unterminated")
+            + start;
+        SPEC[start..end].to_string()
+    })
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[allow(clippy::enum_variant_names)]
@@ -81,6 +95,7 @@ fn platform(target: &str) -> Option<Platform> {
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=ort-runtime.json");
     println!("cargo:rerun-if-env-changed=ORT_DYLIB_PATH");
     println!("cargo:rerun-if-env-changed=ABLEBASE_SKIP_ORT_DOWNLOAD");
 
@@ -140,7 +155,7 @@ fn cache_dir() -> PathBuf {
     } else {
         "ablebase"
     };
-    base.join(app_dir).join("onnxruntime").join(ORT_VERSION)
+    base.join(app_dir).join("onnxruntime").join(ort_version())
 }
 
 /// Remove download leftovers from the version directory and prune stale version directories
@@ -160,7 +175,7 @@ fn cleanup_cache(cache: &Path) {
         let looks_like_version = name
             .to_str()
             .is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()));
-        if path.is_dir() && looks_like_version && name != std::ffi::OsStr::new(ORT_VERSION) {
+        if path.is_dir() && looks_like_version && name != std::ffi::OsStr::new(ort_version()) {
             let _ = fs::remove_dir_all(&path);
         }
     }
@@ -168,7 +183,7 @@ fn cleanup_cache(cache: &Path) {
 
 /// Delete the nupkg plus the extraction scratch (see [`remove_extract_scratch`]).
 fn remove_download_artifacts(cache: &Path) {
-    remove_with_retry(&cache.join(format!("Microsoft.ML.OnnxRuntime.{ORT_VERSION}.nupkg")));
+    remove_with_retry(&cache.join(format!("Microsoft.ML.OnnxRuntime.{}.nupkg", ort_version())));
     remove_extract_scratch(cache);
 }
 
@@ -246,8 +261,9 @@ fn search_system(plat: &Platform) -> Option<PathBuf> {
         let p = d.join(plat.lib);
         if p.is_file() {
             println!(
-                "cargo:warning=using system ONNX Runtime at {} (must be {ORT_VERSION}-compatible; set ORT_DYLIB_PATH to override)",
-                p.display()
+                "cargo:warning=using system ONNX Runtime at {} (must be {}-compatible; set ORT_DYLIB_PATH to override)",
+                p.display(),
+                ort_version()
             );
             return Some(p);
         }
@@ -257,16 +273,19 @@ fn search_system(plat: &Platform) -> Option<PathBuf> {
 
 fn print_instructions(plat: &Platform, cache: &Path) {
     println!(
-        "cargo:warning=ONNX Runtime {ORT_VERSION} ({}) not found. Embeddings need it at runtime; \
+        "cargo:warning=ONNX Runtime {} ({}) not found. Embeddings need it at runtime; \
          lexical-only mode (ABLEBASE_LEXICAL_ONLY=1) does not.",
+        ort_version(),
         plat.lib
     );
     println!(
-        "cargo:warning=Fix: place {} in {}, or set ORT_DYLIB_PATH to a {ORT_VERSION} build \
-         (download: https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime/{ORT_VERSION}, \
+        "cargo:warning=Fix: place {} in {}, or set ORT_DYLIB_PATH to a {} build \
+         (download: https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime/{}, \
          file runtimes/{}/native/{}).",
         plat.lib,
         cache.display(),
+        ort_version(),
+        ort_version(),
         plat.rid,
         plat.lib
     );
@@ -287,9 +306,11 @@ fn curl_program(os: TargetOs) -> &'static str {
 
 fn download_ort(plat: &Platform, cache: &Path) -> Result<(), String> {
     fs::create_dir_all(cache).map_err(|e| e.to_string())?;
-    let nupkg = cache.join(format!("Microsoft.ML.OnnxRuntime.{ORT_VERSION}.nupkg"));
-    let url =
-        format!("https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime/{ORT_VERSION}");
+    let nupkg = cache.join(format!("Microsoft.ML.OnnxRuntime.{}.nupkg", ort_version()));
+    let url = format!(
+        "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime/{}",
+        ort_version()
+    );
     if !nupkg.is_file() {
         let status = Command::new(curl_program(plat.os))
             .args(["-fsSL", "-o"])

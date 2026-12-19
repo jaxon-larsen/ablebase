@@ -22,8 +22,8 @@ Thumbs.db
 *.map.json
 
 # Local agent instructions / memory / skills (not part of the public product tree)
-.agents/
-.cursor/
+/.agents/
+/.cursor/
 
 # Local dogfood / personal libraries and scratch (never publish)
 dogfood.*

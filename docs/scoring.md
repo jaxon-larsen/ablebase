@@ -4,7 +4,7 @@ A low-fit job may use general ranking. Automatic skills still stay inside the co
 
 Deterministic, no-LLM relevance scoring of library evidence against a job description (JD).
 
-- **Hybrid engine (`hybrid-jina-reranker-v1-turbo-en-q`):** blends always-on lexical/BM25 scoring with the opt-in **Lightweight** (~40 MB) English cross-encoder (`jinaai/jina-reranker-v1-turbo-en`, uint8 ONNX via `fastembed::TextRerank`). Cross-encoder reranking only scores candidate bullets and entities after confirm; skill matching stays strictly lexical. `Medium` and `Heavy` tiers stay unavailable pending Phase B quality validation.
+- **Hybrid engine (`hybrid-jina-reranker-v1-turbo-en-q`):** blends always-on lexical/BM25 scoring with the opt-in **Lightweight** (~40 MB) English cross-encoder (`jinaai/jina-reranker-v1-turbo-en`, uint8 ONNX via `fastembed::TextRerank`). Cross-encoder reranking only scores candidate bullets and entities after confirm; skill matching stays strictly lexical.
 - **Lexical-only (`local-heuristic`):** the default (`ml_tier: off`) for fresh installs and upgrades, also used for general/empty-JD scoring and when `ABLEBASE_LEXICAL_ONLY=1`. `embedding_model` is `None`.
 - **Lexical fallback:** when an ML tier is enabled for tailored scoring, a missing runtime, an incomplete or invalid cache, or a blend error leaves the lexical + BM25 scores in place. Scoring reports `engine: "local-heuristic"` and adds `Lexical-only fallback: embeddings unavailable (<reason>); evidence ranked by keyword matches only.` to `fit_summary` and `ScoreResult.warnings`. The CLI prints this warning and Desktop shows it on the resume page.
 - **Model downloads:** Desktop downloads live in one place (**Settings → Ranking**), and CLI exposes `embed.enable` / `embed.preflight` with optional `{ "tier": "lightweight" }`. Retry can repair an invalid model in the default cache by verifying a fresh download before replacing it. Builds read complete local snapshots without taking the download lock and verify weights against the built-in pinned SHA-256 checksum.
@@ -16,19 +16,20 @@ Deterministic, no-LLM relevance scoring of library evidence against a job descri
 |---|---|
 | JD text | UTF-8 string; empty or `general` mode ranks non-excluded items deterministically in `(0.1..=1.0]` (skills by `sort_hint`, non-excluded backing links, `years`, and earlier `started`; entities by `sort_hint` and recency; bullets by the same keys **within** experience / projects / other sections, then **round-robin interleaved** so a present-tense job cannot monopolize a 1-page pack ahead of every project; skipping non-bullet-rendered entity kinds) |
 | Library snapshot | Profile + non-excluded experience, education, projects, skills, awards, certifications, classes, publications, bullets |
-| `settings.scoring` | Aliases, `stop_terms`, `boilerplate_headings`, `intro_headings`, ML blend (`embed_weight_pct`), `sparse_blend`, `lexical_fit_threshold`, and diagnostic `common_missing_terms`. |
+| `settings.scoring` | Aliases, `stop_terms`, `boilerplate_headings`, `intro_headings`, ML blend (`embed_weight_pct`), `sparse_blend_pct`, `lexical_fit_threshold`, and diagnostic `common_missing_terms`. |
 
 ### Scoring settings
 
 | Setting | Default | Effect |
 |---|---|---|
-| `stop_terms` | slim neutral list (articles + HR boilerplate) | Case-insensitive tokens ignored for vocabulary matching and `missing_critical_terms`. Empty list stays empty. Tech-starter adds role/domain stops (`data`, `software`, …). Libraries created before `settings_version` 2 keep the tech stops via migration (see architecture.md). |
+| `stop_terms` | slim neutral list (articles + HR boilerplate) | Case-insensitive tokens ignored for vocabulary matching and `missing_critical_terms`. Empty list stays empty. Tech-starter adds role/domain stops (`data`, `software`, …). Libraries created before `settings_version` 2 keep the tech stops via [settings migration](architecture.md#settings-versions--migration). |
 | `boilerplate_headings` | `["equal opportunity", "eeo", "compensation", "salary", "perks", "how to apply", "who we are", "why join", "benefits"]` | Short heading lines (`< 60` chars, without `requirements`/`preferred` prefixes) marking non-requirement boilerplate passages (weight `0`). |
 | `intro_headings` | `["responsibilities", "what you", "about"]` | Short heading lines (`< 60` chars) resetting priority back to `context` (weight `1`). |
 | `embed_weight_pct` | `30` | `0..=100`; cross-encoder share of the hybrid blend (`lexical` gets the rest). |
 | `sparse_blend_pct` | `50` | `0..=100`; when few skills are named in the JD, blends `w = sparse_blend_pct/100 × fade` of the general-mode skill ranking. Direct lexical hits are never modified. |
 | `sparse_fade_pcts` | `[100, 60, 30]` | Fade percents at `0 / 1 / 2` direct skill-name hits (`3+` → `0`). |
 | `lexical_fit_threshold` | `1` | Minimum sum of confirmed direct-skill passage weights to keep tailored ranking. Below this (after aliases and confirmation), scoring falls back to general-mode order. `0` disables the gate. |
+
 ### Rules settings (pack / validate gates)
 
 | Setting | Default | Effect |
@@ -107,16 +108,14 @@ When `ml_tier == "lightweight"` and the reranker loads (`crates/ablebase-core/sr
 - Zero own lexical: promote only when `p >= 0.65`, capped at `0.18` (`(w * p).min(0.18)`).
 - Skills remain lexically confirmed/scored.
 
-### ML Tiers & Phase B Roadmap
+### Available ranking tiers
 
-| Tier | Status | Models & Approximate Size | Purpose |
-|---|---|---|---|
-| `off` | Implemented (default) | Lexical + passage weighting + BM25 (`0` MB) | Zero-download keyword & domain term overlap |
-| `lightweight` | Implemented | `jinaai/jina-reranker-v1-turbo-en` (`onnx/model_uint8.onnx`, ~40 MB) | Quantized cross-encoder reranker over shortlisted bullets & entries (`max_length: 8192`) |
-| `medium` | Phase B (gated) | `Qdrant/bge-small-en-v1.5-onnx-Q` (~67 MB) + `jina-reranker-v1-turbo-en-q` (~40 MB) = ~105 MB | BGE-prefixed Passage MaxSim zero-lexical recall + cosine MMR shortlist expansion feeding the cross-encoder |
-| `heavy` | Phase B (gated) | `nomic-embed-text-v1.5-q` (~135 MB) + `Xenova/bge-reranker-base` (`onnx/model_quantized.onnx`, ~279 MB) = ~414 MB | Long-context bi-encoder (`search_query:` / `search_document:` prefixes) + larger cross-encoder |
+| Tier | Model | Use |
+| --- | --- | --- |
+| `off` (default) | None | Lexical matching, passage weights and BM25. |
+| `lightweight` | `jinaai/jina-reranker-v1-turbo-en`, `onnx/model_uint8.onnx`, about 40 MB | Quantized cross-encoder for shortlisted bullets and entries. |
 
-**Phase B unlock gate ([principles.md](principles.md) §3):** `medium` and `heavy` reject with `invalid_params` until `off` vs `lightweight` is benchmarked against the local `dogfood/` corpus (using the CI `ablebase-cli` artifact on SpaghettiSteed) across relevance, requirement coverage, zero-keyword shortlist misses above `80` bullets, page fit, and CPU latency.
+Use [host ML commands](cli.md#host-ml-ranking-tiers) to select a tier and prepare the model. See [ranking experiments](upgrades.md#ranking-experiments) for the criteria for evaluating other models.
 
 ## Runtime Environment Variables
 

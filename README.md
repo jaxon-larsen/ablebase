@@ -1,12 +1,12 @@
 # Ablebase
 
-Local tool to **record** your skills, projects, credentials, and experience — then **build a resume** tailored to a job from verified library evidence only.
+Ablebase stores your skills, projects, credentials and experience in a local library. Build a general résumé or tailor one to a job, then export it to PDF or Word.
 
-Ablebase uses deterministic passage-weighted lexical and BM25 ranking with opt-in local ML cross-encoder reranking, calibrated greedy page packing, in-process Typst PDF rendering, and JSON/CLI automation over local SQLite.
+Desktop and the CLI share a SQLite library, a ranking and packing engine, and the same exporters. [Browse the documentation](docs/README.md).
 
 ## Install (end users)
 
-Download the installer for your platform from [GitHub Releases](https://github.com/jaxon-larsen/ablebase-releases/releases). The installers are unsigned at the operating system level. Ablebase verifies signed desktop updates.
+Download the installer for your platform from [GitHub Releases](https://github.com/jaxon-larsen/ablebase-releases/releases/latest). The installers are unsigned at the operating system level, so Windows SmartScreen or macOS Gatekeeper may warn. Ablebase verifies signed Desktop updates.
 
 | Platform | Artifact |
 |---|---|
@@ -20,51 +20,59 @@ Open **Résumés** to browse templates or return to a saved draft. Choose a page
 
 In **Settings**, configure resume defaults, ML resume-generation tools, and validation rules, save portfolio JSON with **Export library…**, back up and restore the full library, or revert recent library edits.
 
-> Builds are unsigned — Windows SmartScreen / macOS Gatekeeper may warn.
+For command-line use, extract the `ablebase-cli-*` archive for your platform. Keep the executable and ONNX Runtime library together. Use `ablebase --version` and `ablebase update --check` to inspect the installation. See the [CLI reference](docs/cli.md).
 
 ## Develop
 
-```bash
-# CLI
-cargo build -p ablebase-cli
+Use a Rust toolchain compatible with [the workspace](Cargo.toml), Node.js 22, and the native Tauri build dependencies for your platform. Run these commands from the repository root.
 
-# Desktop (opens the Tauri window — not a browser tab)
-cd apps/desktop
-npm install
-npm start          # same as: npm run tauri dev
+```sh
+cargo build --locked -p ablebase-cli
+npm --prefix apps/desktop ci
+npm --prefix apps/desktop start
 ```
 
-Use the **Ablebase** window that opens (`npm run dev` starts Vite without Tauri IPC). Target a specific database via `--db <path>` or `ABLEBASE_DB`.
+`npm start` opens the Tauri window. The Vite dev server alone has no native bridge. Use `--db <path>` for the CLI or `ABLEBASE_DB` for either client.
 
-### Demo → PDF (CLI)
+### Build a demo PDF in PowerShell
+
+Run this from the repository root after building the CLI. It creates an isolated library with fictional evidence. Each run gets a new directory under `dogfood/`.
 
 ```powershell
-cargo build -p ablebase-cli
-# seed fictional persona (PowerShell)
-Get-Content fixtures/demo/seed.jsonl | ForEach-Object {
-  $_ | cargo run -q -p ablebase-cli -- json --db library.db
+$cli = (Resolve-Path 'target/debug/ablebase.exe').Path
+$demo = New-Item -ItemType Directory -Path "dogfood/demo-$(New-Guid)" -Force
+$db = Join-Path $demo.FullName 'demo.db'
+$pdf = Join-Path $demo.FullName 'resume.pdf'
+foreach ($request in Get-Content 'fixtures/demo/seed.jsonl' -Encoding utf8) {
+    if (!$request.Trim()) { continue }
+    $request | & $cli --db $db json | Out-Null
+    if ($LASTEXITCODE) { throw 'Demo import failed' }
 }
-cargo run -q -p ablebase-cli -- match --job job/demo-data-engineer --db library.db
-cargo run -q -p ablebase-cli -- resume build --starter technical --fit-policy strict --pages 1 --job job/demo-data-engineer --accept-matches --db library.db
-cargo run -q -p ablebase-cli -- render --selection selection/job/demo-data-engineer --out output --db library.db
+& $cli --db $db match --job job/demo-data-engineer
+if ($LASTEXITCODE) { throw 'Skill matching failed' }
+& $cli --db $db resume build --job job/demo-data-engineer --accept-matches --starter technical --pages 1 --fit-policy strict --selection selection/demo
+if ($LASTEXITCODE) { throw 'Build failed' }
+& $cli --db $db render --selection selection/demo --no-trim --out $pdf
+if ($LASTEXITCODE) { throw 'Export failed' }
+Write-Output $pdf
 ```
 
-The rendered PDF lands at `output/selection_job_demo-data-engineer.pdf`. Export a portfolio snapshot with `ablebase export-site --out <site-root>` (optional `--resume <selection_id>=<pdf_path>`).
+The demo accepts the proposed skills and renders offline. Use [strict link validation](docs/bot-cli.md) on real drafts before sharing. The fictional links in this fixture are examples.
 
-### Tests & checks
+### Tests and checks
 
-```bash
-cargo test --workspace --all-features
-cargo clippy --workspace --all-features --all-targets -- -D warnings
-
-cd apps/desktop
-npm run check && npm run build
+```sh
+cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
+cargo test --locked --workspace --all-features
+npm --prefix apps/desktop run test:release
+npm --prefix apps/desktop run check
+npm --prefix apps/desktop run build
 ```
+
+Linux CI requires Poppler `pdftotext` for PDF text checks. Local tests skip those checks only when the binary is absent.
 
 Ranking starts in `off` (lexical + BM25) mode. Select **Lightweight** under **Settings → Ranking** (`ML resume-generation tools`) to download and prepare the local cross-encoder reranker (~40 MB). Builds use the local cache. See [CLI ML tier preparation](docs/cli.md#host-ml-ranking-tiers) for automation. On Windows, builds cache `onnxruntime.dll` under `%LOCALAPPDATA%\ablebase-build-cache\onnxruntime\<ver>\`. Use `ORT_DYLIB_PATH` to supply an existing runtime.
 
-## Stack & Docs
+## Documentation and plans
 
-Rust workspace (`ablebase-core`, `ablebase-optimize`, `ablebase-render`, `ablebase-cli`, `apps/desktop`) · SQLite · Typst 0.15 · Tauri 2 + SvelteKit
-
-[Résumé builder](docs/builder.md) · [Architecture & config](docs/architecture.md) · [Schema](docs/schema.md) · [Scoring](docs/scoring.md) · [Packer](docs/packer.md) · [CLI & JSON API](docs/cli.md) · [Potential upgrades](docs/upgrades.md)
+[All guides](docs/README.md) · [Design principles](docs/principles.md) · [Release checklist](docs/releases.md) · [Release and CI plan](docs/release-ci-plan.md) · [Product proposals](docs/upgrades.md)

@@ -1,0 +1,33 @@
+{
+  "source": "https://github.com/tauri-apps/tauri-action/blob/84b9d35b5fc46c1e45415bdb6144030364f7ebc5/action.yml",
+  "inputs": [
+    "releaseId",
+    "tagName",
+    "releaseName",
+    "releaseBody",
+    "releaseDraft",
+    "prerelease",
+    "releaseCommitish",
+    "projectPath",
+    "distPath",
+    "iconPath",
+    "appName",
+    "appVersion",
+    "includeDebug",
+    "includeRelease",
+    "includeUpdaterJson",
+    "updaterJsonPreferNsis",
+    "updaterJsonKeepUniversal",
+    "tauriScript",
+    "args",
+    "retryAttempts",
+    "bundleIdentifier",
+    "owner",
+    "repo",
+    "githubBaseUrl",
+    "isGitea",
+    "assetNamePattern",
+    "uploadPlainBinary",
+    "generateReleaseNotes"
+  ]
+}

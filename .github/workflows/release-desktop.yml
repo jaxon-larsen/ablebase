@@ -9,22 +9,47 @@ on:
       version:
         description: "Release semver matching Cargo.toml / tauri.conf.json (e.g. 0.2.0)"
         required: true
+      dry_run:
+        description: "Run release safeguards only. Cannot publish or use signing credentials."
+        type: boolean
+        default: false
 
 # A tag push and a manual dispatch must not race each other to publication.
 concurrency:
   group: ablebase-desktop-release
   cancel-in-progress: false
 
+permissions:
+  contents: read
+  actions: write
+
 jobs:
+  safeguards:
+    if: github.event_name == 'workflow_dispatch' && inputs.dry_run
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - name: Run release safeguards without credentials
+        run: npm --prefix apps/desktop run test:release
+      - name: Lint workflows
+        run: |
+          set -euo pipefail
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12
+          ./actionlint -shellcheck=
+
   prepare:
+    if: github.event_name != 'workflow_dispatch' || inputs.dry_run != true
     runs-on: ubuntu-latest
     outputs:
       draft: ${{ steps.prepare.outputs.draft }}
       tag: ${{ steps.meta.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
 
@@ -83,7 +108,11 @@ jobs:
             args: --bundles appimage,deb
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Start timer
+        shell: bash
+        run: echo "JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
 
       - name: Install Linux deps
         if: startsWith(matrix.platform, 'ubuntu-')
@@ -93,13 +122,16 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust-cache
         with:
           workspaces: |
             . -> target
             apps/desktop/src-tauri -> target
+          shared-key: desktop-release
+          save-if: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: npm
@@ -109,19 +141,23 @@ jobs:
         working-directory: apps/desktop
         run: npm ci
 
-      # ablebase-core/build.rs downloads ONNX Runtime into the build cache.
-      # stage-ort.mjs (also run by tauri's beforeBuildCommand) copies it into
-      # src-tauri/resources/, which tauri.conf.json lists under bundle.resources.
-      - name: Build ablebase-core (fetch ONNX Runtime)
+      - name: Resolve ONNX cache directory
+        id: ortpath
         shell: bash
-        run: cargo build --release -p ablebase-core
-
-      - name: Stage ONNX Runtime for Tauri bundle
-        shell: bash
-        working-directory: apps/desktop
         run: |
-          npm run stage:ort
-          ls -la src-tauri/resources
+          set -euo pipefail
+          path="$(node --input-type=module -e "import { cacheDir } from './apps/desktop/scripts/ort-runtime.mjs'; process.stdout.write(cacheDir())")"
+          echo "path=$path" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        id: ort-cache
+        with:
+          path: ${{ steps.ortpath.outputs.path }}
+          key: ort-1.24.4-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Fetch ONNX Runtime
+        id: ort
+        run: node apps/desktop/scripts/fetch-ort.mjs
 
       - name: Confirm draft before Tauri upload
         shell: bash
@@ -131,11 +167,12 @@ jobs:
         run: node apps/desktop/scripts/release.mjs guard "$TAG"
 
       - name: Build and upload Tauri app
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.RELEASES_GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          ABLEBASE_REQUIRE_ORT: "1"
         with:
           owner: jaxon-larsen
           repo: ablebase-releases
@@ -144,9 +181,25 @@ jobs:
           releaseName: Ablebase ${{ needs.prepare.outputs.tag }}
           releaseDraft: true
           prerelease: false
-          updaterJsonPreferNsis: true
-          uploadUpdaterJson: false
+          includeUpdaterJson: false
           args: ${{ matrix.args }}
+
+      - name: Confirm ONNX Runtime is inside distributed bundles
+        shell: bash
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: node apps/desktop/scripts/verify-ort-bundles.mjs
+
+      - name: Record Desktop timings
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### Desktop ${{ matrix.platform }}"
+            echo "- duration_s: $(( $(date +%s) - JOB_STARTED_AT ))"
+            echo "- rust cache hit: ${{ steps.rust-cache.outputs.cache-hit }}"
+            echo "- ort cache hit: ${{ steps.ort-cache.outputs.cache-hit }}"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   cli:
     needs: prepare
@@ -169,75 +222,69 @@ jobs:
             archive: tar
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Start timer
+        shell: bash
+        run: echo "JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Build CLI binary
-        run: cargo build --release -p ablebase-cli
-
-      # ablebase-core/build.rs downloads ONNX Runtime into the cache and copies it to
-      # target/release; ship it next to the binary (embed.rs looks beside the executable).
-      - name: Package CLI binary (Unix)
-        if: matrix.archive == 'tar'
+      - name: Reuse trusted CI CLI artifact
+        id: reuse
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ABLEBASE_VERSION: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
-          STAGE="$(mktemp -d)/ablebase-cli"
-          mkdir -p "$STAGE"
-          cp "target/release/${{ matrix.bin }}" "$STAGE/"
-          CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/ablebase/onnxruntime"
-          FOUND=""
-          for name in libonnxruntime.so libonnxruntime.dylib; do
-            if [ -f "target/release/$name" ]; then FOUND="target/release/$name"; break; fi
-            CAND="$(find "$CACHE" -name "$name" -type f 2>/dev/null | sort | tail -n 1 || true)"
-            if [ -n "$CAND" ]; then FOUND="$CAND"; break; fi
-          done
-          if [ -n "$FOUND" ]; then
-            echo "Bundling ONNX Runtime: $FOUND"
-            cp "$FOUND" "$STAGE/"
-          else
-            echo "::warning::ONNX Runtime shared library not found; CLI archive will be lexical-only unless users supply ORT_DYLIB_PATH"
-          fi
-          tar -C "$STAGE" -czf "${{ matrix.artifact }}" .
-          if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum "${{ matrix.artifact }}" > "${{ matrix.artifact }}.sha256"
-          else
-            shasum -a 256 "${{ matrix.artifact }}" > "${{ matrix.artifact }}.sha256"
-          fi
+          export GITHUB_SHA="$(git rev-parse HEAD)"
+          node apps/desktop/scripts/reuse-cli.mjs
 
-      - name: Package CLI binary (Windows)
-        if: matrix.archive == 'zip'
-        shell: pwsh
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.reuse.outputs.mode == 'source'
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust-cache
+        if: steps.reuse.outputs.mode == 'source'
+        with:
+          key: cli-release-${{ matrix.platform }}
+          save-if: false
+
+      - name: Build CLI binary
+        if: steps.reuse.outputs.mode == 'source'
+        run: cargo build --locked --release -p ablebase-cli
+
+      - name: Package CLI binary
+        shell: bash
+        env:
+          MODE: ${{ steps.reuse.outputs.mode }}
+          REUSE_BIN: ${{ steps.reuse.outputs.bin }}
+          REUSE_LIB: ${{ steps.reuse.outputs.lib }}
+          REUSE_REASON: ${{ steps.reuse.outputs.reason }}
         run: |
-          $stage = Join-Path $env:RUNNER_TEMP "ablebase-cli"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "target/release/${{ matrix.bin }}" $stage
-          $dll = "target/release/onnxruntime.dll"
-          if (-not (Test-Path $dll)) {
-            foreach ($cache in 'ablebase-build-cache', 'ablebase') {
-              $dll = Get-ChildItem -LiteralPath "$env:LOCALAPPDATA/$cache/onnxruntime" -Recurse -File -Filter onnxruntime.dll -ErrorAction SilentlyContinue |
-                Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
-              if ($dll) { break }
-            }
-          }
-          if ($dll -and (Test-Path $dll)) {
-            Write-Host "Bundling ONNX Runtime: $dll"
-            Copy-Item $dll $stage
-          } else {
-            Write-Host "::warning::onnxruntime.dll not found; CLI archive will be lexical-only unless users supply ORT_DYLIB_PATH"
-          }
-          Compress-Archive -Path "$stage/*" -DestinationPath "${{ matrix.artifact }}"
-          $hash = (Get-FileHash "${{ matrix.artifact }}" -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  ${{ matrix.artifact }}" | Set-Content -NoNewline "${{ matrix.artifact }}.sha256"
-          "`n" | Add-Content -NoNewline "${{ matrix.artifact }}.sha256"
+          set -euo pipefail
+          STAGE="$RUNNER_TEMP/ablebase-cli-public"
+          if [ "$MODE" = "reuse" ]; then
+            export CLI_BIN="$REUSE_BIN"
+            export CLI_LIB="$REUSE_LIB"
+          else
+            export CLI_BIN="target/release/${{ matrix.bin }}"
+            node apps/desktop/scripts/fetch-ort.mjs
+            export CLI_LIB="$(node --input-type=module -e "import { existingRuntime } from './apps/desktop/scripts/ort-runtime.mjs'; const path = existingRuntime(); if (!path) process.exit(1); process.stdout.write(path)")"
+          fi
+          export CLI_STAGE="$STAGE"
+          node apps/desktop/scripts/stage-cli.mjs
+          "$STAGE/${{ matrix.bin }}" --version
+          "$STAGE/${{ matrix.bin }}" --help >/dev/null
+          export CLI_BIN="$STAGE/${{ matrix.bin }}"
+          export CLI_LIB="$STAGE/$(node --input-type=module -e "import { hostPlatform } from './apps/desktop/scripts/ort-runtime.mjs'; process.stdout.write(hostPlatform().lib)")"
+          export CLI_ARCHIVE="${{ matrix.artifact }}"
+          node apps/desktop/scripts/package-cli.mjs
+          node --input-type=module -e "import { execFileSync } from 'node:child_process'; import { readFileSync } from 'node:fs'; const archive = process.env.CLI_ARCHIVE; const listing = archive.endsWith('.zip') ? execFileSync(process.platform === 'win32' ? 'tar' : 'unzip', process.platform === 'win32' ? ['-tf', archive] : ['-Z1', archive], { encoding: 'utf8' }) : execFileSync('tar', ['-tzf', archive], { encoding: 'utf8' }); if (listing.split(/\r?\n/).some(name => name.replace(/^\.\//, '') === 'COMMIT')) { throw new Error('Public CLI archive must omit COMMIT'); } if (!readFileSync(archive + '.sha256', 'utf8').includes(archive)) throw new Error('checksum file missing archive name');"
 
       - name: Upload workflow artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact }}
@@ -252,6 +299,18 @@ jobs:
           node apps/desktop/scripts/release.mjs guard "$TAG"
           gh release upload "$TAG" "${{ matrix.artifact }}" "${{ matrix.artifact }}.sha256" -R jaxon-larsen/ablebase-releases --clobber
 
+      - name: Record CLI timings
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### CLI ${{ matrix.platform }}"
+            echo "- duration_s: $(( $(date +%s) - JOB_STARTED_AT ))"
+            echo "- mode: ${{ steps.reuse.outputs.mode }}"
+            echo "- reason: ${{ steps.reuse.outputs.reason }}"
+            echo "- rust cache hit: ${{ steps.rust-cache.outputs.cache-hit }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   publish:
     needs: [prepare, release, cli]
     if: >-
@@ -260,8 +319,8 @@ jobs:
        (needs.release.result == 'success' && needs.cli.result == 'success'))
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
 

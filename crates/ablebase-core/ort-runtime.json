@@ -1,0 +1,14 @@
+{
+  "version": "1.24.4",
+  "package": "Microsoft.ML.OnnxRuntime",
+  "nupkgUrl": "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime/1.24.4",
+  "nupkgSha512": "9d1BXfyvyzp0YfEKCPAzfqIsG6j4r4Exbaq/dJYHWt0YGuyw3jyr6+vbn12jr75QdICq80t24RiUCQiMzFwurA==",
+  "nupkgSize": 125194303,
+  "platforms": {
+    "win-x64": { "rid": "win-x64", "lib": "onnxruntime.dll", "os": "windows", "arch": "x86_64" },
+    "linux-x64": { "rid": "linux-x64", "lib": "libonnxruntime.so", "os": "linux", "arch": "x86_64" },
+    "linux-arm64": { "rid": "linux-arm64", "lib": "libonnxruntime.so", "os": "linux", "arch": "aarch64" },
+    "osx-arm64": { "rid": "osx-arm64", "lib": "libonnxruntime.dylib", "os": "darwin", "arch": "aarch64" },
+    "osx-x64": { "rid": "osx-x64", "lib": "libonnxruntime.dylib", "os": "darwin", "arch": "x86_64" }
+  }
+}

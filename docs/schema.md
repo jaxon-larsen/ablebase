@@ -1,295 +1,67 @@
-# SQLite Schema
+# Library storage and interchange
 
-## Storage in version 9
+A library is a SQLite file. Edit it through the [CLI and JSON API](cli.md). Direct SQL writes can leave identities, evidence links and draft history inconsistent.
 
-The migration in [009_entries.sql](../crates/ablebase-core/migrations/009_entries.sql) replaces the individual evidence tables shown in the version 8 reference below. `entry` stores each record once, with its preset, JSON data, additional fields and separate public description. The typed interfaces project built-in presets from these records. `entity_link` treats links as undirected and stores one canonical row per unordered `{from_id, to_id}` pair (skill/tool ID first when present, otherwise lexicographically smaller ID first). `bullet.position` controls order. New bullets use `parent:uuid` IDs. `identity_registry` tracks original aliases and retired identities. `builder_state` stores presets, reports, draft history and export records.
+## Versions
 
-See [builder operations and migration](builder.md). The CLI envelope and library archive both use version 2, independently of the SQLite schema.
+The release number and these four formats are independent.
 
-## Version 8 reference
+| Format | Version | Source |
+| --- | --- | --- |
+| SQLite | 9 | The `schema_version` key in `meta`. See [database initialization](../crates/ablebase-core/src/db.rs) and the [entry migration](../crates/ablebase-core/migrations/009_entries.sql). |
+| JSON API | 2 | Send `schema_version: 2` in the [request envelope](cli.md#request-and-response). |
+| Library ZIP | 2 | `format_version` in `ablebase-library.json`. See the [interchange code](../crates/ablebase-core/src/interchange.rs). |
+| Library settings | 2 | `settings_version` in the stored settings. See [settings migration](architecture.md#settings-versions--migration). |
 
-Single SQLite file (`library.db`) storing library evidence, revision snapshots, settings, jobs, selections, and render records. Primary keys are stable string slugs (e.g. `experience/acme-intern`). Ablebase initializes or upgrades supported libraries to schema version 9 and uses WAL mode and `busy_timeout`.
+## Tables
 
-## Conventions
+| Table | Contents |
+| --- | --- |
+| `meta` | Key/value rows, including `schema_version` and optional `library_settings`. |
+| `entry` | One record per ID, including the profile. `preset` identifies the record type. `data` contains its JSON object with a matching `id`, `fields` holds additional fields, and `portfolio_description` stores separate public text. |
+| `bullet` | Stable `id`, parent `entity_id` and `entity_kind`, zero-based `position`, `text` and independent résumé and portfolio exclusions. A position is unique within a parent. |
+| `entity_link` | One undirected relationship per pair. A skill or tool comes first when linked to another kind. Otherwise the smaller ID comes first. |
+| `identity_registry` | Identity kind, retirement flag and optional migrated alias. Deleting an entry or bullet retires its identity. |
+| `job` | Job text and metadata, including mode, company, title and source URL. |
+| `selection` | A draft with job ID, label, page target, included evidence, score snapshot, presentation, confirmed skill IDs and timestamps. |
+| `builder_state` | JSON values indexed by collection and key. Includes presets, reports, draft history and export records. |
+| `render` | Render metadata per selection and format. Word determines final DOCX pagination. |
+| `library_revision` | Change log for shared library operations. Use `revision.list` and `revision.revert` for library changes, and `history.undo` or `history.redo` for a draft. |
 
-- **Primary keys:** globally unique `TEXT` slugs.
-- **Visibility** is independent for resumes and the portfolio. `exclude` removes evidence from resume scoring and selection. `exclude_from_portfolio` removes evidence from normal portfolio export. A hidden parent also hides its bullets from that output. Existing saved drafts can be edited through **Choose evidence**. Upgrading an older library copies `exclude` into the new portfolio field once.
-- **Timestamps:** ISO-8601 UTC text (`created_at`, `updated_at`); omitted on API upserts are auto-populated.
-- **API vs SQL fields:** CLI/API JSON uses friendly field names (`keywords`, `tags`, `links`, `coauthors`) rather than SQL `*_json` column names.
+The API projects built-in types from `entry`. See the [typed models](../crates/ablebase-core/src/models.rs) for field names and the [builder types](../crates/ablebase-core/src/builder.rs) for sections, placements and custom fields.
 
-## Core Tables
+## Identity and visibility
 
-### `meta` & Settings
+Read IDs from responses and keep them unchanged. `bullet.create` assigns a stable ID such as `experience/northwind:6231d25d-c1ed-4207-9506-b334532eff03`. Library position and print order can change independently. Use [selection commands](cli.md#editing-a-selection) to resolve position references and inspect missing bullets.
 
-```sql
-CREATE TABLE meta (
-  key   TEXT PRIMARY KEY,
-  value TEXT NOT NULL
-);
--- schema_version = '8'; optional key 'library_settings' holds serialized LibrarySettings JSON.
-```
+- `exclude` controls résumé eligibility. `exclude_from_portfolio` controls normal portfolio export. When an upsert omits the portfolio flag, existing records keep their setting and new records inherit `exclude`.
+- Draft visibility belongs to the selection. A hidden parent suppresses its bullets. Hiding a source leaves its library record intact.
+- Private notes stay out of résumé text. Review the separate public description and exported graph before sharing.
 
-### `profile` (singleton)
+## Saved drafts
 
-```sql
-CREATE TABLE profile (
-  id         TEXT PRIMARY KEY CHECK (id = 'profile'),
-  full_name  TEXT NOT NULL,
-  headline   TEXT,
-  email      TEXT,
-  phone      TEXT,
-  location   TEXT,
-  links_json TEXT NOT NULL DEFAULT '{}',
-  summary    TEXT,
-  updated_at TEXT NOT NULL
-);
-```
+The JSON API exposes `included_json` as `included` and `presentation_json` as `presentation`. Original-format drafts use the included lists. Template drafts also store an `outline` with a style, ordered sections and placements. Each placement refers to a source and can select specific bullets. Manual placements are protected during automatic fitting.
 
-### Evidence Tables
-
-Evidence entities share `keywords_json`, `tags_json`, `exclude`, `exclude_from_portfolio`, optional `notes`, `sort_hint`, `created_at`, and `updated_at`.
-
-```sql
-CREATE TABLE experience (
-  id              TEXT PRIMARY KEY,  -- experience/...
-  title           TEXT NOT NULL,
-  organization    TEXT NOT NULL,
-  location        TEXT,
-  start_date      TEXT,              -- YYYY-MM or YYYY
-  end_date        TEXT,              -- YYYY-MM, YYYY, or 'present'
-  employment_type TEXT,              -- internship, full-time, part-time, ...
-  notes           TEXT,
-  keywords_json   TEXT NOT NULL DEFAULT '[]',
-  tags_json       TEXT NOT NULL DEFAULT '[]',
-  exclude         INTEGER NOT NULL DEFAULT 0,
-  exclude_from_portfolio INTEGER NOT NULL DEFAULT 0,
-  sort_hint       INTEGER NOT NULL DEFAULT 0,
-  created_at      TEXT NOT NULL,
-  updated_at      TEXT NOT NULL
-);
-
-CREATE TABLE education (
-  id             TEXT PRIMARY KEY,   -- education/...
-  institution    TEXT NOT NULL,
-  location       TEXT,
-  degree         TEXT,
-  minor          TEXT,
-  gpa            TEXT,
-  graduation     TEXT,
-  status         TEXT,
-  notes          TEXT,
-  keywords_json  TEXT NOT NULL DEFAULT '[]',
-  tags_json      TEXT NOT NULL DEFAULT '[]',
-  exclude        INTEGER NOT NULL DEFAULT 0,
-  exclude_from_portfolio INTEGER NOT NULL DEFAULT 0,
-  sort_hint      INTEGER NOT NULL DEFAULT 0,
-  created_at     TEXT NOT NULL,
-  updated_at     TEXT NOT NULL
-);
-
-CREATE TABLE project (
-  id             TEXT PRIMARY KEY,   -- projects/...
-  name           TEXT NOT NULL,
-  project_type   TEXT,               -- personal, academic, professional
-  status         TEXT,
-  date           TEXT,
-  url            TEXT,
-  github         TEXT,
-  notes          TEXT,
-  keywords_json  TEXT NOT NULL DEFAULT '[]',
-  tags_json      TEXT NOT NULL DEFAULT '[]',
-  exclude        INTEGER NOT NULL DEFAULT 0,
-  exclude_from_portfolio INTEGER NOT NULL DEFAULT 0,
-  sort_hint      INTEGER NOT NULL DEFAULT 0,
-  created_at     TEXT NOT NULL,
-  updated_at     TEXT NOT NULL
-);
-
-CREATE TABLE skill (
-  id             TEXT PRIMARY KEY,   -- skills/... or tools/...
-  name           TEXT NOT NULL,
-  category       TEXT,               -- languages, devops, databases, ...
-  skill_kind     TEXT NOT NULL DEFAULT 'skill',  -- skill | tool
-  years          REAL,
-  started        TEXT,
-  notes          TEXT,
-  keywords_json  TEXT NOT NULL DEFAULT '[]',
-  tags_json      TEXT NOT NULL DEFAULT '[]',
-  aliases_json   TEXT NOT NULL DEFAULT '[]',     -- extra JD spellings (API: aliases)
-  case_sensitive INTEGER NOT NULL DEFAULT 0,     -- name + aliases match exact case only
-  needs_context_json TEXT NOT NULL DEFAULT '[]', -- neighbor words required near a hit (API: needs_context)
-  exclude        INTEGER NOT NULL DEFAULT 0,
-  exclude_from_portfolio INTEGER NOT NULL DEFAULT 0,
-  sort_hint      INTEGER NOT NULL DEFAULT 0,
-  created_at     TEXT NOT NULL,
-  updated_at     TEXT NOT NULL
-);
-
-CREATE TABLE award (
-  id             TEXT PRIMARY KEY,   -- awards/...
-  name           TEXT NOT NULL,
-  issuer         TEXT,
-  date           TEXT,
-  notes          TEXT,
-  keywords_json  TEXT NOT NULL DEFAULT '[]',
-  tags_json      TEXT NOT NULL DEFAULT '[]',
-  exclude        INTEGER NOT NULL DEFAULT 0,
-  exclude_from_portfolio INTEGER NOT NULL DEFAULT 0,
-  sort_hint      INTEGER NOT NULL DEFAULT 0,
-  created_at     TEXT NOT NULL,
-  updated_at     TEXT NOT NULL
-);
-
-CREATE TABLE certification (
-  id             TEXT PRIMARY KEY,   -- certifications/...
-  name           TEXT NOT NULL,
-  issuer         TEXT,
-  date           TEXT,
-  expires        TEXT,
-  credential_id  TEXT,
-  url            TEXT,
-  notes          TEXT,
-  keywords_json  TEXT NOT NULL DEFAULT '[]',
-  tags_json      TEXT NOT NULL DEFAULT '[]',
-  exclude        INTEGER NOT NULL DEFAULT 0,
-  exclude_from_portfolio INTEGER NOT NULL DEFAULT 0,
-  sort_hint      INTEGER NOT NULL DEFAULT 0,
-  created_at     TEXT NOT NULL,
-  updated_at     TEXT NOT NULL
-);
-
-CREATE TABLE class (
-  id             TEXT PRIMARY KEY,   -- classes/...
-  code           TEXT NOT NULL,
-  name           TEXT NOT NULL,
-  semester       TEXT,
-  institution    TEXT,
-  notes          TEXT,
-  keywords_json  TEXT NOT NULL DEFAULT '[]',
-  tags_json      TEXT NOT NULL DEFAULT '[]',
-  exclude        INTEGER NOT NULL DEFAULT 0,
-  exclude_from_portfolio INTEGER NOT NULL DEFAULT 0,
-  sort_hint      INTEGER NOT NULL DEFAULT 0,
-  created_at     TEXT NOT NULL,
-  updated_at     TEXT NOT NULL
-);
-
-CREATE TABLE publication (
-  id             TEXT PRIMARY KEY,   -- publications/...
-  title          TEXT NOT NULL,
-  pub_type       TEXT,
-  venue          TEXT,
-  date           TEXT,
-  url            TEXT,
-  coauthors_json TEXT NOT NULL DEFAULT '[]',
-  notes          TEXT,
-  keywords_json  TEXT NOT NULL DEFAULT '[]',
-  tags_json      TEXT NOT NULL DEFAULT '[]',
-  exclude        INTEGER NOT NULL DEFAULT 0,
-  exclude_from_portfolio INTEGER NOT NULL DEFAULT 0,
-  sort_hint      INTEGER NOT NULL DEFAULT 0,
-  created_at     TEXT NOT NULL,
-  updated_at     TEXT NOT NULL
-);
-```
-
-### `bullet` & `entity_link`
-
-```sql
-CREATE TABLE bullet (
-  id           TEXT PRIMARY KEY,     -- entity_id:position or slug
-  entity_id    TEXT NOT NULL,
-  entity_kind  TEXT NOT NULL,        -- experience | project | education | award | certification | class | publication
-  position     INTEGER NOT NULL,     -- 0-based order
-  text         TEXT NOT NULL,
-  exclude      INTEGER NOT NULL DEFAULT 0,
-  exclude_from_portfolio INTEGER NOT NULL DEFAULT 0,
-  UNIQUE (entity_id, position)
-);
-CREATE INDEX idx_bullet_entity ON bullet(entity_id);
-
-CREATE TABLE entity_link (
-  from_id   TEXT NOT NULL,
-  to_id     TEXT NOT NULL,
-  rel       TEXT NOT NULL DEFAULT 'related',
-  PRIMARY KEY (from_id, to_id, rel)
-);
--- Undirected at runtime: writes store at most one row per unordered {from_id, to_id} pair
--- (skills/... or tools/... as from_id when one side is a skill/tool; otherwise smaller id first).
-```
-
-### Jobs, Selections, & Renders
-
-```sql
-CREATE TABLE job (
-  id           TEXT PRIMARY KEY,
-  title        TEXT,
-  company      TEXT,
-  source_url   TEXT,
-  jd_text      TEXT NOT NULL DEFAULT '',
-  mode         TEXT NOT NULL DEFAULT 'job',  -- job | general
-  created_at   TEXT NOT NULL,
-  updated_at   TEXT NOT NULL
-);
-
-CREATE TABLE selection (
-  id                TEXT PRIMARY KEY,
-  job_id            TEXT NOT NULL REFERENCES job(id) ON DELETE CASCADE,
-  label             TEXT,
-  page_target       REAL NOT NULL DEFAULT 1.0,
-  included_json     TEXT NOT NULL DEFAULT '{}',
-  score_snapshot    TEXT,
-  presentation_json TEXT NOT NULL DEFAULT '{}', -- density, file_kind, enforce_rules, section_order, bullet_order, entity_order, skill_categories, text, hidden, pinned_*, fields
-  confirmed_skills_json TEXT,                   -- skill ids confirmed for this build (API: confirmed_skills); NULL for general / pre-confirmation selections
-  created_at        TEXT NOT NULL,
-  updated_at        TEXT NOT NULL
-);
-CREATE INDEX idx_selection_job ON selection(job_id);
-
-CREATE TABLE render (
-  id            TEXT PRIMARY KEY,
-  selection_id  TEXT NOT NULL REFERENCES selection(id) ON DELETE CASCADE,
-  template_id   TEXT NOT NULL DEFAULT 'default',
-  pdf_path      TEXT,
-  page_count    INTEGER,
-  typst_hash    TEXT,
-  created_at    TEXT NOT NULL
-);
-CREATE INDEX idx_render_selection ON render(selection_id);
-
-CREATE TABLE library_revision (
-  id          INTEGER PRIMARY KEY AUTOINCREMENT,
-  action      TEXT NOT NULL,         -- upsert | delete | resume_edit_library | replace_import | revert
-  target_kind TEXT NOT NULL,
-  target_id   TEXT NOT NULL,
-  field       TEXT,
-  old_value   TEXT,
-  new_value   TEXT,
-  source      TEXT NOT NULL DEFAULT 'api',
-  created_at  TEXT NOT NULL
-);
-CREATE INDEX idx_library_revision_target ON library_revision(target_id);
-```
-
-### `PresentationOverrides` (`presentation_json`)
+`presentation` can contain density, format, ordering, skill headings, text, field overrides, hidden IDs, saved child selections and pins. This example shows a subset of the keys on one draft.
 
 ```json
 {
-  "density": "standard",
   "file_kind": "pdf",
-  "section_order": ["education", "skills", "experience", "projects", "publications", "classes", "certifications", "awards"],
-  "bullet_order": ["experience/northwind:2"],
-  "entity_order": ["projects/ablebase", "skills/languages/python"],
-  "skill_categories": { "skills/ai-ml/machine-learning": "Other" },
-  "text": { "experience/northwind:2": "One-time bullet wording" },
-  "hidden": ["projects/ablebase:0"],
-  "pinned_bullets": ["experience/northwind:2"],
-  "pinned_entities": ["classes/cs1420"],
-  "fields": { "education/bs/graduation": "Dec 2028" },
-  "labels": { "show_project_type": false }
+  "bullet_order": ["experience/northwind:6231d25d-c1ed-4207-9506-b334532eff03"],
+  "text": {
+    "experience/northwind:6231d25d-c1ed-4207-9506-b334532eff03": "Built an event pipeline"
+  },
+  "fields": {
+    "education/cascade-bs/minor": ""
+  }
 }
 ```
 
-## Zip Interchange
+Use `selection.get` for both saved choices and the resolved `document_map`. Use `resume.get` for the editable outline and history state. A saved skill confirmation of `[]` means the caller explicitly confirmed no skills. An absent confirmation carries no such decision.
 
-`library.export` / `library.import` read and write zip archives (`format_version: 1`, manifest `ablebase-library.json`) containing all library entities, `bullets`, `links`, optional `settings`, and optional `jobs` + `selections`. Archives carry both visibility flags. Older archives that contain only `exclude` use it for both flags on newly restored records. Imports parse the manifest before writing and apply changes atomically in a SQLite transaction. `merge` upserts by slug. `replace` clears and repopulates the library and preserves the archived update dates for jobs and selections when present.
+## Backup, import and migration
+
+- **Backup.** Desktop backups include jobs and selections. For the same scope over JSON, use `library.export` with `include_jobs: true`. By default the API exports profile, evidence, bullets, links, settings and presets without jobs or drafts. Archive extensions preserve identities, custom records, additional fields, public descriptions and the applicable builder state. Save exported documents separately.
+- **Import.** `library.import` reads the manifest and applies changes in a transaction. `merge` upserts by ID and keeps existing settings by default. Use `include_settings` to control a merge. `replace` clears and repopulates the library. Back up the destination before replacing it. The importer migrates version 1 archives when restoring user data.
+- **Database migration.** The [open path](../crates/ablebase-core/src/db.rs) enables foreign keys, sets a five-second busy timeout and requests WAL mode. Before migrating an on-disk schema 5–8 library to entries it creates a sibling `<database>.before-entries-<id>.db` snapshot. Keep that copy until you have checked saved drafts, links and portfolio visibility. See [skill ID repair](architecture.md#skill-id-migration-on-open) for separate ID snapshots.
+- **Portfolio.** `site.export` creates a public projection. Use a library ZIP for restoration. See [portfolio and application workflows](architecture.md#portfolio-and-application-workflows).

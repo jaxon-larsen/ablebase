@@ -91,6 +91,29 @@ fn call(
     )
 }
 
+fn extract_pdf_text(path: &str) -> Option<String> {
+    match std::process::Command::new("pdftotext")
+        .args([path, "-"])
+        .output()
+    {
+        Ok(output) => {
+            assert!(
+                output.status.success(),
+                "pdftotext failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            Some(String::from_utf8_lossy(&output.stdout).into_owned())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if std::env::var_os("CI").is_some() {
+                panic!("pdftotext is required in CI");
+            }
+            None
+        }
+        Err(error) => panic!("pdftotext failed to start: {error}"),
+    }
+}
+
 fn seeded_app() -> App {
     std::env::set_var("ABLEBASE_LEXICAL_ONLY", "1");
     let mut app = App {
@@ -591,13 +614,7 @@ fn stable_bullets_follow_selection_edits_in_pdf() {
                 )
             })
             .collect();
-        // Also inspect PDF bytes on hosts with Poppler or MiKTeX installed.
-        if let Ok(output) = std::process::Command::new("pdftotext")
-            .args([pdf["pdf_path"].as_str().unwrap(), "-"])
-            .output()
-        {
-            assert!(output.status.success());
-            let text = String::from_utf8_lossy(&output.stdout);
+        if let Some(text) = extract_pdf_text(pdf["pdf_path"].as_str().unwrap()) {
             for marker in ["ShelfMark", "Canary evidence", "Edited canary"] {
                 assert_eq!(
                     text.contains(marker),
