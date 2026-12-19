@@ -606,7 +606,7 @@ impl RuleContext {
 }
 
 pub fn validate_selection(db: &Db, selection_id: &str, strict: bool) -> Result<ValidateResult> {
-    let sel = db.get_selection(selection_id)?;
+    let sel = db.effective_selection(selection_id)?;
     let settings = db.get_settings()?;
     validate_selection_record(db, &sel, &settings, strict)
 }

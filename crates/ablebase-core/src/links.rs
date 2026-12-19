@@ -109,6 +109,34 @@ pub fn collect_library_urls(db: &Db, include_excluded: bool) -> Result<Vec<LinkR
 
 pub fn collect_selection_urls(db: &Db, selection_id: &str) -> Result<Vec<LinkRef>> {
     let sel = db.get_selection(selection_id)?;
+    let mut out = BTreeSet::new();
+    if let Ok(profile) = db.get_profile() {
+        collect_profile_urls(&profile, &mut out);
+    }
+    // Templates print links on individual entry placements only. A standalone
+    // bullet or grouped row does not print the parent entry's URLs.
+    if let Some(outline) = &sel.presentation.outline {
+        let records: HashMap<_, _> = db
+            .records()?
+            .into_iter()
+            .filter(|r| r.visible(&sel.presentation))
+            .map(|r| (r.id.clone(), r))
+            .collect();
+        for section in outline.sections.iter().filter(|s| !s.hidden) {
+            for place in &section.placements {
+                let Some(entry) = records.get(&place.source) else {
+                    continue;
+                };
+                if entry.grouped(section.arrangement_for(place), place) {
+                    continue;
+                }
+                for (field, url) in entry.display_links() {
+                    push_if_http(&mut out, &place.source, field, Some(url));
+                }
+            }
+        }
+        return Ok(out.into_iter().collect());
+    }
     let hidden: HashSet<&str> = sel.presentation.hidden.iter().map(String::as_str).collect();
     let mut active_entities: HashSet<String> = sel
         .included
@@ -128,10 +156,6 @@ pub fn collect_selection_urls(db: &Db, selection_id: &str) -> Result<Vec<LinkRef
         }
     }
 
-    let mut out = BTreeSet::new();
-    if let Ok(profile) = db.get_profile() {
-        collect_profile_urls(&profile, &mut out);
-    }
     for eid in active_entities {
         if crate::EntityKind::Project.id_matches(&eid) {
             if let Ok(p) = db.get_project(&eid) {

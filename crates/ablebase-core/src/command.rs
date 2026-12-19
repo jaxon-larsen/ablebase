@@ -154,8 +154,27 @@ pub enum FitPolicy {
     Strict,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FillStrategy {
+    #[default]
+    Ranked,
+    ExistingEntriesFirst,
+    None,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PackParams {
+    #[serde(default)]
+    pub fresh: bool,
+    #[serde(default)]
+    pub fill_strategy: FillStrategy,
+    #[serde(default)]
+    pub exclude_tags: Vec<String>,
+    #[serde(default)]
+    pub max_projects: Option<usize>,
+    #[serde(default)]
+    pub refill: bool,
     #[serde(default)]
     pub starter: Option<String>,
     #[serde(default)]
@@ -195,6 +214,8 @@ pub struct PackParams {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RenderParams {
+    #[serde(default)]
+    pub check_links: bool,
     pub selection_id: String,
     #[serde(default)]
     pub out_dir: Option<String>,

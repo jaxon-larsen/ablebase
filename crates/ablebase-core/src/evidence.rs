@@ -259,121 +259,368 @@ pub fn selection_evidence(db: &Db, selection_id: &str) -> Result<EvidenceCatalog
     })
 }
 
-/// Apply `include` (object or flat id list), `exclude`, and `unhide` to a selection.
-/// Returns newly added `(bullets, entities)` so callers can pin them if desired.
-pub(crate) fn apply_selection_patch_fields(
-    sel: &mut crate::models::Selection,
-    patch: &Value,
-) -> Result<(Vec<String>, Vec<String>)> {
-    let mut added_bullets = Vec::new();
-    let mut added_entities = Vec::new();
-    let include = patch.get("include");
+fn ids(value: &Value, key: &str) -> Result<Vec<String>> {
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_value(value.clone())
+        .map_err(|_| Error::InvalidParams(format!("{key} must be an array of ids")))
+}
 
-    if let Some(typed) = include.filter(|value| value.is_object()) {
-        let typed: Included = serde_json::from_value(typed.clone())
-            .map_err(|e| Error::InvalidParams(e.to_string()))?;
-        for id in typed.entities {
-            if !sel.included.entities.contains(&id) {
-                sel.included.entities.push(id.clone());
-            }
-            added_entities.push(id);
+fn push_unique(list: &mut Vec<String>, id: &str) {
+    if !list.iter().any(|item| item == id) {
+        list.push(id.to_owned());
+    }
+}
+
+fn resolve_refs(db: &Db, mut list: Vec<String>, bullets_only: bool) -> Result<Vec<String>> {
+    for id in &mut list {
+        if bullets_only || id.contains(':') {
+            *id = db.resolve_bullet_id(id)?;
         }
-        for id in typed.bullets {
-            if !sel.included.bullets.contains(&id) {
-                sel.included.bullets.push(id.clone());
+    }
+    Ok(list)
+}
+
+fn additions(db: &Db, value: &Value) -> Result<Included> {
+    let mut add = if value.is_object() {
+        serde_json::from_value::<Included>(value.clone())
+            .map_err(|e| Error::InvalidParams(e.to_string()))?
+    } else {
+        let mut add = Included::default();
+        for id in ids(value, "include")? {
+            if id.contains(':') {
+                add.bullets.push(id);
+            } else if EntityKind::Skill.id_matches(&id)
+                || id.contains("/skills/")
+                || id.contains("/tools/")
+            {
+                add.skills.push(id);
+            } else {
+                add.entities.push(id);
             }
-            added_bullets.push(id);
         }
-        for id in typed.skills {
-            if !sel.included.skills.contains(&id) {
-                sel.included.skills.push(id);
+        add
+    };
+    if add
+        .entities
+        .iter()
+        .chain(&add.skills)
+        .any(|id| id.contains(':'))
+    {
+        return Err(Error::InvalidParams(
+            "put bullet references in include.bullets".into(),
+        ));
+    }
+    add.bullets = resolve_refs(db, add.bullets, true)?;
+    Ok(add)
+}
+
+/// Restore exactly the chosen children unless the caller supplied a new subset.
+/// New entries use all available children. Explicit empty lists request a title only.
+fn restore_children(
+    db: &Db,
+    sel: &mut crate::Selection,
+    add: &mut Included,
+    title_only: bool,
+) -> Result<()> {
+    for parent in &add.entities {
+        let saved = sel.presentation.removed_bullets.remove(parent);
+        let needs_bullets = sel.presentation.outline.is_none()
+            && EntityKind::from_id(parent).is_some_and(|k| k.requires_included_bullets());
+        if title_only {
+            if needs_bullets {
+                return Err(Error::InvalidParams(format!(
+                    "{parent} requires bullets in an original draft"
+                )));
+            }
+            continue;
+        }
+        // Including an already selected title-only entry is idempotent.
+        if sel.included.entities.contains(parent) && !sel.presentation.hidden.contains(parent) {
+            continue;
+        }
+        if add
+            .bullets
+            .iter()
+            .chain(&sel.included.bullets)
+            .any(|id| BulletRef::entity_id_of(id) == Some(parent))
+        {
+            continue;
+        }
+        if sel.presentation.outline.is_none()
+            && !EntityKind::from_id(parent).is_some_and(|kind| kind.has_bullets())
+        {
+            continue;
+        }
+        let mut found = false;
+        for b in db.list_bullets(Some(parent))? {
+            if !b.exclude
+                && !sel.presentation.hidden.contains(&b.id)
+                && saved.as_ref().is_none_or(|ids| ids.contains(&b.id))
+            {
+                add.bullets.push(b.id);
+                found = true;
             }
         }
-    } else if let Some(inc) = include.and_then(Value::as_array) {
-        for item in inc {
-            if let Some(s) = item.as_str() {
-                if crate::BulletRef::entity_id_of(s).is_some() {
-                    if !sel.included.bullets.iter().any(|b| b == s) {
-                        sel.included.bullets.push(s.to_string());
-                    }
-                    added_bullets.push(s.to_string());
-                } else if EntityKind::Skill.id_matches(s)
-                    || s.contains("/skills/")
-                    || s.contains("/tools/")
-                {
-                    if !sel.included.skills.iter().any(|b| b == s) {
-                        sel.included.skills.push(s.to_string());
-                    }
-                } else {
-                    if !sel.included.entities.iter().any(|b| b == s) {
-                        sel.included.entities.push(s.to_string());
-                    }
-                    added_entities.push(s.to_string());
+        if !found && needs_bullets {
+            return Err(Error::InvalidParams(format!(
+                "{parent} needs at least one available bullet. Include its full ID."
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Explicit includes use a unique matching section. Never re-fill the outline
+/// to make a single edit, since doing so could rearrange other placements.
+fn place_additions(db: &Db, prefs: &mut PresentationOverrides, add: &Included) -> Result<()> {
+    let Some(mut outline) = prefs.outline.take() else {
+        return Ok(());
+    };
+    let mut records = None;
+    for id in add.entities.iter().chain(&add.skills).chain(&add.bullets) {
+        if outline
+            .sections
+            .iter()
+            .filter(|s| !s.hidden)
+            .flat_map(|s| &s.placements)
+            .any(|x| x.source == *id || x.bullets.contains(id))
+        {
+            continue;
+        }
+        let parent = BulletRef::entity_id_of(id).unwrap_or(id);
+        // A repeated entry can have a different bullet list at each placement.
+        // Never pick a destination based on section order.
+        let destinations: Vec<_> = outline
+            .sections
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| !s.hidden)
+            .flat_map(|(si, s)| {
+                s.placements
+                    .iter()
+                    .enumerate()
+                    .filter(move |(_, x)| x.source == parent)
+                    .map(move |(pi, _)| (si, pi))
+            })
+            .collect();
+        match destinations.as_slice() {
+            [] => {}
+            [(si, pi)] => {
+                push_unique(&mut outline.sections[*si].placements[*pi].bullets, id);
+                continue;
+            }
+            _ => {
+                return Err(Error::Placement {
+                    entry: parent.into(),
+                    sections: destinations
+                        .iter()
+                        .map(|(si, _)| outline.sections[*si].id.clone())
+                        .collect(),
+                })
+            }
+        }
+        if records.is_none() {
+            records = Some(db.records()?);
+        }
+        let record = records
+            .iter()
+            .flatten()
+            .find(|r| r.id == parent)
+            .ok_or_else(|| Error::InvalidParams(format!("unknown entry: {parent}")))?;
+        let mut matching: Vec<_> = outline
+            .sections
+            .iter_mut()
+            .filter(|s| {
+                s.accepts(record, prefs)
+                    && (s.sources.contains(&record.preset)
+                        || (parent.starts_with("custom/")
+                            && s.sources.iter().any(|src| src == "other")))
+            })
+            .collect();
+        if matching.len() != 1 {
+            return Err(Error::Placement {
+                entry: parent.into(),
+                sections: matching.iter().map(|s| s.id.clone()).collect(),
+            });
+        }
+        let section = matching.pop().unwrap();
+        section.placements.push(crate::builder::Placement {
+            id: crate::store::new_id(),
+            source: parent.into(),
+            manual: true,
+            bullets: if id == parent {
+                vec![]
+            } else {
+                vec![id.clone()]
+            },
+            ..Default::default()
+        });
+    }
+    prefs.outline = Some(outline);
+    Ok(())
+}
+
+/// Desktop Choose evidence pins new choices. Selection patch pins only explicit requests.
+pub fn apply_evidence(db: &Db, selection_id: &str, patch: &Value) -> Result<Value> {
+    patch_selection(db, selection_id, patch, true)
+}
+
+pub(crate) fn patch_selection(
+    db: &Db,
+    selection_id: &str,
+    patch: &Value,
+    pin_added: bool,
+) -> Result<Value> {
+    db.with_immediate_tx(|| {
+        let prior = db.get_selection(selection_id)?;
+        let mut sel = prior.clone();
+        let mut add = additions(db, &patch["include"])?;
+        let title_only = patch
+            .get("title_only")
+            .map(|v| {
+                v.as_bool()
+                    .ok_or_else(|| Error::InvalidParams("title_only must be boolean".into()))
+            })
+            .transpose()?
+            .unwrap_or(false)
+            || patch["include"]["bullets"]
+                .as_array()
+                .is_some_and(Vec::is_empty);
+        if title_only && !add.bullets.is_empty() {
+            return Err(Error::InvalidParams(
+                "title_only conflicts with explicit bullets".into(),
+            ));
+        }
+        let requested_bullets = add.bullets.clone();
+        restore_children(db, &mut sel, &mut add, title_only)?;
+        // An explicit replacement subset supersedes children kept on a hidden placement.
+        // Plain re-inclusion leaves the placement and its order alone.
+        let mut replace = Vec::new();
+        if title_only {
+            replace.extend(add.entities.iter().cloned());
+        }
+        for id in &requested_bullets {
+            if let Some(parent) = BulletRef::entity_id_of(id) {
+                if sel.presentation.hidden.iter().any(|h| h == parent) {
+                    push_unique(&mut replace, parent);
+                    sel.presentation.removed_bullets.remove(parent);
                 }
             }
         }
-    }
-
-    if let Some(exc) = patch.get("exclude").and_then(|v| v.as_array()) {
-        for item in exc {
-            if let Some(s) = item.as_str() {
-                sel.included.bullets.retain(|b| b != s);
-                sel.included.skills.retain(|b| b != s);
-                sel.included.entities.retain(|b| b != s);
+        for parent in replace {
+            sel.included
+                .bullets
+                .retain(|b| BulletRef::entity_id_of(b) != Some(&parent));
+            if let Some(outline) = &mut sel.presentation.outline {
+                for section in &mut outline.sections {
+                    section.placements.retain(|p| {
+                        BulletRef::entity_id_of(&p.source) != Some(&parent)
+                            || add.bullets.contains(&p.source)
+                    });
+                    for place in section.placements.iter_mut().filter(|x| x.source == parent) {
+                        place.bullets.retain(|b| add.bullets.contains(b));
+                    }
+                }
             }
         }
-    }
-    if let Some(unhide) = patch.get("unhide").and_then(Value::as_array) {
-        sel.presentation.hidden.retain(|id| {
-            !unhide
-                .iter()
-                .any(|value| value.as_str() == Some(id.as_str()))
-        });
-    }
-    for (key, slot) in [
-        ("bullet_order", &mut sel.presentation.bullet_order),
-        ("entity_order", &mut sel.presentation.entity_order),
-    ] {
-        match patch.get(key) {
-            None => {}
-            Some(Value::Null) => slot.clear(),
-            Some(v) => {
-                *slot = serde_json::from_value(v.clone())
-                    .map_err(|_| Error::InvalidParams(format!("{key} must be an array of ids")))?;
+        let exclude = resolve_refs(db, ids(&patch["exclude"], "exclude")?, false)?;
+        // A deleted bullet may still have a saved hide that needs clearing.
+        let mut unhide = ids(&patch["unhide"], "unhide")?;
+        for id in &mut unhide {
+            if id.contains(':') && !sel.presentation.hidden.contains(id) {
+                *id = db.resolve_bullet_id(id)?;
             }
         }
-    }
-
-    Ok((added_bullets, added_entities))
-}
-
-/// Apply evidence include/exclude/unhide and pin newly included items (Desktop Choose evidence).
-pub fn apply_evidence(db: &Db, selection_id: &str, patch: &Value) -> Result<Value> {
-    db.with_immediate_tx(|| {
-        let mut sel = db.get_selection(selection_id)?;
-        let (pin_bullets, pin_entities) = apply_selection_patch_fields(&mut sel, patch)?;
-
-        // Prune orphaned parent entities whose kind requires bullets (e.g., if user unchecked all bullets).
-        sel.included.prune_orphaned_parents();
-
-        let pinned = &mut sel.presentation.pinned_bullets;
-        pinned.retain(|id| sel.included.bullets.contains(id));
-        for id in &pin_bullets {
-            if sel.included.bullets.contains(id) && !pinned.contains(id) {
-                pinned.push(id.clone());
+        let picks = &mut sel.included;
+        let prefs = &mut sel.presentation;
+        prefs.hidden.retain(|id| !unhide.contains(id));
+        for (bucket, additions) in [
+            (&mut picks.entities, &add.entities),
+            (&mut picks.skills, &add.skills),
+            (&mut picks.bullets, &add.bullets),
+        ] {
+            for id in additions {
+                push_unique(bucket, id);
+                prefs
+                    .hidden
+                    .retain(|key| key != id && BulletRef::entity_id_of(id) != Some(key.as_str()));
             }
         }
-        let pinned_entities = &mut sel.presentation.pinned_entities;
-        pinned_entities.retain(|id| sel.included.entities.contains(id));
-        for id in &pin_entities {
-            if sel.included.entities.contains(id) && !pinned_entities.contains(id) {
-                pinned_entities.push(id.clone());
+        if !add.entities.is_empty() || !add.skills.is_empty() || !add.bullets.is_empty() {
+            place_additions(db, prefs, &add)?;
+        }
+        for id in &add.bullets {
+            if let Some(parent) = BulletRef::entity_id_of(id) {
+                push_unique(&mut picks.entities, parent);
             }
         }
-
-        db.upsert_selection(sel)?;
-        let saved = db.get_selection(selection_id)?;
-        Ok(serde_json::to_value(saved)?)
+        // A selected child can create its own parent header at render time.
+        // Keep the exclusion as a draft override so re-ranking cannot undo it.
+        for id in &exclude {
+            push_unique(&mut prefs.hidden, id);
+            if !id.contains(':') {
+                let children: Vec<_> = picks
+                    .bullets
+                    .iter()
+                    .filter(|item| BulletRef::entity_id_of(item) == Some(id.as_str()))
+                    .cloned()
+                    .collect();
+                if !children.is_empty() || (prefs.outline.is_some() && picks.entities.contains(id))
+                {
+                    prefs.removed_bullets.insert(id.clone(), children);
+                }
+            }
+            picks.entities.retain(|item| item != id);
+            picks.skills.retain(|item| item != id);
+            picks
+                .bullets
+                .retain(|item| item != id && BulletRef::entity_id_of(item) != Some(id.as_str()));
+        }
+        if prefs.outline.is_none() && !exclude.is_empty() {
+            picks.prune_orphaned_parents();
+        }
+        if let Some(value) = patch.get("bullet_order") {
+            prefs.bullet_order = resolve_refs(db, ids(value, "bullet_order")?, true)?;
+        }
+        if let Some(value) = patch.get("entity_order") {
+            prefs.entity_order = ids(value, "entity_order")?;
+        }
+        let mut bullets = resolve_refs(db, ids(&patch["pin_bullets"], "pin_bullets")?, true)?;
+        let mut entities = ids(&patch["pin_entities"], "pin_entities")?;
+        if pin_added {
+            bullets.extend(add.bullets);
+            entities.extend(add.entities);
+        }
+        for (pinned, selected, requested) in [
+            (&mut prefs.pinned_bullets, &picks.bullets, bullets),
+            (&mut prefs.pinned_entities, &picks.entities, entities),
+        ] {
+            pinned.retain(|id| selected.contains(id));
+            for id in requested {
+                if selected.contains(&id) {
+                    push_unique(pinned, &id);
+                }
+            }
+        }
+        // Desktop protects a placement as a unit. Make explicit CLI pins visible
+        // to the same section budget and refit logic on a template.
+        if let Some(outline) = &mut prefs.outline {
+            for place in outline.sections.iter_mut().flat_map(|s| &mut s.placements) {
+                if prefs.pinned_entities.contains(&place.source)
+                    || prefs.pinned_bullets.contains(&place.source)
+                    || place
+                        .bullets
+                        .iter()
+                        .any(|id| prefs.pinned_bullets.contains(id))
+                {
+                    place.manual = true;
+                }
+            }
+        }
+        crate::builder::save_draft(db, &mut sel, Some(&prior))?;
+        Ok(serde_json::to_value(db.get_selection(selection_id)?)?)
     })
 }
 

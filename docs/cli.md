@@ -4,6 +4,8 @@ Start with [the résumé builder](builder.md) for schema 2 workflows, including 
 
 Automation surface and CLI subcommands over `ablebase-core`, `ablebase-optimize`, and `ablebase-render`. Every JSON request and response requires `schema_version` (`2`).
 
+See [the bot CLI guide](bot-cli.md) for a complete edit and verification example.
+
 ## Invocation
 
 ```text
@@ -17,13 +19,15 @@ Human subcommands wrap the same handlers:
 ```text
 ablebase match --job <id>
 ablebase score --job <id> [--accept-matches] [--skills <id,id,…>]
-ablebase resume build [--job <id>] [--starter <name-or-id>] [--pages <n>] [--fit-policy warn|strict] [--format pdf|docx] [--selection <id>] [--skills <id,id,...>] [--accept-matches] [--general-skills]
-ablebase pack [--job <id>] [--pages 1] [--selection <id>] [--general] [--density compact|standard|spacious] [--label <str>] [--format pdf|docx] [--no-rules | --enforce-rules] [--accept-matches] [--skills <id,id,…>]
-ablebase render --selection <id> [--out <dir-or-file>] [--format pdf|docx] [--no-trim]
-ablebase edit --selection <id> --target <ref> --scope once|library [--text <str>] [--field <name>] [--confirm-library] [--render] [--format pdf|docx] [--out <dir-or-file>]
+ablebase resume build [--job <id>] [--starter <name-or-id>] [--pages <n>] [--fit-policy warn|strict] [--format pdf|docx] [--selection <id>] [--skills <id,id,...>] [--accept-matches] [--general-skills] [--max-projects <n>] [--refill | --fresh] [--fill-strategy ranked|existing_entries_first|none] [--exclude-tags <tag,…>]
+ablebase pack [--job <id>] [--pages 1] [--max-projects <n>] [--refill | --fresh] [--fill-strategy ranked|existing_entries_first|none] [--exclude-tags <tag,…>] [--selection <id>] [--general] [--density compact|standard|spacious] [--label <str>] [--format pdf|docx] [--no-rules | --enforce-rules] [--accept-matches] [--skills <id,id,…>]
+ablebase render --selection <id> [--out <dir-or-file>] [--format pdf|docx] [--no-trim] [--check-links]
+ablebase edit --selection <id> [--dry-run] --target <ref> --scope once|library [--text <str>] [--field <name>] [--confirm-library] [--render [--check-links]] [--format pdf|docx] [--out <dir-or-file>]
 ablebase selection list
 ablebase selection get --id <id>
-ablebase selection patch --id <id> [--include <id,…>] [--exclude <id,…>] [--unhide <id,…>] [--pin-bullets <ref,…>] [--pin-entities <id,…>] [--bullet-order <ref,…>] [--entity-order <id,…>]
+ablebase history undo --selection <id>
+ablebase history redo --selection <id>
+ablebase selection patch --id <id> [--dry-run] [--title-only] [--include <id,…>] [--exclude <id,…>] [--unhide <id,…>] [--pin-bullets <ref,…>] [--pin-entities <id,…>] [--bullet-order <ref,…>] [--entity-order <id,…>]
 ablebase validate --selection <id> [--strict] [--check-links]
 ablebase check-links [--selection <id>] [--include-excluded] [--strict]
 ablebase revision list [--target <id>] [--limit 50]
@@ -133,25 +137,34 @@ Entity JSON uses [schema.md](schema.md) field names in snake_case with friendly 
 | `job.list` | _(none)_ | `{ "items": [...] }` |
 | `match` (alias `job.match`) | `job_id` | `MatchProposal`: `{ job_id, mode, matched, unresolved, unmatched_jd_terms }` (see [Match → confirm → pack](#match-confirm-pack)) |
 | `selection.list` | _(none)_ | `{ "items": [...] }` |
-| `selection.get` | `id` | selection object (includes `presentation` and `confirmed_skills`) |
-| `selection.patch` | `id`, optional `include` (ID list or `{ entities, bullets, skills }` lists), `exclude` / `unhide` (ID lists), `pin_bullets`, `pin_entities`, `bullet_order` / `entity_order` (ID lists; `null` or `[]` restores default order) | updated selection |
+| `selection.get` | `id` | saved selection plus `document_map` (ordered PDF blocks after overrides) and `unresolved_bullets` (stale IDs) |
+| `selection.patch` | `id`, optional `dry_run`, `title_only`, `include` (ID list or `{ entities, bullets, skills }` lists), `exclude` / `unhide` (ID lists), `pin_bullets`, `pin_entities`, `bullet_order` / `entity_order` (ID lists; `null` or `[]` restores default order) | updated selection |
 | `selection.evidence` | `id` | evidence picker catalog (`included_ids`, section/group/choice tree with eligibility) |
 | `selection.apply_evidence` | `id`, `include` / `exclude` / `unhide` (same shape as patch) | updated selection (pins newly included bullets/entities) |
 | `score` | `job_id`, `accept_matches` (bool) and/or `confirmed_skills` (skill ids); one is required for tailored jobs | `ScoreResult` ([scoring.md](scoring.md)) |
-| `pack` | `job_id` (optional with `general: true` or inline `job`), optional `job`, `general`, `page_target`, `strict_page_target`, `selection_id`, `density`, `label`, `file_kind`, `enforce_rules` (bool), `accept_matches` (bool) and/or `confirmed_skills` (skill ids; one is required for tailored jobs) | `PackResult` (includes `trimmed`, `overflow_pages`, `fill_ratio`) |
+| `pack` | `job_id` (optional with an existing `selection_id`, `general: true` or inline `job`), optional `job`, `general`, `page_target`, `max_projects`, `refill`, `fresh`, `fill_strategy`, `exclude_tags`, `strict_page_target`, `selection_id`, `density`, `label`, `file_kind`, `enforce_rules` (bool), `accept_matches` (bool) and/or `confirmed_skills` (skill ids; one is required for tailored jobs) | `PackResult` (includes `trimmed`, `overflow_pages`, `fill_ratio`) |
 | `resume.edit` | `selection_id`, `target`, `scope` (`once` \| `library`), optional `text` / `value`, optional `field`, `confirm_library` (required `true` for `library`) | `{ "selection", "scope", "target", "field" }` |
 | `validate` | `selection_id`, optional `strict` (bool), optional `check_links` (bool) | `{ "ok", "selection_id", "enforced", "errors", "warnings", "skill_heading_counts", "links"? }` |
 | `links.check` | optional `selection_id`, optional `include_excluded` (bool), optional `strict` (bool) | `{ "ok", "checked", "broken", "inconclusive", "items": [...] }` |
-| `render` | `selection_id`, optional `out_dir` (default `output`; `--out` in CLI accepts a directory or `.pdf`/`.docx` file path), optional `format` (`pdf` \| `docx`; inferred from `.docx` `--out` in CLI). A `.pdf`/`.docx` `out_dir` whose extension disagrees with `format` is an `InvalidParams` error (for example `--format pdf --out x.docx`); other paths are treated as directories, optional `no_trim` (bool; rejects PDF overflow instead of preserving overflow pages) | PDF returns `{ "render_id", "pdf_path", "page_count", "overflow_pages", "fill_ratio", "trimmed", "pdf_bytes", "pdf_sha256", "document_map", "document_map_path" }`. DOCX returns `{ "render_id", "docx_path", "docx_bytes", "docx_sha256", "document_map" }`. |
+| `render` | `selection_id`, optional `out_dir` (default `output`; `--out` in CLI accepts a directory or `.pdf`/`.docx` file path), optional `format` (`pdf` \| `docx`; inferred from `.docx` `--out` in CLI). A `.pdf`/`.docx` `out_dir` whose extension disagrees with `format` is an `InvalidParams` error (for example `--format pdf --out x.docx`); other paths are treated as directories, optional `check_links` (bool), optional `no_trim` (bool; rejects PDF overflow instead of preserving overflow pages) | PDF returns `{ "render_id", "pdf_path", "page_count", "overflow_pages", "fill_ratio", "trimmed", "pdf_bytes", "pdf_sha256", "document_map", "document_map_path" }`. DOCX returns `{ "render_id", "docx_path", "docx_bytes", "docx_sha256", "document_map" }`. |
 
 Notes:
+- `selection.patch`, `selection.apply_evidence` and `resume.edit` accept a full bullet ID or the parent ID followed by a colon and the current zero-based library position. Positions use `bullet.position` independently of print order. Unknown references fail with `invalid_params`. Use the full ID for subsequent edits.
+- The CLI resolves saved 0.2.1 positions in memory and stores stable IDs on the next draft write. A migrated alias takes priority over a reused position. If both forms have text overrides, the stable ID wins. Missing references appear in `unresolved_bullets`. You can unhide a missing bullet by its exact stored key.
+- `exclude` removes an entry and remembers its selected bullets. Include the parent again to restore them. A new entry in either format gets its available bullets. Name bullets alongside the parent for a subset. For a heading alone, use `--title-only` or an explicit empty `include.bullets` list. Original-format projects and roles require bullets.
+- Template includes need one matching visible section. A failed include leaves the draft untouched and returns `candidate_section_ids` in error details. Use `placement.add` to specify a section. It returns `placed`, `placement_id`, `visible`, `visibility_reason` and warnings. A hidden source stays hidden until you explicitly unhide it. A hidden section must be shown separately. If an entry appears in several visible placements, add a new bullet to the specific placement via `resume.get` and `resume.update`. A patch with no unique destination fails without saving.
+- A new selection ranks and packs automatically. On a saved selection, `pack --selection <id>` and `resume.build` keep choices, order, layout and page target by default. They report PDF overflow without trimming. Use `resume.refit` to preview trimming. Use `--refill` to allow additions, or `--fresh` to regenerate automatic picks. Both respect explicit exclusions. A fresh build retains manual placements, pins and draft overrides. The two flags are mutually exclusive. To switch a draft to a different job, use a new selection ID or pass `--fresh`. A new tailored job requires its own `--accept-matches` or `--skills` confirmation.
+- Project limits are opt-in. Set `--max-projects N` for one build or use a starter section's `max_entries`, `per_entry` and `max_bullets`. Only visible placements and bullets count against section limits. Refilling checks new skills against the skills already on the draft. Protected projects count toward an explicit cap. A conflicting cap fails without changing the draft.
+- `--exclude-tags internal,archived` filters automatic candidates by tag. JSON accepts an array of strings. `--fill-strategy ranked` uses normal ranking for leftover space, `existing_entries_first` prefers additional bullets on selected entries and `none` skips extra fill. These options apply to the current invocation.
+- Preview a `selection patch` or one-time `edit` with `--dry-run`. JSON also accepts `dry_run: true` on `selection.apply_evidence`, `resume.update`, placement and section edits. Results include the resolved `before` and `after` blocks, PDF page counts, `changes` and warnings. Word determines DOCX pagination. Preview leaves the draft and history unchanged. Use `history.undo` and `history.redo` with `selection_id` to step through saved draft changes.
 - `pack` always re-scores (`scored: true`), defaults `selection_id` to `selection/{job_id}` (`selection/job/general` for `general: true`), preserves existing `presentation` when overwriting, and runs bounded PDF fitting when `file_kind != "docx"`. Evidence / duplicate / course gates always apply. `rules.max_skills_per_heading` (when set) and the umbrella cap (when `umbrella_clouds` is non-empty) also always gate. `general: true` defaults `enforce_rules=false` (advisory validate) unless `--enforce-rules` is passed; `--no-rules` forces the same non-strict packing. Neither relaxes pack gates.
 - Pack/build reports include `warnings` (string[], omitted when empty), e.g. when fewer than `presentation.min_skills` skills could be printed after the `min_skills` top-up, or when embeddings could not load and evidence was ranked lexical-only ([scoring.md](scoring.md)). Scoring warnings come first.
 - `job.load` returns `skipped` / `skipped_count` for empty-JD listings under `--all`.
 - Build/pack reports include `omitted_required_skills` (post-fit in `BuildReport`), plus `embedding_model` and `embedding_checksum` when embeddings ran.
-- `resume.edit` with `scope: "once"` updates `selection.presentation_json` (or `label`); `scope: "library"` requires `confirm_library: true` (`--confirm-library`), logs a `library_revision` entry, updates the evidence row, and clears conflicting one-time text overrides. Valid `field` values: `text`, `name`, `skill_category`, `show_project_type`, `section_order`, `bullet_order` / `entity_order` (`once`; `value` is an ID array or `text` a JSON array, `[]` restores default order; inferred from `target: "bullet_order"` / `"entity_order"`), `hidden`, `unhide` (`once`), `field_override` / `clear_field_override` (`once`; `target` is `education/<id>/graduation`, `text` is the display value), `density` (`once`), `file_kind` (`once`), `label` (`once`). `field_override` accepts only education graduation today; other per-resume field overrides are not supported.
-- `bullet_order` lists bullet refs to print first within their entry; `entity_order` lists entity or skill ids to print first within their section (skills: within their heading). Unlisted items follow in the default order (bullets: library position; experience: most recent first; projects / publications: newest date first; classes: course code; skills: pack order). Overrides live in `presentation` and survive re-packing.
+- `resume.edit` with `scope: "once"` updates `selection.presentation_json` (or `label`); `scope: "library"` requires `confirm_library: true` (`--confirm-library`), logs a `library_revision` entry, updates the evidence row, and clears conflicting one-time text overrides. Valid `field` values: `text`, `name`, `skill_category`, `show_project_type`, `section_order`, `bullet_order` / `entity_order` (`once`; `value` is an ID array or `text` a JSON array, `[]` restores default order; inferred from `target: "bullet_order"` / `"entity_order"`), `hidden`, `unhide` (`once`), `field_override` / `clear_field_override` (`once`; `target` is `education/<id>/<field>`, `text` is the display value), `density` (`once`), `file_kind` (`once`), `label` (`once`). Education fields are `institution`, `location`, `degree`, `minor`, `gpa`, `graduation` and `status`. Empty text hides an optional value. Institution is required. Status controls the expected graduation prefix. Clear an override to follow the library. Desktop can send several fields as one `resume.update` with a `fields` object keyed by the same paths and null for reset.
+- `bullet_order` lists bullet refs to print first within their entry; `entity_order` lists entity or skill ids to print first within their section (skills: within their heading). Unlisted items follow in the default order (bullets: library position; experience: most recent first; projects / publications: newest date first; classes: course code; skills: pack order). Overrides live in `presentation` and survive re-packing. The editable outline from `resume.get` uses the same order as the exported document. Explicitly moving items in that outline supersedes conflicting order overrides for the edited group.
 - `render` uses the DB `render` layout settings (`template`, `paper_size`, `density` unless overridden by `selection.presentation.density`, `font_preset`, `accent_color`), records SHA-256 hashes in `render.typst_hash` (PDF as `render/{selection_id}` with `page_count`; DOCX as `render/{selection_id}:docx` with `template_id = "docx"` and `page_count = null`), and writes `*.map.json` beside PDFs.
+- Plain rendering stays offline and warns when the selection contains unchecked links. A successful export alone does not establish link health. `render` and `edit --render` accept `--check-links` (JSON `render` with `check_links: true`). This opts into network requests and adds a `links` report plus `warnings` for broken or inconclusive URLs. A warning leaves the file in place. For a failing exit status, use `validate --check-links` before export.
 - `validate` (JSON `check_links: true` and CLI `--check-links`) runs `links.check` on the selection and merges any `broken_link` issues into `errors` plus a `links` field in the result; CLI `validate` and `check-links` exit `1` whenever `ok` is `false`.
 - `links.check` with `selection_id` probes active HTTP(S) URLs on `profile`, `project`, and `publication` entries in the selection; without `selection_id`, it probes all library `profile`, `project`, `certification`, and `publication` URLs (including excluded entries only when `include_excluded: true`).
 
@@ -161,7 +174,7 @@ Notes:
   "included": {
     "section_order": ["education", "skills", "experience", "projects", "publications", "classes", "certifications", "awards"],
     "entities": ["education/cascade-bs", "experience/northwind"],
-    "bullets": ["experience/northwind:0", "experience/northwind:1"],
+    "bullets": ["experience/northwind:6231d25d-c1ed-4207-9506-b334532eff03", "experience/northwind:ac714443-855a-489d-81d1-65f915a8762a"],
     "skills": ["skills/languages/python"]
   },
   "used_units": 72.0,
@@ -185,7 +198,7 @@ A tailored build settles the skill set before ranking evidence. Desktop and the 
 2. **Confirm:** pick the skill ids. Accept all (`accept_matches: true`, `--accept-matches`) confirms exactly `matched`. An edited list (`confirmed_skills`, `--skills a,b,c`) may drop matches, include unresolved skills, or hand-add library skills absent from the JD. `--accept-matches --skills x` confirms the matches plus `x`. `--skills=` (or JSON `confirmed_skills: []`) confirms nothing.
 3. **Pack:** `pack` with the same fields. Confirmation is required for a tailored job: a `pack` or `score` with neither field fails with `invalid_params`. Unknown or excluded ids fail with `invalid_params`; `confirmed_skills` on a general job fails. The written selection stores the list in `confirmed_skills`.
 
-`score` accepts the same `accept_matches` / `confirmed_skills` fields. Re-running `pack` does not reuse a stored list: to rebuild with the same confirmation, pass `selection.get` → `confirmed_skills` back as `--skills`. How confirmation changes fit is in [scoring.md](scoring.md#confirmation).
+`score` accepts the same `accept_matches` / `confirmed_skills` fields. A named saved draft reuses its confirmation during measurement and refill. For a fresh tailored build, pass `selection.get` → `confirmed_skills` back as `--skills`. How confirmation changes fit is in [scoring.md](scoring.md#confirmation).
 
 <a id="job-load-field-aliases"></a>
 ## `job.load` field aliases
@@ -208,9 +221,9 @@ Queue files may be one object, an array, or `{ listings: [...] }` (YAML or JSON)
 1. Create or update library entries and their links.
 2. Store the job with `job.upsert` or `job.load`.
 3. Run `match` and review matched and unresolved terms.
-4. Confirm with `accept_matches` or `confirmed_skills` when calling `resume.build`. Automated one-page applications use `starter: "technical"`, `page_target: 1`, `file_kind: "pdf"` and `fit_policy: "strict"`.
+4. Confirm with `accept_matches` or `confirmed_skills` when calling `resume.build`. Choose the starter, page target, format, project limit and fit policy for the application.
 5. Inspect `resume.get` and use `placement.add`, `placement.remove`, `resume.update` or `resume.edit` for changes. Keep identifiers exactly as returned.
-6. Validate the draft and export. Require one page and zero overflow after edits as well. On any failure, stop before marking an application ready.
+6. Validate the draft against the requested constraints and export. Use `validate --check-links --strict` when the workflow requires verified links.
 7. Optionally export the portfolio graph with `site.export`.
 
 ### Queue switch-over (apply bot)
@@ -224,6 +237,6 @@ ablebase match --job job/acme-backend
 ablebase resume build --job job/acme-backend --starter technical --pages 1 --format pdf --fit-policy strict --accept-matches
 # or, after editing the proposal:
 ablebase resume build --job job/acme-backend --starter technical --pages 1 --format pdf --fit-policy strict --skills skills/languages/python,skills/tools/docker
-ablebase validate --selection selection/job/acme-backend
+ablebase validate --check-links --strict --selection selection/job/acme-backend
 ablebase render --no-trim --selection selection/job/acme-backend --out /workspace/shared-queue/out-2
 ```

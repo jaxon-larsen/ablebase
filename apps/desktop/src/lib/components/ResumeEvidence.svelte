@@ -1,4 +1,7 @@
 <script lang="ts">
+  import DraftComparison from "./DraftComparison.svelte";
+  import type { DraftPreview } from "$lib/api";
+  let preview = $state<DraftPreview>();
   import { onMount, tick } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import {
@@ -100,20 +103,18 @@
   }
 
   function toggle(choice: Choice, checked: boolean) {
+    preview = undefined;
     if (checked) chosen.add(choice.id);
     else chosen.delete(choice.id);
   }
 
   function toggleGroup(choice: Choice, bullets: Choice[], checked: boolean) {
     toggle(choice, checked);
-    if (!checked) {
-      for (const bullet of bullets) {
-        chosen.delete(bullet.id);
-      }
-    }
+    for (const bullet of bullets) toggle(bullet, checked);
   }
 
   function restoreGroup(choice: Choice, bullets: Choice[]) {
+    preview = undefined;
     if (original.has(choice.id)) chosen.add(choice.id);
     for (const bullet of bullets) {
       if (original.has(bullet.id)) chosen.add(bullet.id);
@@ -126,7 +127,7 @@
     searchInput?.focus();
   }
 
-  async function apply() {
+  async function apply(dryRun = false) {
     const patch: EvidencePatch = {
       include: { entities: [], skills: [], bullets: [] },
       exclude: [],
@@ -148,7 +149,9 @@
     saving = true;
     error = "";
     try {
-      await onApply(patch);
+      if (dryRun) {
+        preview = await api<DraftPreview>("selection.apply_evidence", { id: selectionId, ...patch, dry_run: true });
+      } else await onApply(patch);
     } catch (e) {
       error = String(e);
     } finally {
@@ -232,9 +235,11 @@
       {/each}
     </div>
   {/if}
+  {#if preview}<DraftComparison {preview} />{/if}
   <footer>
+    <button type="button" disabled={loading || saving || !changed} onclick={() => apply(true)}>Preview changes</button>
     <button type="button" disabled={saving} onclick={() => dialog.close()}>Cancel</button>
-    <button type="button" class="primary" disabled={loading || saving || !changed} onclick={apply}>
+    <button type="button" class="primary" disabled={loading || saving || !changed} onclick={() => apply()}>
       {saving ? "Applying…" : "Apply changes"}
     </button>
   </footer>

@@ -47,9 +47,12 @@ fn measure(db: &Db, sel: &Selection) -> Result<usize> {
     )
 }
 fn refit(db: &Db, sel: &mut Selection, o: &mut Outline) -> Result<Value> {
+    let original = sel.presentation.outline.is_none();
     let mut removed = vec![];
     loop {
-        sel.presentation.outline = Some(o.clone());
+        if !original {
+            sel.presentation.outline = Some(o.clone());
+        }
         let pages = measure(db, sel)?;
         if sel.page_target == 0. || pages <= sel.page_target as usize {
             return Ok(json!({"page_count":pages,"removed":removed,"outline":o}));
@@ -67,11 +70,24 @@ fn refit(db: &Db, sel: &mut Selection, o: &mut Outline) -> Result<Value> {
         let mut best = (i32::MAX, f64::INFINITY);
         for (si, s) in o.sections.iter().enumerate().filter(|(_, s)| !s.hidden) {
             for (pi, x) in s.placements.iter().enumerate().filter(|(_, x)| !x.manual) {
+                if sel.presentation.pinned_entities.contains(&x.source)
+                    || sel.presentation.pinned_bullets.contains(&x.source)
+                    || sel.presentation.hidden.contains(&x.source)
+                {
+                    continue;
+                }
                 let candidate = x
                     .bullets
                     .iter()
                     .enumerate()
+                    .filter(|(_, id)| {
+                        !sel.presentation.pinned_bullets.contains(id)
+                            && !sel.presentation.hidden.contains(id)
+                    })
                     .min_by(|(_, a), (_, b)| score(a).total_cmp(&score(b)));
+                if candidate.is_none() && !x.bullets.is_empty() {
+                    continue;
+                }
                 let rank = (s.priority, score(candidate.map_or(&x.source, |(_, id)| id)));
                 if rank <= best {
                     lowest = Some((si, pi, candidate.map(|(index, _)| index)));
@@ -93,11 +109,20 @@ fn refit(db: &Db, sel: &mut Selection, o: &mut Outline) -> Result<Value> {
             });
         };
         let places = &mut o.sections[si].placements;
-        removed.push(if let Some(i) = bullet {
+        let id = if let Some(i) = bullet {
             places[pi].bullets.remove(i)
         } else {
             places.remove(pi).source
-        });
+        };
+        if original {
+            // Measure and save the original format. The temporary outline is only
+            // an index for choosing a candidate, never a replacement layout.
+            sel.included.bullets.retain(|item| item != &id);
+            sel.included.skills.retain(|item| item != &id);
+            sel.included.entities.retain(|item| item != &id);
+            sel.included.prune_orphaned_parents();
+        }
+        removed.push(id);
     }
 }
 pub fn handle(db: &Db, cmd: &str, p: &Value) -> Result<Value> {
@@ -182,8 +207,12 @@ pub fn handle(db: &Db, cmd: &str, p: &Value) -> Result<Value> {
     let mut sel = db.get_selection(id)?;
     let prior = sel.clone();
     let mut o = outline(db, &sel)?;
+    let mut placement_id = None;
     match cmd {
         "resume.get" | "review.get" => {
+            for section in &mut o.sections {
+                section.apply_order(&sel.presentation);
+            }
             let mut warnings = sync(db, &mut sel, &o)?;
             let mut report = db.state("report", id)?.unwrap_or(json!({}));
             let mut required = Vec::new();
@@ -267,16 +296,32 @@ pub fn handle(db: &Db, cmd: &str, p: &Value) -> Result<Value> {
             if p["apply"] != true {
                 return Ok(preview);
             }
+            if prior.presentation.outline.is_none() {
+                builder::save_draft(db, &mut sel, Some(&prior))?;
+                return Ok(json!({"selection":sel,"warnings":[]}));
+            }
         }
         "resume.update" => {
             if let Some(v) = p.get("text") {
                 for (key, t) in v.as_object().ok_or_else(|| {
                     Error::InvalidParams("text overrides must be an object".into())
                 })? {
-                    if let Some(text) = t.as_str().filter(|v| !v.trim().is_empty()) {
-                        sel.presentation.text.insert(key.clone(), text.into());
+                    let edits = &mut sel.presentation.text;
+                    let text = t.as_str().filter(|v| !v.trim().is_empty());
+                    // Allow clearing a stale key even if its source no longer exists.
+                    if text.is_none() && edits.remove(key).is_some() {
+                        continue;
+                    }
+                    let id = if key.contains(':') {
+                        db.resolve_bullet_id(key)?
                     } else {
-                        sel.presentation.text.remove(key);
+                        key.clone()
+                    };
+                    if let Some(text) = text {
+                        edits.remove(key);
+                        edits.insert(id, text.into());
+                    } else {
+                        edits.remove(&id);
                     }
                 }
             }
@@ -285,6 +330,23 @@ pub fn handle(db: &Db, cmd: &str, p: &Value) -> Result<Value> {
                     .as_object()
                     .ok_or_else(|| Error::InvalidParams("fields must be an object".into()))?
                 {
+                    if ablebase_core::EntityKind::Education.id_matches(key) {
+                        let next = match value {
+                            Value::Null => None,
+                            Value::String(s) => Some(s.as_str()),
+                            _ => {
+                                return Err(Error::InvalidParams(
+                                    "Expected field text or null to reset".into(),
+                                ))
+                            }
+                        };
+                        ablebase_core::presentation::set_education_override(
+                            &mut sel.presentation,
+                            key,
+                            next,
+                        )?;
+                        continue;
+                    }
                     match value {
                         Value::Null => {
                             sel.presentation.fields.remove(key);
@@ -304,11 +366,21 @@ pub fn handle(db: &Db, cmd: &str, p: &Value) -> Result<Value> {
                 o = parse(v)?
             }
             if let Some(v) = p["label"].as_str() {
-                sel.label = Some(v.into())
+                sel.label = (!v.trim().is_empty()).then(|| v.trim().to_owned());
+            }
+            if let Some(v) = p.get("density") {
+                sel.presentation.density = parse(v)?;
             }
             if let Some(v) = p["page_target"].as_u64() {
                 sel.page_target = v as f32;
                 o.unlimited = v == 0;
+            }
+            if p.get("outline").is_none() && p["restore_original"] != true {
+                if let Some(outline) = &mut sel.presentation.outline {
+                    outline.unlimited = sel.page_target == 0.;
+                }
+                builder::save_draft(db, &mut sel, Some(&prior))?;
+                return Ok(json!({"selection":sel,"warnings":[]}));
             }
             if p["restore_original"] == true {
                 sel.presentation.outline = None;
@@ -353,11 +425,31 @@ pub fn handle(db: &Db, cmd: &str, p: &Value) -> Result<Value> {
                 x.bullets.push(source);
                 x.manual = true;
             } else {
+                let key = new_id();
+                if cmd == "placement.add" {
+                    placement_id = Some(key.clone());
+                }
+                let bullets = match p.get("bullets") {
+                    Some(value) => parse(value)?,
+                    None if cmd == "placement.add" && !source.contains(':') => {
+                        let saved = sel.presentation.removed_bullets.get(&source);
+                        db.list_bullets(Some(&source))?
+                            .into_iter()
+                            .filter(|b| {
+                                !b.exclude
+                                    && !sel.presentation.hidden.contains(&b.id)
+                                    && saved.is_none_or(|ids| ids.contains(&b.id))
+                            })
+                            .map(|b| b.id)
+                            .collect()
+                    }
+                    None => vec![],
+                };
                 s.placements.push(Placement {
-                    id: new_id(),
+                    id: key,
                     source,
                     manual: true,
-                    bullets: parse(p.get("bullets").unwrap_or(&json!([])))?,
+                    bullets,
                     ..Default::default()
                 });
             }
@@ -373,9 +465,62 @@ pub fn handle(db: &Db, cmd: &str, p: &Value) -> Result<Value> {
         }
         _ => return Err(Error::UnknownCommand(cmd.into())),
     }
+    // Normalize incoming positions before sync compares them with stable IDs.
+    // Existing unavailable UUID placements remain visible as sync warnings.
+    for placement in o.sections.iter_mut().flat_map(|s| &mut s.placements) {
+        for id in std::iter::once(&mut placement.source).chain(&mut placement.bullets) {
+            if ablebase_core::BulletRef::parse(id).is_some() {
+                *id = db.resolve_bullet_id(id)?;
+            }
+        }
+    }
     o.validate()?;
-    let warnings = sync(db, &mut sel, &o)?;
+    if cmd == "resume.update" && p.get("outline").is_some() || cmd == "section.update" {
+        for section in &o.sections {
+            if cmd == "resume.update" || p["section"]["id"] == section.id {
+                section.reconcile_order(&mut sel.presentation);
+            }
+        }
+    }
+    let mut warnings = sync(db, &mut sel, &o)?;
+    let mut result = json!({});
+    if let Some(placement_id) = placement_id {
+        let (section, place) = o
+            .sections
+            .iter()
+            .find_map(|s| {
+                s.placements
+                    .iter()
+                    .find(|x| x.id == placement_id)
+                    .map(|x| (s, x))
+            })
+            .unwrap();
+        let parent = ablebase_core::BulletRef::entity_id_of(&place.source).unwrap_or(&place.source);
+        let hidden = &sel.presentation.hidden;
+        let reason = if section.hidden {
+            Some("section_hidden")
+        } else if hidden.iter().any(|id| id == parent) {
+            Some("entry_hidden")
+        } else if hidden.contains(&place.source) {
+            Some("bullet_hidden")
+        } else if !db.records()?.iter().any(|r| {
+            r.id == parent
+                && !r.excluded()
+                && (parent == place.source
+                    || r.bullets.iter().any(|b| b.id == place.source && !b.exclude))
+        }) {
+            Some("library_excluded")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            warnings.push(format!("Placement saved but hidden ({reason})."));
+        }
+        result = json!({"placed":true,"placement_id":placement_id,"visible":reason.is_none(),"visibility_reason":reason});
+    }
     sel.presentation.outline = Some(o);
     builder::save_draft(db, &mut sel, Some(&prior))?;
-    Ok(json!({"selection":sel,"warnings":warnings}))
+    result["selection"] = json!(sel);
+    result["warnings"] = json!(warnings);
+    Ok(result)
 }

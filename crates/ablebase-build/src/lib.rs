@@ -5,6 +5,7 @@
 
 mod dispatch;
 mod editor;
+mod preview;
 
 pub use dispatch::{dispatch, execute, handle_request, pack, render, site_export};
 

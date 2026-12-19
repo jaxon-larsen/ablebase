@@ -2,12 +2,14 @@
   import { onMount } from "svelte";
   import { api, type Density, type ResumeSelection } from "$lib/api";
 
-  type EducationItem = {
-    id: string;
-    institution: string;
-    degree?: string | null;
-    graduation?: string | null;
-  };
+  import type { DraftPreview } from "$lib/api";
+  import DraftComparison from "./DraftComparison.svelte";
+
+  const displayFields = ["institution", "location", "degree", "minor", "gpa", "graduation", "status"] as const;
+  type EducationItem = { id: string; institution: string } & Partial<Record<typeof displayFields[number], string | null>>;
+  let preview = $state<DraftPreview>();
+  let defaults = $state<Record<string, string>>({});
+  let resets = $state<Record<string, boolean>>({});
 
   let {
     selectionId,
@@ -27,12 +29,12 @@
   let original = $state(false);
   let density = $state<Density>("standard");
   let educations = $state<EducationItem[]>([]);
-  let gradDrafts = $state<Record<string, string>>({});
-  let originalGrads = $state<Record<string, string | undefined>>({});
+  let drafts = $state<Record<string, string>>({});
+  let overrides = $state<Record<string, string | undefined>>({});
   // What the form showed when it opened; Apply only sends fields that differ from these.
   let initialLabel = $state("");
   let initialDensity = $state<Density>("standard");
-  let initialGrads = $state<Record<string, string>>({});
+  let initialFields = $state<Record<string, string>>({});
 
   onMount(() => {
     dialog.showModal();
@@ -56,18 +58,16 @@
       const includedSet = new Set(sel.included.entities);
       const visibleEdu = (eduList.items ?? []).filter((e) => includedSet.has(e.id));
       educations = visibleEdu;
-      const fields = sel.presentation.fields ?? {};
-      const drafts: Record<string, string> = {};
-      const originals: Record<string, string | undefined> = {};
+      overrides = sel.presentation.fields ?? {};
       for (const edu of visibleEdu) {
-        const key = `${edu.id}/graduation`;
-        const override = fields[key];
-        originals[key] = override;
-        drafts[key] = override !== undefined ? override : (edu.graduation ?? "");
+        for (const field of displayFields) {
+          const key = edu.id + "/" + field;
+          const fallback = field === "institution" ? sel.presentation.text?.[edu.id] : undefined;
+          defaults[key] = fallback ?? edu[field] ?? "";
+          drafts[key] = overrides[key] ?? defaults[key];
+        }
       }
-      gradDrafts = drafts;
-      originalGrads = originals;
-      initialGrads = { ...drafts };
+      initialFields = { ...drafts };
     } catch (e) {
       error = String(e);
     } finally {
@@ -75,92 +75,31 @@
     }
   }
 
-  async function clearGraduation(edu: EducationItem) {
-    if (busy) return;
-    const key = `${edu.id}/graduation`;
-    busy = true;
-    error = "";
-    try {
-      await api("resume.edit", {
-        selection_id: selectionId,
-        target: key,
-        scope: "once",
-        field: "clear_field_override",
-      });
-      await onSaved();
-      await load();
-    } catch (e) {
-      error = String(e);
-    } finally {
-      busy = false;
-    }
-  }
-
-  async function save(event: SubmitEvent) {
-    event.preventDefault();
+  async function apply(dryRun: boolean) {
     if (busy) return;
     busy = true;
     error = "";
-    let saved = 0;
     try {
-      // Send only what changed, so an untouched draft keeps following library defaults
-      // (e.g. a later change to the default density).
-      if (label.trim() !== initialLabel.trim()) {
-        await api("resume.edit", {
-          selection_id: selectionId,
-          target: "label",
-          scope: "once",
-          field: "label",
-          text: label,
-        });
-        saved++;
+      const fields: Record<string, string | null> = {};
+      for (const [key, draft] of Object.entries(drafts)) {
+        const next = draft.trim();
+        if (!resets[key] && next === initialFields[key].trim()) continue;
+        fields[key] = next === defaults[key].trim() ? null : next;
       }
-      if (density !== initialDensity) {
-        await api("resume.edit", {
-          selection_id: selectionId,
-          target: "density",
-          scope: "once",
-          field: "density",
-          text: density,
-        });
-        saved++;
+      const params: Record<string, unknown> = { selection_id: selectionId, fields };
+      if (label.trim() !== initialLabel.trim()) params.label = label;
+      if (density !== initialDensity) params.density = density;
+      if (dryRun) {
+        preview = await api<DraftPreview>("resume.update", { ...params, dry_run: true });
+        return;
       }
-      for (const edu of educations) {
-        const key = `${edu.id}/graduation`;
-        const nextVal = (gradDrafts[key] ?? "").trim();
-        if (nextVal === (initialGrads[key] ?? "").trim()) continue;
-        const libVal = (edu.graduation ?? "").trim();
-        const hadOverride = originalGrads[key] !== undefined;
-        if (nextVal === libVal) {
-          if (!hadOverride) continue;
-          await api("resume.edit", {
-            selection_id: selectionId,
-            target: key,
-            scope: "once",
-            field: "clear_field_override",
-          });
-        } else {
-          await api("resume.edit", {
-            selection_id: selectionId,
-            target: key,
-            scope: "once",
-            field: "field_override",
-            text: nextVal,
-          });
-        }
-        saved++;
+      if (Object.keys(fields).length || "label" in params || "density" in params) {
+        await api("resume.update", params);
+        await onSaved();
       }
-      if (saved > 0) await onSaved();
       dialog.close();
     } catch (e) {
-      error = saved > 0
-        ? `Saved ${saved} change${saved === 1 ? "" : "s"}, then failed: ${String(e)}`
-        : String(e);
-      if (saved > 0) {
-        // Show the partial save in the preview and reset the form to what is now stored.
-        await onSaved().catch(() => {});
-        await load();
-      }
+      error = String(e);
     } finally {
       busy = false;
     }
@@ -175,7 +114,7 @@
     if (busy) event.preventDefault();
   }}
 >
-  <form onsubmit={save}>
+  <form onsubmit={(e) => { e.preventDefault(); void apply(false); }} oninput={() => preview = undefined}>
     <h2 id="draft-options-heading">Draft options</h2>
 
     {#if loading}
@@ -199,24 +138,29 @@
       {/if}
       {#if educations.length}
         <div class="edu-overrides">
-          <h3>Graduation display (this resume only)</h3>
+          <h3>Education on this draft</h3>
+          <p>Leave optional fields blank to hide them. Reset follows the library again.</p>
           {#each educations as edu (edu.id)}
-            {@const key = `${edu.id}/graduation`}
-            <div class="edu-row">
-              <label>
-                <span>{edu.institution}{edu.degree ? ` — ${edu.degree}` : ""}</span>
-                <input
-                  bind:value={gradDrafts[key]}
-                  disabled={busy}
-                  placeholder="Leave blank to hide date on this draft"
-                />
-              </label>
-              {#if originalGrads[key] !== undefined}
-                <button type="button" disabled={busy} onclick={() => clearGraduation(edu)}>
-                  Reset
-                </button>
-              {/if}
-            </div>
+            <details>
+              <summary>{edu.institution}</summary>
+              {#each displayFields as field}
+                {@const key = edu.id + "/" + field}
+                <div class="edu-row">
+                  <label>
+                    <span>{field === "gpa" ? "GPA" : field[0].toUpperCase() + field.slice(1)}</span>
+                    <input bind:value={drafts[key]} disabled={busy} required={field === "institution"}
+                      oninput={() => resets[key] = false} />
+                  </label>
+                  {#if overrides[key] !== undefined || drafts[key] !== defaults[key]}
+                    <button type="button" disabled={busy} onclick={() => {
+                      drafts[key] = defaults[key];
+                      resets[key] = true;
+                      preview = undefined;
+                    }}>Reset</button>
+                  {/if}
+                </div>
+              {/each}
+            </details>
           {/each}
         </div>
       {/if}
@@ -226,7 +170,9 @@
       <p class="err" role="alert">{error}</p>
     {/if}
 
+    {#if preview}<DraftComparison {preview} />{/if}
     <footer>
+      <button type="button" disabled={busy || loading} onclick={() => apply(true)}>Preview changes</button>
       <button type="button" disabled={busy} onclick={() => dialog.close()}>Cancel</button>
       <button type="submit" class="primary" disabled={busy || loading}>
         {busy ? "Saving…" : "Apply"}

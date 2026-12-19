@@ -1,0 +1,27 @@
+# Editing a résumé from a bot
+
+Run `ablebase --version` and verify that the binary built from this checkout reports `ablebase 0.2.2`. Some earlier builds share this version. Verify that `pack --help` lists `--fresh` and `selection patch --help` lists `--dry-run`. For a local Windows debug build, the executable is `target/debug/ablebase.exe`.
+
+Send one schema 2 request at a time to `ablebase --db library.db json`. Use the same database for every step.
+
+```json
+{"schema_version":2,"command":"selection.get","params":{"id":"selection/job/demo"}}
+```
+
+Read `document_map` for the ordered blocks the PDF will use. The saved `included` lists can contain hidden evidence. Old position keys resolve automatically when the bullet still exists. Review `presentation.hidden` and `unresolved_bullets` if a previous edit is missing. Use `entry.list` to look up the current bullet ID before reapplying a stale edit. To remove a stale text override, send `resume.update` with the old key mapped to an empty string in `text`.
+
+Copy the full ID from the response. The following example uses a synthetic ID.
+
+```json
+{"schema_version":2,"command":"resume.edit","params":{"selection_id":"selection/job/demo","scope":"once","field":"text","target":"experience/northwind:6231d25d-c1ed-4207-9506-b334532eff03","text":"Built a Python pipeline for daily event imports"}}
+```
+
+Check the updated text in `selection get`, validate the links, then export the saved edits directly. Stop on a nonzero exit status.
+
+```sh
+ablebase --db library.db selection get --id selection/job/demo
+ablebase --db library.db validate --selection selection/job/demo --check-links --strict || exit 1
+ablebase --db library.db render --selection selection/job/demo --no-trim --out output/demo.pdf
+```
+
+Plain render stays offline and warns about unchecked links. Use `pack --selection <id>` to check fit, `--refill` to add evidence, and `--fresh` to regenerate automatic choices. Set `--max-projects` when a limit is needed. Preview changes with `selection patch --dry-run` or `edit --dry-run`. See the [CLI reference](cli.md) for history, field overrides and placement warnings.

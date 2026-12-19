@@ -467,6 +467,9 @@ pub struct PresentationOverrides {
     pub text: BTreeMap<String, String>,
     #[serde(default)]
     pub hidden: Vec<String>,
+    /// Previously selected children, for restoring an entry after exclusion.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub removed_bullets: BTreeMap<String, Vec<String>>,
     /// Manually selected bullet refs protected from automatic PDF trimming.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned_bullets: Vec<String>,

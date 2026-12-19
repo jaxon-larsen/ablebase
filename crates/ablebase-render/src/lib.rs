@@ -7,6 +7,21 @@ mod fit;
 mod output;
 mod typst;
 
+/// The same resolved blocks supplied to Typst, without compiling or recording an export.
+pub fn selection_document_map(
+    db: &ablebase_core::Db,
+    sel: &ablebase_core::Selection,
+) -> ablebase_core::Result<Vec<ablebase_core::DocumentBlock>> {
+    Ok(document::build_document(
+        db,
+        &document::load_profile(db),
+        &sel.included,
+        &sel.presentation,
+        &db.get_settings()?,
+    )?
+    .document_map)
+}
+
 pub use docx::{DocxPreview, Paragraph, ParagraphKind, TextRun};
 pub use fit::{FitReport, TypstPageOracle};
 pub use output::{

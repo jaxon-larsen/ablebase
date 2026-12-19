@@ -1,4 +1,7 @@
 <script lang="ts">
+  import PackingOptions from "$lib/components/PackingOptions.svelte";
+  import type { PackingChoices } from "$lib/api";
+  let packing = $state<PackingChoices>({ fill_strategy: "ranked" });
   import { goto } from "$app/navigation";
   import { onMount } from "svelte";
   import {
@@ -217,7 +220,7 @@
       const tailored = mode === "job";
       const built = await buildResume({
         job: currentJob(id),
-        pageTarget, starter, generalSkills, strictFit:strictFit && fileKind==="pdf" && pageTarget>0,
+        pageTarget, starter, generalSkills, packing, strictFit:strictFit && fileKind==="pdf" && pageTarget>0,
         label,
         fileKind,
         enforceRules: enforceOverride,
@@ -364,6 +367,7 @@
       {/if}
       <details>
         <summary>Name and other options</summary>
+        <PackingOptions bind:choices={packing} disabled={busy} />
         <div class="labels">
           {#if mode === "job"}
             <label><span>Company</span><input bind:value={company} /></label>

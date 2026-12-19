@@ -434,7 +434,10 @@ pub fn detect_installed_cli() -> Option<PathBuf> {
         candidates.push(local.join("Ablebase").join("cli").join(bin_name));
         candidates.push(local.join("ablebase").join("cli").join(bin_name));
     }
-    candidates.into_iter().find(|p| p.is_file()).map(|p| resolve_cli_target(&p))
+    candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .map(|p| resolve_cli_target(&p))
 }
 
 /// Follow a symlink so an update replaces the real CLI binary, not the link.

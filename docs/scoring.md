@@ -78,7 +78,7 @@ Build is match → confirm → pack ([cli.md](cli.md#match-confirm-pack)). The c
 - Each confirmed skill is a **direct hit** at its strongest passage weight. A confirmed unresolved skill uses the weight of its rejected occurrence. A hand-added skill absent from the JD counts as `required` (weight 4) and is listed in `required_skills`.
 - A matched skill left unconfirmed stops counting as a JD term, so it no longer lifts entities or bullets through `wanted` terms (unless another confirmed skill shares its canonical name).
 - `lexical_fit_threshold` runs on the confirmed direct-hit weights. Confirming nothing on a tailored job therefore falls back to general-mode ranking; hand-adding skills can lift a weak posting back above the gate. Fit is still lexical: confirmation never lets embeddings decide general vs tailored.
-- Tailored `score` and `pack` require an explicit confirmation: `accept_matches: true` (Accept all) and/or `confirmed_skills` (an empty list confirms none). A request with neither fails with `invalid_params`.
+- Tailored scoring and new or fresh packs require `accept_matches: true` (Accept all) or `confirmed_skills` (an empty list confirms none). A request to remeasure or refill a named selection can reuse its saved confirmation.
 - `lexical_fit_threshold` is inclusive: fit equal to the threshold keeps tailored ranking; fit one below falls back.
 
 The stored `selection.confirmed_skills` records what was confirmed for that build.

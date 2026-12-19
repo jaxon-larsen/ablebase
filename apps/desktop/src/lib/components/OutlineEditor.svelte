@@ -1,4 +1,14 @@
 <script lang="ts">
+  import PackingOptions from "./PackingOptions.svelte";
+  import DraftComparison from "./DraftComparison.svelte";
+  import type { DraftPreview, PackingChoices } from "$lib/api";
+  let packing = $state<PackingChoices>({ fill_strategy: "ranked" });
+  let notice = $state("");
+  let comparison = $state<DraftPreview>();
+  let compared = $state("");
+  let savedOutline = $state("");
+  let generalSkills = $state(false);
+  let titleOnly = $state(false);
   import { tick } from "svelte";
   import { api, encodeSelectionId, type DocumentBlock } from "$lib/api";
   import { beforeNavigate, goto } from "$app/navigation";
@@ -61,7 +71,7 @@
       job_id: string;
       confirmed_skills?: string[] | null;
       page_target: number;
-      presentation: { fields?: Record<string, string>; outline?: Outline; file_kind?: string; text: Record<string, string> };
+      presentation: { hidden?: string[]; fields?: Record<string, string>; outline?: Outline; file_kind?: string; text: Record<string, string> };
     };
     undo: boolean;
     redo: boolean;
@@ -166,6 +176,9 @@
       ]);
       if (token !== generation) return;
       draft = next;
+      savedOutline = JSON.stringify(next.outline);
+      comparison = undefined;
+      generalSkills = next.outline.general_skills;
       entries = library.items;
       saved = options.saved;
       starterOptions = [...options.starters, ...saved.filter((p) => p.kind === "starter")];
@@ -191,8 +204,12 @@
       const payload =
         command === "entry.update" || command.startsWith("preset.")
           ? params
-          : { selection_id: selectionId, ...params };
-      const result = await api<{ id: string }>(command, payload);
+          : command === "selection.patch"
+            ? { id: selectionId, ...params }
+            : { selection_id: selectionId, ...params };
+      notice = "";
+      const result = await api<{ id: string; visible?: boolean; warnings?: string[] }>(command, payload);
+      if (result.visible === false || command === "resume.build") notice = result.warnings?.join(" ") ?? "";
       if (command === "resume.duplicate") {
         await goto("/resume/" + encodeSelectionId(result.id));
         return;
@@ -203,6 +220,7 @@
         extras = [];
       }
       source = "";
+      titleOnly = false;
       query = "";
       preview = undefined;
       shared = undefined;
@@ -215,26 +233,44 @@
       busy = false;
     }
   }
+  function updateParams() {
+    if (!draft) return {};
+    return {
+      ...(JSON.stringify(draft.outline) !== savedOutline ? { outline: $state.snapshot(draft.outline) } : {}),
+      page_target: draft.selection.page_target,
+      text: $state.snapshot(wording),
+    };
+  }
+  async function compare() {
+    if (!draft || busy) return;
+    busy = true;
+    error = "";
+    try {
+      compared = fingerprint();
+      comparison = await api<DraftPreview>("resume.update", { selection_id: selectionId, ...updateParams(), dry_run: true });
+    } catch (e) {
+      error = String(e);
+    } finally {
+      busy = false;
+    }
+  }
   function save() {
     if (!draft) return;
     if (!Number.isInteger(draft.selection.page_target) || draft.selection.page_target < 0) {
       error = "Enter a whole number of pages, or 0 for unlimited length.";
       return;
     }
-    void change("resume.update", {
-      outline: $state.snapshot(draft.outline),
-      page_target: draft.selection.page_target,
-      text: $state.snapshot(wording),
-    });
+    void change("resume.update", updateParams());
   }
-  function refill() {
+  function refresh(fresh: boolean) {
     if (!draft) return;
     const sel = draft.selection;
     void change("resume.build", {
+      ...packing, fresh, refill: !fresh,
       job_id: sel.job_id,
       confirmed_skills: sel.confirmed_skills ?? null,
       page_target: sel.page_target,
-      general_skills: draft.outline.general_skills,
+      general_skills: generalSkills,
       file_kind: sel.presentation.file_kind ?? "pdf",
     });
   }
@@ -312,7 +348,7 @@
     void change("entry.create", { section_id: active, preset, data, fields: $state.snapshot(extras) });
   }
   const labels: Record<string, string> = {
-    organization: "Organization", location: "Location", degree: "Degree", minor: "Minor", gpa: "GPA",
+    status: "Status", organization: "Organization", location: "Location", degree: "Degree", minor: "Minor", gpa: "GPA",
     project_type: "Project type", issuer: "Issuer", code: "Code", start_date: "Start date",
     end_date: "End date", graduation: "Graduation", date: "Date", semester: "Semester",
     coauthors: "Authors", venue: "Venue", volume: "Volume", issue: "Issue", pages: "Pages", doi: "DOI"
@@ -338,12 +374,15 @@
     primary = initial = isHeading ? section!.title : summary || header ? block.text : wording[block.id] ?? name(entry);
     const data = entry?.data ?? {};
     const overrides = draft.selection.presentation.fields ?? {};
+    if (entry?.preset === "education") primary = initial = overrides[block.id + "/institution"] ?? primary;
     defaults = {};
     values = {};
     if (!isHeading && !summary && !header) {
       for (const key of Object.keys(labels)) {
         const path = block.id + "/" + key;
+        if (key === "status" && entry?.preset !== "education") continue;
         if (data[key] == null && !(path in overrides) &&
+            !(entry?.preset === "education" && ["location", "degree", "minor", "gpa", "graduation", "status"].includes(key)) &&
             !(entry?.preset === "experience" && ["start_date", "end_date", "location"].includes(key))) continue;
         defaults[key] = Array.isArray(data[key]) ? data[key].join(", ") : String(data[key] ?? "");
         values[key] = overrides[path] ?? defaults[key];
@@ -367,7 +406,9 @@
       for (const [key, value] of Object.entries(values)) {
         if (value !== originals[key]) fields[id + "/" + key] = value === defaults[key] ? null : value;
       }
-      const text = primary === initial ? {} : { [id]: primary.trim() };
+      const education = get(id)?.preset === "education";
+      if (education && primary !== initial) fields[id + "/institution"] = primary.trim();
+      const text = primary === initial || education ? {} : { [id]: primary.trim() };
       await change("resume.update", { text, fields });
     }
     if (!error) dialog.close();
@@ -407,9 +448,12 @@
     <button disabled={!draft?.redo || busy} onclick={() => change("history.redo")}>Redo</button>
   </div>
   {#if error}<p class="err" role="alert">{error}</p>{/if}
+  {#if notice}<p role="status">{notice}</p>{/if}
+  {#if comparison && compared === fingerprint()}<DraftComparison preview={comparison} />{/if}
   {#if hasPendingChanges()}
     <div class="row pending" role="status">
       <span>Unapplied changes</span>
+      <button disabled={busy} onclick={compare}>Preview changes</button>
       <button class="primary" disabled={busy} onclick={save}>Apply all</button>
       <button disabled={busy} onclick={discardChanges}>Discard</button>
     </div>
@@ -620,6 +664,8 @@
               <div class="inner">
                 {#each s.placements as x, j (x.id)}
                   {@const e = get(x.source)}
+                  {@const hidden = draft.selection.presentation.hidden ?? []}
+                  {@const hiddenId = hidden.includes(x.source.split(":")[0]) ? x.source.split(":")[0] : hidden.includes(x.source) ? x.source : null}
                   <div class="row">
                     <button
                       class="entry"
@@ -627,7 +673,7 @@
                         selected = selected === x.id ? "" : x.id;
                         text = "";
                       }}
-                      >{wording[x.source] ??
+                      >{hiddenId ? "(hidden) " : ""}{draft.selection.presentation.fields?.[x.source + "/institution"] ?? wording[x.source] ??
                         (x.source.includes(":")
                           ? (e?.bullets.find((b) => b.id === x.source)?.text ?? "Unavailable bullet")
                           : name(e))}</button
@@ -732,8 +778,13 @@
                         onclick={() => {
                           s.placements.splice(j, 1);
                           save();
-                        }}>Remove from résumé</button
+                        }}>Remove placement</button
                       >
+                      {#if hiddenId}
+                        <button onclick={() => change("selection.patch", { unhide: [hiddenId] })}>Unhide on résumé</button>
+                      {:else}
+                        <button onclick={() => change("selection.patch", { exclude: [x.source] })}>Exclude from résumé</button>
+                      {/if}
                     </div>
                   {/if}
                 {/each}
@@ -741,16 +792,19 @@
                   <summary>+ From library</summary>
                   <input type="search" placeholder="Search skills, entries or bullets" aria-label="Search library evidence"
                     bind:value={query} oninput={() => source = ""} />
-                  <select aria-label="Library evidence" bind:value={source}>
+                  <select aria-label="Library evidence" bind:value={source} onchange={() => titleOnly = false}>
                     <option value="">{filtered.length ? "Choose evidence…" : "No matches"}</option>
                     {#each filtered as e}<option value={e.id}>{name(e)}</option>
                       {#each e.bullets.filter((b) => !b.exclude) as b}<option value={b.id}>↳ {b.text}</option
                         >{/each}
                     {/each}
                   </select>
+                  {#if source && !source.includes(":") && get(source)?.bullets.length}
+                    <label><input type="checkbox" bind:checked={titleOnly} /> Title only</label>
+                  {/if}
                   <button
                     disabled={!source}
-                    onclick={() => change("placement.add", { section_id: active, source })}>Add to section</button
+                    onclick={() => change("placement.add", { section_id: active, source, ...(titleOnly ? { bullets: [] } : {}) })}>Add to section</button
                   >
                 </details>
                 <details>
@@ -919,21 +973,21 @@
           /></label
         >
         <button onclick={save}>Update target</button>
-        {#if draft.selection.presentation.outline}
           <details>
             <summary>Refresh automatic picks</summary>
             <p>
-              Use saved section rules and library wording to rank evidence again. Keeps protected items and résumé
-              wording.
+              Refill keeps current choices and adds evidence that fits. A fresh build replaces automatic picks
+              and keeps manual placements, exclusions and wording.
             </p>
             {#if draft.selection.confirmed_skills}
               <label
-                ><input type="checkbox" bind:checked={draft.outline.general_skills} /> Allow general skills</label
+                ><input type="checkbox" bind:checked={generalSkills} /> Allow general skills</label
               >
             {/if}
-            <button onclick={refill}>Refresh from library</button>
+            <PackingOptions bind:choices={packing} disabled={busy} />
+            <button disabled={packing.fill_strategy === "none"} onclick={() => refresh(false)}>Refill available space</button>
+            <button onclick={() => refresh(true)}>Rebuild automatic picks</button>
           </details>
-        {/if}
         {#if draft.selection.presentation.file_kind !== "docx"}
           <button disabled={!draft.selection.page_target} onclick={fit}>Fit to target</button>
         {/if}
@@ -943,12 +997,7 @@
               {get(id)?.bullets.find((b) => b.id === id)?.text ?? name(get(id))}
             </p>{/each}
           <button
-            onclick={() => {
-              if (draft && preview) {
-                draft.outline = preview.outline;
-                save();
-              }
-            }}>Apply fit</button
+            onclick={() => change("resume.refit", { apply: true })}>Apply fit</button
           >
         {/if}
         <button onclick={() => change("resume.duplicate")}>Duplicate résumé</button>

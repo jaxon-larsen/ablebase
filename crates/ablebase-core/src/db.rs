@@ -52,6 +52,19 @@ impl Db {
         }
     }
 
+    /// Isolated snapshot for running the normal mutation path without changing
+    /// the original draft, library, reports, undo stack or export receipts.
+    pub fn preview_copy(&self) -> Result<Self> {
+        let mut copy = Connection::open_in_memory()?;
+        rusqlite::backup::Backup::new(&self.conn, &mut copy)?.run_to_completion(
+            128,
+            std::time::Duration::from_millis(1),
+            None,
+        )?;
+        copy.pragma_update(None, "foreign_keys", "ON")?;
+        Ok(Self::from_conn(copy))
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {

@@ -13,7 +13,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml = "0.9"
 thiserror = { workspace = true }
-rusqlite = { workspace = true }
+rusqlite = { workspace = true, features = ["backup"] }
 dirs = { workspace = true }
 chrono = { workspace = true }
 zip = { workspace = true }

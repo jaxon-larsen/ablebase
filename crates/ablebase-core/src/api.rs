@@ -100,6 +100,11 @@ impl App {
         if req.schema_version != SCHEMA_VERSION {
             return Err(Error::UnsupportedSchema(req.schema_version));
         }
+        if req.params.get("dry_run").is_some_and(|v| v != false) {
+            return Err(Error::InvalidParams(
+                "Use the build dispatcher for draft previews".into(),
+            ));
+        }
         let cmd = Command::parse(&req.command, &req.params)?;
         self.execute(cmd)
     }
@@ -714,35 +719,7 @@ impl App {
 
     fn selection_patch(&self, params: &Value) -> Result<Value> {
         let id = param_str(params, "id")?;
-        self.db.with_immediate_tx(|| {
-            let mut sel = self.db.get_selection(id)?;
-            crate::evidence::apply_selection_patch_fields(&mut sel, params)?;
-            let pinned = &mut sel.presentation.pinned_bullets;
-            pinned.retain(|id| sel.included.bullets.contains(id));
-            if let Some(pin_bullets) = params.get("pin_bullets").and_then(Value::as_array) {
-                for id in pin_bullets.iter().filter_map(Value::as_str) {
-                    if sel.included.bullets.iter().any(|bullet| bullet == id)
-                        && !pinned.iter().any(|bullet| bullet == id)
-                    {
-                        pinned.push(id.to_string());
-                    }
-                }
-            }
-            let pinned_entities = &mut sel.presentation.pinned_entities;
-            pinned_entities.retain(|id| sel.included.entities.contains(id));
-            if let Some(pin_ent) = params.get("pin_entities").and_then(Value::as_array) {
-                for id in pin_ent.iter().filter_map(Value::as_str) {
-                    if sel.included.entities.iter().any(|entity| entity == id)
-                        && !pinned_entities.iter().any(|entity| entity == id)
-                    {
-                        pinned_entities.push(id.to_string());
-                    }
-                }
-            }
-            self.db.upsert_selection(sel)?;
-            let saved = self.db.get_selection(id)?;
-            Ok(serde_json::to_value(saved)?)
-        })
+        crate::evidence::patch_selection(&self.db, id, params, false)
     }
 
     fn resume_edit(&self, params: ResumeEditParams) -> Result<Value> {
@@ -766,6 +743,16 @@ impl App {
 
         self.db.with_immediate_tx(|| {
             let mut sel = self.db.get_selection(selection_id)?;
+            let resolved;
+            let target = if matches!(field, "text" | "name" | "hidden" | "unhide")
+                && crate::BulletRef::entity_id_of(target).is_some()
+                && !(field == "unhide" && sel.presentation.hidden.iter().any(|id| id == target))
+            {
+                resolved = self.db.resolve_bullet_id(target)?;
+                resolved.as_str()
+            } else {
+                target
+            };
             let prior = sel.clone();
             match scope {
                 "once" => {
@@ -933,7 +920,10 @@ fn apply_once_edit(
         }
         // Manual print order within a section; `[]` restores the default order.
         "bullet_order" => {
-            sel.presentation.bullet_order = id_list_value(value, text, field)?;
+            sel.presentation.bullet_order = id_list_value(value, text, field)?
+                .iter()
+                .map(|id| db.resolve_bullet_id(id))
+                .collect::<Result<_>>()?;
         }
         "entity_order" => {
             sel.presentation.entity_order = id_list_value(value, text, field)?;
@@ -946,25 +936,15 @@ fn apply_once_edit(
         "unhide" => {
             sel.presentation.hidden.retain(|h| h != target);
         }
-        // Per-resume field override; `target` is `{entity_id}/{field}` (e.g.
-        // `education/bs/graduation`). Blank text is allowed and blanks the field on this resume.
-        "field_override" => {
-            let value = text
-                .ok_or_else(|| Error::InvalidParams("missing value for field_override".into()))?;
-            let supported = target.rsplit_once('/').is_some_and(|(id, field)| {
-                EntityKind::Education.id_matches(id) && field == "graduation"
-            });
-            if !supported {
-                return Err(Error::InvalidParams(format!(
-                    "field_override target must be `education/<id>/graduation`, got {target}"
-                )));
-            }
-            sel.presentation
-                .fields
-                .insert(target.to_string(), value.trim().to_string());
-        }
-        "clear_field_override" => {
-            sel.presentation.fields.remove(target);
+        "field_override" | "clear_field_override" => {
+            let value = if field == "field_override" {
+                Some(text.ok_or_else(|| {
+                    Error::InvalidParams("missing value for field_override".into())
+                })?)
+            } else {
+                None
+            };
+            crate::presentation::set_education_override(&mut sel.presentation, target, value)?;
         }
         "name" => {
             // One-time display name for skill/entity
@@ -980,11 +960,9 @@ fn apply_once_edit(
 
 /// An id list from `value` (JSON array) or `text` (JSON array string).
 fn id_list_value(value: Option<&Value>, text: Option<&str>, field: &str) -> Result<Vec<String>> {
-    if let Some(arr) = value.and_then(|v| v.as_array()) {
-        return Ok(arr
-            .iter()
-            .filter_map(|v| v.as_str().map(|s| s.to_string()))
-            .collect());
+    if let Some(array) = value.filter(|v| v.is_array()) {
+        return serde_json::from_value(array.clone())
+            .map_err(|e| Error::InvalidParams(format!("{field}: {e}")));
     }
     let t = text.ok_or_else(|| Error::InvalidParams(format!("missing {field} value")))?;
     serde_json::from_str(t).map_err(|e| Error::InvalidParams(format!("{field}: {e}")))

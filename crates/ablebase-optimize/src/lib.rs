@@ -3,10 +3,11 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+use ablebase_core::command::FillStrategy;
 use ablebase_core::models::{
     Density, Included, LibrarySettings, PaperSize, ResumeFileKind, ScoreResult, Selection, Skill,
 };
-use ablebase_core::presentation::resolve_skill_heading;
+use ablebase_core::validate::{RuleContext, SkillGate};
 use ablebase_core::{Db, Error, Result};
 use thiserror::Error;
 
@@ -23,6 +24,127 @@ pub const COST_CERTIFICATION: f32 = 3.0;
 pub const COST_AWARD: f32 = 3.0;
 pub const COST_PUBLICATION: f32 = 3.0;
 pub const COST_CLASS: f32 = 2.0;
+
+fn bullet_cost(len: usize) -> f32 {
+    match len {
+        171.. => 10.,
+        86.. => 7.,
+        _ => COST_BULLET,
+    }
+}
+
+fn page_budget(pages: f32, scale: f32) -> f32 {
+    pages
+        * UNITS_PER_PAGE
+        * if scale.is_finite() && scale > 0. {
+            scale
+        } else {
+            1.
+        }
+}
+
+/// Estimate the final visible choices, after any trimming, overrides or refill.
+/// The PDF oracle remains authoritative for actual page count.
+fn selection_units(sel: &Selection, records: &[ablebase_core::builder::Record]) -> f32 {
+    use ablebase_core::{BulletRef, EntityKind};
+    let p = &sel.presentation;
+    let visible = ablebase_core::builder::visible_ids(records, p);
+    let costs: HashMap<_, _> = records
+        .iter()
+        .flat_map(|r| &r.bullets)
+        .filter(|b| visible.contains(b.id.as_str()))
+        .map(|b| {
+            (
+                b.id.as_str(),
+                bullet_cost(ablebase_core::presentation::resolve_text(p, &b.id, &b.text).len()),
+            )
+        })
+        .collect();
+    let line = |id: &str| match EntityKind::from_id(id) {
+        Some(EntityKind::Class) => COST_CLASS,
+        Some(EntityKind::Award) => COST_AWARD,
+        Some(EntityKind::Certification) => COST_CERTIFICATION,
+        Some(EntityKind::Publication) => COST_PUBLICATION,
+        _ => COST_ENTITY_HEADER,
+    };
+    let mut used = COST_HEADER;
+    if let Some(outline) = &p.outline {
+        for section in outline.sections.iter().filter(|s| !s.hidden) {
+            let mut subtotal = 0.;
+            let mut parents = HashSet::new();
+            let mut skills = 0;
+            for place in &section.placements {
+                let id = place.source.as_str();
+                if !visible.contains(id) {
+                    continue;
+                }
+                if let Some(parent) = BulletRef::entity_id_of(id) {
+                    if !section.hide_source && parents.insert(parent) {
+                        subtotal += line(parent);
+                    }
+                    subtotal += costs[id];
+                } else {
+                    if EntityKind::Skill.id_matches(id) {
+                        skills += 1;
+                    } else {
+                        subtotal += line(id);
+                    }
+                    subtotal += place
+                        .bullets
+                        .iter()
+                        .filter_map(|b| costs.get(b.as_str()))
+                        .sum::<f32>();
+                }
+            }
+            subtotal += skill_cost(skills);
+            if subtotal > 0. {
+                used += COST_SECTION + subtotal;
+            }
+        }
+        return used;
+    }
+    let mut sections = HashSet::new();
+    let mut parents = HashSet::new();
+    for id in &sel.included.bullets {
+        if let (Some(cost), Some(parent)) = (costs.get(id.as_str()), BulletRef::entity_id_of(id)) {
+            used += cost;
+            parents.insert(parent);
+        }
+    }
+    for id in &sel.included.entities {
+        if visible.contains(id.as_str())
+            && !EntityKind::from_id(id).is_some_and(|k| k.requires_included_bullets())
+        {
+            parents.insert(id.as_str());
+        }
+    }
+    for id in parents {
+        sections.insert(
+            EntityKind::from_id(id)
+                .and_then(EntityKind::section)
+                .unwrap_or("custom"),
+        );
+        used += line(id);
+    }
+    let skills = sel
+        .included
+        .skills
+        .iter()
+        .filter(|id| visible.contains(id.as_str()))
+        .count();
+    if skills > 0 {
+        sections.insert("skills");
+    }
+    used + COST_SECTION * sections.len() as f32 + skill_cost(skills)
+}
+
+fn skill_cost(n: usize) -> f32 {
+    if n == 0 {
+        0.
+    } else {
+        COST_SKILLS + COST_SKILL_CHIP * (n - 1) as f32
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum PackError {
@@ -369,6 +491,80 @@ fn order_bullets_by_utility(
     ordered
 }
 
+/// All automatic adds use the same heading counts, duplicate groups, evidence
+/// rules and overall cap. Only charge a skill when the candidate is accepted.
+struct SkillCapacity<'a> {
+    rules: &'a RuleContext,
+    terms: &'a [String],
+    max: Option<usize>,
+    count: usize,
+    headings: HashMap<&'a str, usize>,
+    selected: Vec<&'a Skill>,
+}
+
+impl<'a> SkillCapacity<'a> {
+    fn new(rules: &'a RuleContext, terms: &'a [String], pages: f32) -> Self {
+        let (_, max) = ablebase_core::presentation::skill_section_bounds_from_prefs(
+            &rules.presentation_prefs,
+            pages,
+        );
+        Self {
+            rules,
+            terms,
+            max,
+            count: 0,
+            headings: HashMap::new(),
+            selected: Vec::new(),
+        }
+    }
+    fn for_selection(rules: &'a RuleContext, terms: &'a [String], sel: &Selection) -> Self {
+        let mut capacity = Self::new(rules, terms, sel.page_target);
+        for id in &sel.included.skills {
+            if !sel.presentation.hidden.contains(id)
+                && rules.skill_details.get(id).is_some_and(|s| !s.exclude)
+            {
+                capacity.add(id);
+            }
+        }
+        capacity
+    }
+    fn heading(&self, id: &str) -> &'a str {
+        self.rules
+            .skill_headings
+            .get(id)
+            .map(String::as_str)
+            .unwrap_or("Other")
+    }
+    fn check(&self, id: &str, pinned: bool) -> SkillGate {
+        if self
+            .rules
+            .skill_details
+            .get(id)
+            .is_some_and(|skill| skill.exclude)
+        {
+            return SkillGate::Reject("excluded");
+        }
+        if !pinned && self.max.is_some_and(|cap| self.count >= cap) {
+            return SkillGate::Reject("skill_section_cap");
+        }
+        let count = self
+            .headings
+            .get(self.heading(id))
+            .copied()
+            .unwrap_or_default();
+        self.rules
+            .gate_skill(id, &self.selected, count, self.terms, pinned)
+    }
+    fn add(&mut self, id: &str) {
+        let heading = self.heading(id);
+        *self.headings.entry(heading).or_default() += 1;
+        self.count += 1;
+        if let Some(obj) = self.rules.skill_details.get(id) {
+            self.selected.push(obj);
+        }
+    }
+}
+
 pub fn pack_greedy(mut input: PackInput) -> Result<PackOutput> {
     // Ensure explicitly pinned items remain packable even if zero-lexical ML filtering removed them from ScoreResult maps.
     for id in &input.pinned {
@@ -381,12 +577,7 @@ pub fn pack_greedy(mut input: PackInput) -> Result<PackOutput> {
         }
     }
     let pinned_set: HashSet<String> = input.pinned.iter().cloned().collect();
-    let scale = if input.layout_scale > 0.0 && input.layout_scale.is_finite() {
-        input.layout_scale
-    } else {
-        1.0
-    };
-    let budget = input.page_target * UNITS_PER_PAGE * scale;
+    let budget = page_budget(input.page_target, input.layout_scale);
     let mut used = COST_HEADER;
     let section_order = if input.section_order.is_empty() {
         ablebase_core::presentation::default_section_order()
@@ -434,11 +625,10 @@ pub fn pack_greedy(mut input: PackInput) -> Result<PackOutput> {
     }
 
     // Reserve room for a skills block so bullets cannot consume the whole page.
-    let (min_skill_reserve, max_skills) =
-        ablebase_core::presentation::skill_section_bounds_from_prefs(
-            &input.rule_ctx.presentation_prefs,
-            input.page_target,
-        );
+    let (min_skill_reserve, _) = ablebase_core::presentation::skill_section_bounds_from_prefs(
+        &input.rule_ctx.presentation_prefs,
+        input.page_target,
+    );
     let scored_skills = input
         .scores
         .skill_scores
@@ -458,7 +648,7 @@ pub fn pack_greedy(mut input: PackInput) -> Result<PackOutput> {
     } else {
         let chips = scored_skills.min(min_skill_reserve);
         // First skill pays section + skills block; extras are chips.
-        COST_SECTION + COST_SKILLS + COST_SKILL_CHIP * chips.saturating_sub(1) as f32
+        COST_SECTION + skill_cost(chips)
     };
     let bullet_budget = (budget - skill_reserve).max(used);
 
@@ -520,12 +710,7 @@ pub fn pack_greedy(mut input: PackInput) -> Result<PackOutput> {
                 }
             });
 
-        let b_len = input.bullet_lengths.get(&bref).copied();
-        let b_cost = match b_len {
-            Some(l) if l > 170 => 10.0,
-            Some(l) if l > 85 => 7.0,
-            _ => COST_BULLET,
-        };
+        let b_cost = bullet_cost(input.bullet_lengths.get(&bref).copied().unwrap_or_default());
         let mut cost = b_cost;
         if !sections_opened.contains(section) {
             cost += COST_SECTION;
@@ -585,12 +770,9 @@ pub fn pack_greedy(mut input: PackInput) -> Result<PackOutput> {
     struct SkillPackState<'a, 'b> {
         input: &'a PackInput,
         budget: f32,
-        max_skills: Option<usize>,
+        capacity: SkillCapacity<'a>,
         used: &'b mut f32,
-        skills_section: &'b mut bool,
-        heading_counts: &'b mut HashMap<String, usize>,
         included_skills: &'b mut Vec<String>,
-        included_skill_objs: &'b mut Vec<&'a Skill>,
         dropped: &'b mut Vec<DroppedItem>,
     }
 
@@ -611,60 +793,23 @@ pub fn pack_greedy(mut input: PackInput) -> Result<PackOutput> {
             });
             return false;
         }
-        let heading = state
-            .input
-            .rule_ctx
-            .skill_headings
-            .get(&sid)
-            .cloned()
-            .unwrap_or_else(|| "Other".into());
-        let heading_count = state.heading_counts.get(&heading).copied().unwrap_or(0);
-        if !pinned
-            && state
-                .max_skills
-                .is_some_and(|cap| state.included_skills.len() >= cap)
-        {
+        if let SkillGate::Reject(reason) = state.capacity.check(&sid, pinned) {
             if !fill {
                 state.dropped.push(DroppedItem {
                     id: sid,
-                    reason: "skill_section_cap".into(),
+                    reason: reason.into(),
                 });
             }
             return false;
         }
-        match state.input.rule_ctx.gate_skill(
-            &sid,
-            state.included_skill_objs,
-            heading_count,
-            &state.input.scores.matched_terms,
-            pinned,
-        ) {
-            ablebase_core::validate::SkillGate::Allow => {}
-            ablebase_core::validate::SkillGate::Reject(reason) => {
-                if !fill {
-                    state.dropped.push(DroppedItem {
-                        id: sid,
-                        reason: reason.into(),
-                    });
-                }
-                return false;
-            }
-        }
-        let mut cost = COST_SKILL_CHIP;
-        if !*state.skills_section {
-            cost = COST_SECTION + COST_SKILLS;
-        }
+        let cost = if state.included_skills.is_empty() {
+            COST_SECTION + COST_SKILLS
+        } else {
+            COST_SKILL_CHIP
+        };
         if *state.used + cost <= state.budget || pinned {
-            if !*state.skills_section {
-                *state.skills_section = true;
-                *state.used += COST_SECTION + COST_SKILLS;
-            } else {
-                *state.used += COST_SKILL_CHIP;
-            }
-            *state.heading_counts.entry(heading).or_insert(0) += 1;
-            if let Some(obj) = state.input.rule_ctx.skill_details.get(&sid) {
-                state.included_skill_objs.push(obj);
-            }
+            *state.used += cost;
+            state.capacity.add(&sid);
             if fill {
                 state.dropped.retain(|d| d.id != sid);
             }
@@ -681,19 +826,17 @@ pub fn pack_greedy(mut input: PackInput) -> Result<PackOutput> {
         }
     }
 
-    let mut skills_section = false;
-    let mut heading_counts: HashMap<String, usize> = HashMap::new();
-    let mut included_skill_objs: Vec<&Skill> = Vec::new();
     {
         let mut skill_state = SkillPackState {
             input: &input,
             budget,
-            max_skills,
+            capacity: SkillCapacity::new(
+                &input.rule_ctx,
+                &input.scores.matched_terms,
+                input.page_target,
+            ),
             used: &mut used,
-            skills_section: &mut skills_section,
-            heading_counts: &mut heading_counts,
             included_skills: &mut included.skills,
-            included_skill_objs: &mut included_skill_objs,
             dropped: &mut dropped,
         };
         for (sid, score) in &skills {
@@ -832,6 +975,11 @@ pub fn pack_job(
 
 #[derive(Debug, Clone, Default)]
 pub struct PackOptions {
+    pub fresh: bool,
+    pub fill_strategy: FillStrategy,
+    pub exclude_tags: Vec<String>,
+    pub max_projects: Option<usize>,
+    pub refill: bool,
     pub starter: Option<String>,
     pub strict_fit: bool,
     pub general_skills: bool,
@@ -918,6 +1066,19 @@ where
 {
     let mut settings = db.get_settings()?;
     let job = db.get_job(job_id)?;
+    let id = selection_id
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("selection/{job_id}"));
+    let existing = match db.effective_selection(&id) {
+        Ok(selection) => Some(selection),
+        Err(Error::NotFound(_)) => None,
+        Err(error) => return Err(error),
+    };
+    if !options.fresh && existing.as_ref().is_some_and(|sel| sel.job_id != job_id) {
+        return Err(Error::InvalidParams(
+            "This draft belongs to a different job. Use a new selection ID or --fresh and confirm skills for the new job.".into()
+        ));
+    }
     let confirmed_skills = ablebase_core::matching::resolve_confirmed_skills(
         db,
         job_id,
@@ -928,14 +1089,6 @@ where
         ablebase_core::scoring::score_job_confirmed(db, job_id, confirmed_skills.as_deref())?;
     scores.confirmed_none = confirmed_skills.as_ref().is_some_and(Vec::is_empty);
     let (bullet_lengths, bullet_meta) = build_bullet_inputs(db, &scores);
-    let id = selection_id
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("selection/{job_id}"));
-    let existing = match db.get_selection(&id) {
-        Ok(selection) => Some(selection),
-        Err(Error::NotFound(_)) => None,
-        Err(error) => return Err(error),
-    };
     let mut presentation = existing
         .as_ref()
         .map(|selection| selection.presentation.clone())
@@ -953,23 +1106,48 @@ where
         // apply during packing, but remaining violations don't fail `pack`.
         presentation.enforce_rules = Some(false);
     }
+    if options.fresh && options.refill {
+        return Err(Error::InvalidParams("choose either fresh or refill".into()));
+    }
+    let keep = existing.as_ref().filter(|_| !options.fresh);
+    let refill = keep.is_some() && options.refill && options.fill_strategy != FillStrategy::None;
     if let Some(name) = &options.starter {
-        let (outline, _) = ablebase_core::builder::resolve_starter(db, name)?;
-        presentation.outline = Some(outline);
+        if keep.is_none() {
+            if presentation.outline.as_ref().is_some_and(|o| {
+                o.sections
+                    .iter()
+                    .any(|s| s.placements.iter().any(|p| p.manual))
+            }) {
+                return Err(Error::InvalidParams("Changing starters would replace manual placements. Omit starter or use a new selection ID.".into()));
+            }
+            presentation.outline = Some(ablebase_core::builder::resolve_starter(db, name)?.0);
+        }
     }
     if let Some(o) = &mut presentation.outline {
-        o.filling = true;
-        o.general_skills = options.general_skills;
+        o.filling = keep.is_none() || refill;
+        o.refilling = refill;
+        if keep.is_none() {
+            o.general_skills = options.general_skills;
+        }
         o.unlimited = page_target == 0.0;
         if o.unlimited {
             settings.presentation.max_skills = None;
         }
     }
     let rule_ctx = ablebase_core::validate::RuleContext::load(db, &settings, &presentation)?;
-    // Filter before both packing and measured headroom fill. Rules on an
-    // entry apply equally to its children, including standalone bullets.
     let records = db.records()?;
-    let eligible: HashSet<_> = records
+    let retained: HashSet<&str> = keep
+        .into_iter()
+        .flat_map(|s| {
+            s.included.entities.iter().map(String::as_str).chain(
+                s.included
+                    .bullets
+                    .iter()
+                    .filter_map(|id| ablebase_core::BulletRef::entity_id_of(id)),
+            )
+        })
+        .collect();
+    let mut eligible: HashSet<_> = records
         .iter()
         .filter(|r| {
             let pinned = presentation.pinned_entities.contains(&r.id);
@@ -977,8 +1155,14 @@ where
                 .bullets
                 .iter()
                 .any(|b| !b.exclude && presentation.pinned_bullets.contains(&b.id));
-            !r.excluded()
-                && !presentation.hidden.contains(&r.id)
+            r.visible(&presentation)
+                && (pinned
+                    || has_pinned_bullet
+                    || !options.exclude_tags.iter().any(|tag| {
+                        r.data["tags"]
+                            .as_array()
+                            .is_some_and(|tags| tags.iter().any(|t| t.as_str() == Some(tag)))
+                    }))
                 && rule_ctx.is_class_allowed(&r.id, pinned)
                 && (pinned
                     || has_pinned_bullet
@@ -989,6 +1173,43 @@ where
         })
         .map(|r| r.id.as_str())
         .collect();
+    if let Some(limit) = options.max_projects.filter(|_| keep.is_none() || refill) {
+        // Restrict the candidate set once, before greedy packing and measured fill.
+        let mut projects = Vec::new();
+        for r in records.iter().filter(|r| {
+            r.preset == "project"
+                && (eligible.contains(r.id.as_str())
+                    || (retained.contains(r.id.as_str())
+                        && !r.excluded()
+                        && !presentation.hidden.contains(&r.id)))
+        }) {
+            let mut pinned =
+                presentation.pinned_entities.contains(&r.id) || retained.contains(r.id.as_str());
+            let mut best = 0.0_f32;
+            for b in r
+                .bullets
+                .iter()
+                .filter(|b| !b.exclude && !presentation.hidden.contains(&b.id))
+            {
+                pinned |= presentation.pinned_bullets.contains(&b.id);
+                best = best.max(scores.bullet_scores.get(&b.id).copied().unwrap_or_default());
+            }
+            projects.push((r.id.as_str(), pinned, best));
+        }
+        projects.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| b.2.total_cmp(&a.2))
+                .then_with(|| a.0.cmp(b.0))
+        });
+        for (id, pinned, _) in projects.into_iter().skip(limit) {
+            if pinned {
+                return Err(Error::InvalidParams(
+                    "max_projects is smaller than the number of protected projects".into(),
+                ));
+            }
+            eligible.remove(id);
+        }
+    }
     scores
         .entity_scores
         .retain(|id, _| eligible.contains(id.as_str()));
@@ -1021,8 +1242,20 @@ where
             scores.bullet_scores.entry(id.clone()).or_insert(0.0);
         }
     }
-    let mut pinned = presentation.pinned_bullets.clone();
-    pinned.extend(presentation.pinned_entities.clone());
+    // pack_greedy restores zero-score pins, so never pass it excluded pins.
+    let mut pinned: Vec<_> = presentation
+        .pinned_bullets
+        .iter()
+        .filter(|id| scores.bullet_scores.contains_key(*id))
+        .cloned()
+        .collect();
+    pinned.extend(
+        presentation
+            .pinned_entities
+            .iter()
+            .filter(|id| eligible.contains(id.as_str()))
+            .cloned(),
+    );
 
     let tailored_confirmed_only = ablebase_core::matching::confirmed_skill_filter(
         options.general_skills || ablebase_core::matching::is_general_job(&job),
@@ -1030,24 +1263,51 @@ where
         confirmed_skills.as_deref(),
     );
 
-    let mut output = pack_greedy(PackInput {
-        page_target: if page_target == 0.0 {
-            10000.0
-        } else {
-            page_target
-        },
-        scores: scores.clone(),
-        pinned,
-        bullet_lengths,
-        bullet_meta: bullet_meta.clone(),
-        layout_scale: layout_budget_scale(
-            presentation.density.unwrap_or(settings.render.density),
-            settings.render.paper_size,
-        ),
-        section_order: settings.presentation.section_order.clone(),
-        rule_ctx: rule_ctx.clone(),
-        confirmed_skills: tailored_confirmed_only,
-    })?;
+    let scale = layout_budget_scale(
+        presentation.density.unwrap_or(settings.render.density),
+        settings.render.paper_size,
+    );
+    let mut output = if keep.is_none() || refill {
+        pack_greedy(PackInput {
+            page_target: if page_target == 0.0 {
+                10000.0
+            } else {
+                page_target
+            },
+            scores: scores.clone(),
+            pinned,
+            bullet_lengths,
+            bullet_meta: bullet_meta.clone(),
+            layout_scale: scale,
+            section_order: settings.presentation.section_order.clone(),
+            rule_ctx: rule_ctx.clone(),
+            confirmed_skills: tailored_confirmed_only,
+        })?
+    } else {
+        // A measurement has no new automatic allocation or dropped evidence.
+        PackOutput {
+            included: Included::default(),
+            used_units: COST_HEADER,
+            budget_units: page_budget(page_target, scale),
+            dropped: vec![],
+            omitted_required_skills: vec![],
+            warnings: vec![],
+            calibration_version: CALIBRATION_VERSION.into(),
+        }
+    };
+    if keep.is_some() && options.starter.is_some() {
+        output
+            .warnings
+            .push("Kept the saved layout. Use a fresh build to change starters.".into());
+    }
+    if keep.is_some()
+        && !refill
+        && (options.max_projects.is_some() || !options.exclude_tags.is_empty())
+    {
+        output.warnings.push(
+            "Kept the saved picks. Selection limits apply to new automatic choices only.".into(),
+        );
+    }
     output
         .warnings
         .splice(0..0, scores.warnings.iter().cloned());
@@ -1066,8 +1326,19 @@ where
                 .and_then(|selection| selection.label.clone())
         }),
         page_target,
-        included: output.included.clone(),
-        score_snapshot: Some(serde_json::to_value(&scores).unwrap_or_default()),
+        included: keep
+            .map(|s| s.included.clone())
+            .unwrap_or_else(|| output.included.clone()),
+        score_snapshot: match keep {
+            Some(previous)
+                if !refill
+                    && previous.job_id == job_id
+                    && previous.confirmed_skills == confirmed_skills =>
+            {
+                previous.score_snapshot.clone()
+            }
+            _ => Some(serde_json::to_value(&scores)?),
+        },
         presentation,
         confirmed_skills,
         created_at,
@@ -1078,54 +1349,101 @@ where
         other => other,
     })?;
 
-    let fit = if let Some(build_oracle) = make_oracle {
-        if page_target == 0.0 || sel.presentation.file_kind == Some(ResumeFileKind::Docx) {
-            None
-        } else {
-            let oracle = build_oracle(&settings, &sel)?;
-            let general_job =
-                options.general_skills || ablebase_core::matching::is_general_job(&job);
-            let (report, _) = fit_selection_inner(
-                db,
-                &mut sel,
-                &scores,
-                &settings,
-                &rule_ctx,
-                general_job,
-                &bullet_meta,
-                &oracle,
+    let oracle = if page_target > 0. && sel.presentation.file_kind != Some(ResumeFileKind::Docx) {
+        make_oracle
+            .map(|build| build(&settings, &sel))
+            .transpose()?
+    } else {
+        None
+    };
+    let fit = if keep.is_some() {
+        let mut added = Vec::new();
+        let mut current = oracle
+            .as_ref()
+            .map(|o| o.measure(&sel.included))
+            .transpose()?;
+        if refill {
+            let capacity = SkillCapacity::for_selection(&rule_ctx, &scores.matched_terms, &sel);
+            added = refill_saved(
+                &mut sel.included,
+                capacity,
+                &output.included,
+                options.fill_strategy,
+                oracle.as_ref().map(|o| o as &dyn PageOracle),
+                page_target.ceil() as usize,
+                &mut current,
             )?;
-            if !report.added.is_empty() {
-                let added_set: HashSet<&str> = report.added.iter().map(String::as_str).collect();
-                output
-                    .dropped
-                    .retain(|d| !added_set.contains(d.id.as_str()));
-            }
-            for trimmed_id in &report.trimmed {
-                if !output.dropped.iter().any(|d| d.id == *trimmed_id) {
-                    output.dropped.push(DroppedItem {
-                        id: trimmed_id.clone(),
-                        reason: "over_budget".into(),
-                    });
-                }
-            }
-            output.included = sel.included.clone();
-            Some(report)
         }
+        if current
+            .as_ref()
+            .is_some_and(|doc| doc.page_count > page_target.ceil() as usize)
+        {
+            output.warnings.push(
+                "Saved choices exceed the page target. Preview resume.refit or edit the draft."
+                    .into(),
+            );
+        }
+        output.included = sel.included.clone();
+        output.dropped.retain(|d| {
+            !sel.included.entities.contains(&d.id)
+                && !sel.included.bullets.contains(&d.id)
+                && !sel.included.skills.contains(&d.id)
+        });
+        current.map(|doc| FitReport {
+            page_count: doc.page_count,
+            overflow_pages: doc.page_count.saturating_sub(page_target.ceil() as usize),
+            fill_ratio: doc.fill_ratio,
+            trimmed: vec![],
+            added,
+        })
+    } else if let Some(oracle) = oracle {
+        let general_job = options.general_skills || ablebase_core::matching::is_general_job(&job);
+        let (report, _) = fit_selection_inner(
+            db,
+            &mut sel,
+            &scores,
+            &rule_ctx,
+            general_job,
+            &bullet_meta,
+            &oracle,
+            options.fill_strategy,
+        )?;
+        if !report.added.is_empty() {
+            let added_set: HashSet<&str> = report.added.iter().map(String::as_str).collect();
+            output
+                .dropped
+                .retain(|d| !added_set.contains(d.id.as_str()));
+        }
+        for trimmed_id in &report.trimmed {
+            if !output.dropped.iter().any(|d| d.id == *trimmed_id) {
+                output.dropped.push(DroppedItem {
+                    id: trimmed_id.clone(),
+                    reason: "over_budget".into(),
+                });
+            }
+        }
+        output.included = sel.included.clone();
+        Some(report)
     } else {
         None
     };
 
-    if let Some(mut outline) = sel.presentation.outline.take() {
+    if sel.presentation.outline.as_ref().is_some_and(|o| o.filling) {
+        let mut outline = sel.presentation.outline.take().unwrap();
         outline.fill(db, &sel.included, &sel.presentation)?;
         outline.filling = false;
+        outline.refilling = false;
         output
             .warnings
             .extend(ablebase_core::builder::sync(db, &mut sel, &outline)?);
         output.included = sel.included.clone();
         sel.presentation.outline = Some(outline);
+    }
+    if refill || sel.presentation.outline.is_some() {
         rule_ctx.require_ok(db, &sel)?;
     }
+    output.used_units = selection_units(&sel, &records);
+    output.budget_units = page_budget(page_target, scale);
     ablebase_core::builder::save_draft(db, &mut sel, existing.as_ref())?;
 
     Ok(PackAndFitOutput {
@@ -1135,6 +1453,79 @@ where
         scores,
         rule_ctx,
     })
+}
+
+fn prefer_existing(bullets: &mut [String], saved: &Included, strategy: FillStrategy) {
+    if strategy == FillStrategy::ExistingEntriesFirst {
+        bullets.sort_by_key(|id| {
+            !ablebase_core::BulletRef::entity_id_of(id).is_some_and(|parent| {
+                saved.entities.iter().any(|e| e == parent)
+                    || saved
+                        .bullets
+                        .iter()
+                        .any(|b| ablebase_core::BulletRef::entity_id_of(b) == Some(parent))
+            })
+        });
+    }
+}
+
+/// Fit only additions. Never pass the saved selection to the automatic trimmer.
+fn refill_saved(
+    saved: &mut Included,
+    mut capacity: SkillCapacity<'_>,
+    ranked: &Included,
+    strategy: FillStrategy,
+    oracle: Option<&dyn PageOracle>,
+    pages: usize,
+    current: &mut Option<PageMetrics>,
+) -> Result<Vec<String>> {
+    let mut bullets = ranked.bullets.clone();
+    prefer_existing(&mut bullets, saved, strategy);
+    let mut added = Vec::new();
+    let mut attempts = 0;
+    for id in bullets.iter().chain(&ranked.entities).chain(&ranked.skills) {
+        if saved.bullets.contains(id) || saved.entities.contains(id) || saved.skills.contains(id) {
+            continue;
+        }
+        let mut candidate = saved.clone();
+        if let Some(parent) = ablebase_core::BulletRef::entity_id_of(id) {
+            candidate.bullets.push(id.clone());
+            if !candidate.entities.iter().any(|e| e == parent) {
+                candidate.entities.push(parent.to_owned());
+            }
+        } else if ranked.skills.contains(id) {
+            if capacity.check(id, false) != SkillGate::Allow {
+                continue;
+            }
+            candidate.skills.push(id.clone());
+        } else {
+            if ranked
+                .bullets
+                .iter()
+                .any(|b| ablebase_core::BulletRef::entity_id_of(b) == Some(id))
+            {
+                continue;
+            }
+            candidate.entities.push(id.clone());
+        }
+        if let Some(oracle) = oracle {
+            if attempts >= 12 {
+                break;
+            }
+            attempts += 1;
+            let doc = oracle.measure(&candidate)?;
+            if doc.page_count > pages {
+                continue;
+            }
+            *current = Some(doc);
+        }
+        if candidate.skills.len() > saved.skills.len() {
+            capacity.add(id);
+        }
+        *saved = candidate;
+        added.push(id.clone());
+    }
+    Ok(added)
 }
 
 /// Binary-search trim non-pinned bullets using `oracle` while pruning orphaned entities.
@@ -1228,11 +1619,11 @@ pub fn fit_selection_with_oracle(
         db,
         &mut sel,
         scores,
-        &settings,
         &rule_ctx,
         general_job,
         &bullet_meta,
         oracle,
+        FillStrategy::Ranked,
     )?;
     if changed {
         db.upsert_selection(sel)?;
@@ -1245,11 +1636,11 @@ fn fit_selection_inner(
     db: &Db,
     sel: &mut Selection,
     scores: &ScoreResult,
-    settings: &LibrarySettings,
     rule_ctx: &ablebase_core::validate::RuleContext,
     general_job: bool,
     bullet_meta: &BulletMeta,
     oracle: &dyn PageOracle,
+    fill_strategy: FillStrategy,
 ) -> Result<(FitReport, bool)> {
     let target_pages = sel.page_target.ceil().max(1.0) as usize;
     let mut doc = oracle.measure(&sel.included)?;
@@ -1334,7 +1725,10 @@ fn fit_selection_inner(
         }
         sel.included = fitted;
         changed = !trimmed.is_empty();
-    } else if doc.page_count <= target_pages && doc.fill_ratio.is_some_and(|r| r < 0.84) {
+    } else if fill_strategy != FillStrategy::None
+        && doc.page_count <= target_pages
+        && doc.fill_ratio.is_some_and(|r| r < 0.84)
+    {
         // Headroom fill: add ranked remaining eligible bullets, then eligible rule-compliant skills.
         let existing_bullets: HashSet<String> = sel.included.bullets.iter().cloned().collect();
         let existing_skills: HashSet<String> = sel.included.skills.iter().cloned().collect();
@@ -1367,16 +1761,17 @@ fn fit_selection_inner(
             })
             .map(|(id, s)| (id.clone(), *s))
             .collect();
-        let candidate_bullets: Vec<String> = order_bullets_by_utility(
+        let mut candidate_bullets: Vec<String> = order_bullets_by_utility(
             extra_bullets,
             &sel.presentation.pinned_bullets,
             &sel.included.bullets,
             bullet_meta,
         )
         .into_iter()
-        .take(12)
         .map(|(id, _)| id)
         .collect();
+        prefer_existing(&mut candidate_bullets, &sel.included, fill_strategy);
+        candidate_bullets.truncate(12);
 
         let push_bullet = |base: &Included, bref: &str| -> Included {
             let mut next = base.clone();
@@ -1447,16 +1842,7 @@ fn fit_selection_inner(
         }
 
         // Fill remaining space with skill chips independently of bullet overflows, obeying all rules.
-        let mut skill_heading_counts: HashMap<String, usize> = HashMap::new();
-        let mut existing_skill_objs = Vec::new();
-        for sid in &sel.included.skills {
-            if let Ok(sk) = db.get_skill(sid) {
-                let h = resolve_skill_heading(&sk, &sel.presentation, &settings.presentation);
-                *skill_heading_counts.entry(h).or_insert(0) += 1;
-                existing_skill_objs.push(sk);
-            }
-        }
-
+        let mut capacity = SkillCapacity::for_selection(rule_ctx, &scores.matched_terms, sel);
         let tailored_confirmed_set = ablebase_core::matching::confirmed_skill_filter(
             general_job,
             scores,
@@ -1482,32 +1868,14 @@ fn fit_selection_inner(
                 .then_with(|| a.0.cmp(&b.0))
         });
 
-        let (_, max_skills) = ablebase_core::presentation::skill_section_bounds_from_prefs(
-            &settings.presentation,
-            sel.page_target,
-        );
         let mut eligible_skills = Vec::new();
         for (sid, _) in extra_skills {
-            if max_skills
-                .is_some_and(|cap| sel.included.skills.len() + eligible_skills.len() >= cap)
+            if !rule_ctx.skill_details.contains_key(&sid)
+                || capacity.check(&sid, false) != SkillGate::Allow
             {
-                break;
-            }
-            let Ok(sk) = db.get_skill(&sid) else {
-                continue;
-            };
-            if sk.exclude {
                 continue;
             }
-            let h = resolve_skill_heading(&sk, &sel.presentation, &settings.presentation);
-            let heading_count = skill_heading_counts.get(&h).copied().unwrap_or(0);
-            let refs: Vec<&Skill> = existing_skill_objs.iter().collect();
-            match rule_ctx.gate_skill(&sid, &refs, heading_count, &scores.matched_terms, false) {
-                ablebase_core::validate::SkillGate::Allow => {}
-                _ => continue,
-            }
-            *skill_heading_counts.entry(h).or_insert(0) += 1;
-            existing_skill_objs.push(sk);
+            capacity.add(&sid);
             eligible_skills.push(sid);
         }
 
@@ -2564,4 +2932,24 @@ mod tests {
         assert!(out.included.entities.contains(&"awards/top".to_string()));
         assert!(out.included.entities.contains(&"education/bs".to_string()));
     }
+}
+
+#[test]
+fn optional_existing_first_preserves_rank_within_each_group() {
+    let included = Included {
+        entities: vec!["projects/prior".into()],
+        ..Default::default()
+    };
+    let mut bullets = vec![
+        "projects/new:0".to_string(),
+        "projects/prior:1".into(),
+        "projects/prior:0".into(),
+    ];
+    prefer_existing(&mut bullets, &included, FillStrategy::Ranked);
+    assert_eq!(bullets[0], "projects/new:0");
+    prefer_existing(&mut bullets, &included, FillStrategy::ExistingEntriesFirst);
+    assert_eq!(
+        bullets,
+        ["projects/prior:1", "projects/prior:0", "projects/new:0"]
+    );
 }

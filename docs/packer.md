@@ -1,5 +1,7 @@
 # Packer & Page Budget (`ablebase-optimize`)
 
+These generation rules apply to new drafts and explicit `--fresh` builds. A saved selection keeps its picks and reports overflow. `--refill` measures additions without trimming existing picks. The optional project limit and tag exclusions constrain automatic choices. Skill eligibility and capacity checks include the retained skills. Hidden or unavailable placements keep their identities for restoration and consume no section capacity. See [CLI options](cli.md) for fill strategies.
+
 The builder uses zero pages for unlimited length. The greedy pass estimates cost. PDF fitting measures the actual style and outline. A strict build rejects excess pages inside the transaction. Export never trims a saved draft. See [builder operations](builder.md).
 
 Deterministic greedy page packer using calibrated dimensionless block costs (`units_per_page = 100`). Actual page-count truth comes from Typst PDF output during `render`, avoiding per-candidate Typst recompiles inside the pack loop.
@@ -7,6 +9,8 @@ Deterministic greedy page packer using calibrated dimensionless block costs (`un
 ## Budget & Block Calibration
 
 `budget_units = page_target * units_per_page * layout_scale`
+
+Build reports estimate `used_units` from the final visible entries, bullets and skills. This applies to new builds, remeasurement and refill. For an unlimited draft, `budget_units` is zero and `used_units` still reports the estimated content cost. Use the measured page count and overflow for PDF fit.
 
 - `page_target` defaults to `1.0` (`0.5..=10.0` in DB `settings.pack` or `--pages`).
 - `layout_scale` adjusts budget automatically from selection `presentation.density` (falling back to DB `render.density`: `compact` `1.15`, `standard` `1.0`, `spacious` `0.85`) and DB `render.paper_size` (`us-letter` `1.0`, `a4` `1.03`).

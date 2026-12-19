@@ -119,6 +119,9 @@ pub struct Section {
 pub struct Outline {
     #[serde(skip)]
     pub filling: bool,
+    /// During additive fit the oracle and final composition retain every placement.
+    #[serde(skip)]
+    pub refilling: bool,
     pub style: Style,
     pub sections: Vec<Section>,
     pub unlimited: bool,
@@ -300,6 +303,23 @@ impl Record {
             .unwrap_or("")
             .to_string()
     }
+    pub fn visible(&self, p: &PresentationOverrides) -> bool {
+        !self.excluded() && !p.hidden.contains(&self.id)
+    }
+
+    /// Grouped entries render as text without a separate link block.
+    pub fn grouped(&self, arrangement: &str, place: &Placement) -> bool {
+        (self.preset == "skill" && arrangement.is_empty())
+            || (arrangement == "grouped" && place.bullets.is_empty())
+    }
+
+    pub fn display_links(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        ["url", "github"].into_iter().filter_map(|key| {
+            let url = self.data[key].as_str()?.trim();
+            (url.starts_with("https://") || url.starts_with("http://")).then_some((key, url))
+        })
+    }
+
     pub fn excluded(&self) -> bool {
         self.data["exclude"] == true
     }
@@ -488,6 +508,63 @@ pub fn required<'a>(p: &'a Value, key: &str) -> Result<&'a str> {
         .ok_or_else(|| Error::InvalidParams(format!("{key} is required")))
 }
 impl Section {
+    pub fn arrangement_for<'a>(&'a self, x: &'a Placement) -> &'a str {
+        if x.arrangement.is_empty() {
+            &self.arrangement
+        } else {
+            &x.arrangement
+        }
+    }
+
+    /// The editor and both exporters use the same effective ordering.
+    pub fn apply_order(&mut self, p: &PresentationOverrides) {
+        use crate::presentation::apply_manual_order;
+        apply_manual_order(&mut self.placements, &p.entity_order, |x| &x.source);
+        if !p.bullet_order.is_empty() {
+            // Standalone placements retain their slots relative to other entries.
+            let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+            for (i, place) in self.placements.iter().enumerate() {
+                if let Some((parent, _)) = place.source.split_once(':') {
+                    groups.entry(parent.into()).or_default().push(i);
+                }
+            }
+            for slots in groups.values() {
+                let mut ordered: Vec<_> =
+                    slots.iter().map(|&i| self.placements[i].clone()).collect();
+                apply_manual_order(&mut ordered, &p.bullet_order, |x| &x.source);
+                for (&i, place) in slots.iter().zip(ordered) {
+                    self.placements[i] = place;
+                }
+            }
+        }
+        for placement in &mut self.placements {
+            apply_manual_order(&mut placement.bullets, &p.bullet_order, String::as_str);
+        }
+    }
+
+    /// An explicitly submitted placement order wins over an earlier CLI sort.
+    /// Preserve overrides for other sections and unrelated bullet groups.
+    pub fn reconcile_order(&self, p: &mut PresentationOverrides) {
+        if p.entity_order.is_empty() && p.bullet_order.is_empty() {
+            return;
+        }
+        let mut sorted = self.clone();
+        sorted.apply_order(p);
+        let by_id: HashMap<_, _> = sorted.placements.iter().map(|x| (&x.id, x)).collect();
+        for (old, new) in sorted.placements.iter().zip(&self.placements) {
+            if old.id != new.id {
+                p.entity_order
+                    .retain(|id| !self.placements.iter().any(|x| x.source == *id));
+                if let Some(parent) = crate::BulletRef::entity_id_of(&new.source) {
+                    p.bullet_order
+                        .retain(|id| crate::BulletRef::entity_id_of(id) != Some(parent));
+                }
+            }
+            if by_id[&new.id].bullets != new.bullets {
+                p.bullet_order.retain(|id| !new.bullets.contains(id));
+            }
+        }
+    }
     pub fn accepts(&self, e: &Record, p: &PresentationOverrides) -> bool {
         let tagged = |t: &String| {
             e.data["tags"]
@@ -496,8 +573,7 @@ impl Section {
         };
         !self.hidden
             && !self.manual_only
-            && !e.excluded()
-            && !p.hidden.contains(&e.id)
+            && e.visible(p)
             && (self.sources.contains(&e.preset)
                 || (self.sources.iter().any(|k| k == "bullet") && !e.bullets.is_empty())
                 || (self.sources.iter().any(|k| k == "other") && e.id.starts_with("custom/"))
@@ -508,6 +584,67 @@ impl Section {
             && !self.exclude_tags.iter().any(tagged)
     }
 }
+/// Evidence that can print, including the parent visibility of each bullet.
+pub fn visible_ids<'a>(records: &'a [Record], p: &PresentationOverrides) -> HashSet<&'a str> {
+    records
+        .iter()
+        .filter(|r| r.visible(p))
+        .flat_map(|r| {
+            std::iter::once(r.id.as_str()).chain(
+                r.bullets
+                    .iter()
+                    .filter(|b| !b.exclude && !p.hidden.contains(&b.id))
+                    .map(|b| b.id.as_str()),
+            )
+        })
+        .collect()
+}
+
+/// Keep hidden placements for undo, but only charge the section for visible items.
+#[derive(Default)]
+struct SectionUsage {
+    entries: usize,
+    bullets: usize,
+    by_parent: HashMap<String, usize>,
+}
+impl SectionUsage {
+    fn visible(section: &Section, valid: &HashSet<&str>) -> Self {
+        let mut used = Self::default();
+        for x in &section.placements {
+            if !valid.contains(x.source.as_str()) {
+                continue;
+            }
+            used.entries += 1;
+            if let Some(parent) = crate::BulletRef::entity_id_of(&x.source) {
+                used.add_bullets(parent, 1);
+            } else {
+                used.add_bullets(
+                    &x.source,
+                    x.bullets
+                        .iter()
+                        .filter(|b| valid.contains(b.as_str()))
+                        .count(),
+                );
+            }
+        }
+        used
+    }
+    fn add_bullets(&mut self, parent: &str, n: usize) {
+        self.bullets += n;
+        *self.by_parent.entry(parent.to_owned()).or_default() += n;
+    }
+    fn full(&self, max: Option<usize>) -> bool {
+        max.is_some_and(|n| self.entries >= n)
+    }
+    fn room(&self, parent: &str, per_entry: Option<usize>, total: Option<usize>) -> usize {
+        let current = self.by_parent.get(parent).copied().unwrap_or_default();
+        per_entry
+            .unwrap_or(usize::MAX)
+            .saturating_sub(current)
+            .min(total.unwrap_or(usize::MAX).saturating_sub(self.bullets))
+    }
+}
+
 impl Outline {
     pub fn validate(&mut self) -> Result<()> {
         let s = &self.style;
@@ -571,6 +708,7 @@ impl Outline {
     /// Place automatic candidates once. Manual placements reserve their sources first.
     pub fn fill(&mut self, db: &Db, picks: &Included, p: &PresentationOverrides) -> Result<()> {
         let records = db.records()?;
+        let valid = visible_ids(&records, p);
         let previous: HashMap<_, _> = self
             .sections
             .iter()
@@ -580,7 +718,9 @@ impl Outline {
             .collect();
         let mut taken = HashSet::new();
         for s in &mut self.sections {
-            s.placements.retain(|x| x.manual);
+            if !self.refilling {
+                s.placements.retain(|x| x.manual);
+            }
             for x in &s.placements {
                 taken.insert(x.source.clone());
                 taken.extend(x.bullets.iter().cloned());
@@ -592,11 +732,7 @@ impl Outline {
             if s.hidden || s.manual_only {
                 continue;
             }
-            let mut count = s
-                .placements
-                .iter()
-                .map(|x| x.bullets.len() + usize::from(x.source.contains(':')))
-                .sum::<usize>();
+            let mut used = SectionUsage::visible(s, &valid);
             let mut candidates: Vec<_> = records
                 .iter()
                 .filter(|e| {
@@ -628,20 +764,14 @@ impl Outline {
                 })
             }
             let accepts_bullets = s.sources.iter().any(|k| k == "bullet");
-            let mut per_entry_counts: HashMap<String, usize> = HashMap::new();
-            for x in &s.placements {
-                if let Some(eid) = crate::BulletRef::entity_id_of(&x.source) {
-                    *per_entry_counts.entry(eid.to_string()).or_insert(0) += 1;
-                } else {
-                    *per_entry_counts.entry(x.source.clone()).or_insert(0) += x.bullets.len();
-                }
-            }
             let push_bullet = |placements: &mut Vec<Placement>,
-                               count: &mut usize,
+                               used: &mut SectionUsage,
                                taken: &mut HashSet<String>,
+                               parent: &str,
                                bullet_id: &str| {
                 if taken.insert(bullet_id.to_string()) {
-                    *count += 1;
+                    used.entries += 1;
+                    used.add_bullets(parent, 1);
                     placements.push(previous.get(bullet_id).cloned().unwrap_or_else(|| {
                         Placement {
                             id: new_id(),
@@ -670,10 +800,21 @@ impl Outline {
                         .collect()
                 };
 
+            if self.refilling {
+                for place in &mut s.placements {
+                    let Some(entry) = candidates.iter().find(|e| e.id == place.source) else {
+                        continue;
+                    };
+                    let limit = used.room(&entry.id, s.per_entry, s.max_bullets);
+                    let extra = select_entry_bullets(entry, limit, &taken);
+                    used.add_bullets(&entry.id, extra.len());
+                    taken.extend(extra.iter().cloned());
+                    place.bullets.extend(extra);
+                }
+            }
             if accepts_bullets && s.order == "rank" {
                 for bullet_id in &picks.bullets {
-                    if s.max_bullets.is_some_and(|n| count >= n)
-                        || s.max_entries.is_some_and(|n| s.placements.len() >= n)
+                    if s.max_bullets.is_some_and(|n| used.bullets >= n) || used.full(s.max_entries)
                     {
                         break;
                     }
@@ -686,49 +827,42 @@ impl Outline {
                     }) else {
                         continue;
                     };
-                    let entry_count = per_entry_counts.entry(entry.id.clone()).or_insert(0);
-                    if s.per_entry.is_some_and(|n| *entry_count >= n) {
-                        continue;
+                    if used.room(&entry.id, s.per_entry, s.max_bullets) > 0 {
+                        push_bullet(
+                            &mut s.placements,
+                            &mut used,
+                            &mut taken,
+                            &entry.id,
+                            bullet_id,
+                        );
                     }
-                    *entry_count += 1;
-                    push_bullet(&mut s.placements, &mut count, &mut taken, bullet_id);
                 }
             }
             for e in candidates {
-                if s.max_entries.is_some_and(|n| s.placements.len() >= n) {
+                if used.full(s.max_entries) {
                     break;
                 }
                 if accepts_bullets && !s.sources.contains(&e.preset) {
                     if s.order == "rank" {
                         continue;
                     }
-                    let existing = per_entry_counts.get(&e.id).copied().unwrap_or(0);
-                    let limit = s
-                        .per_entry
-                        .map(|n| n.saturating_sub(existing))
-                        .unwrap_or(usize::MAX)
-                        .min(s.max_bullets.unwrap_or(usize::MAX).saturating_sub(count));
+                    let limit = used.room(&e.id, s.per_entry, s.max_bullets);
                     for bullet_id in select_entry_bullets(e, limit, &taken) {
-                        if s.max_bullets.is_some_and(|n| count >= n)
-                            || s.max_entries.is_some_and(|n| s.placements.len() >= n)
-                        {
+                        if used.full(s.max_entries) {
                             break;
                         }
-                        *per_entry_counts.entry(e.id.clone()).or_insert(0) += 1;
-                        push_bullet(&mut s.placements, &mut count, &mut taken, &bullet_id);
+                        push_bullet(&mut s.placements, &mut used, &mut taken, &e.id, &bullet_id);
                     }
                     continue;
                 }
                 if !taken.insert(e.id.clone()) {
                     continue;
                 }
-                let limit = s
-                    .per_entry
-                    .unwrap_or(usize::MAX)
-                    .min(s.max_bullets.unwrap_or(usize::MAX).saturating_sub(count));
+                let limit = used.room(&e.id, s.per_entry, s.max_bullets);
                 // Select in ranking order, then display in the author's order.
                 let bullets = select_entry_bullets(e, limit, &taken);
-                count += bullets.len();
+                used.entries += 1;
+                used.add_bullets(&e.id, bullets.len());
                 taken.extend(bullets.iter().cloned());
                 let mut place = previous.get(&e.id).cloned().unwrap_or_else(|| Placement {
                     id: if s.id.starts_with("original/") {
@@ -751,6 +885,16 @@ pub fn save_draft(db: &Db, sel: &mut Selection, prior: Option<&Selection>) -> Re
         o.validate()?;
     }
     if let Some(prev) = prior {
+        if sel.presentation.hidden != prev.presentation.hidden {
+            refresh_included(db, sel)?;
+        }
+        // A no-op (including remeasurement) must leave undo and redo intact.
+        let mut comparable = sel.clone();
+        comparable.updated_at = prev.updated_at.clone();
+        if json!(comparable) == json!(prev) {
+            *sel = comparable;
+            return Ok(());
+        }
         let mut history = db.state("undo", &sel.id)?.unwrap_or(json!([]));
         history
             .as_array_mut()
@@ -817,30 +961,35 @@ pub fn is_skill_warning(message: &str) -> bool {
     message.starts_with(SKILL_TARGET) || message.starts_with("skills: printed ")
 }
 
+/// Recompute membership after a visibility edit without changing explicit pins.
+pub fn refresh_included(db: &Db, sel: &mut Selection) -> Result<()> {
+    if let Some(o) = sel.presentation.outline.take() {
+        let result = sync_inner(db, sel, &o, false);
+        sel.presentation.outline = Some(o);
+        result?;
+    }
+    Ok(())
+}
+
 pub fn sync(db: &Db, sel: &mut Selection, o: &Outline) -> Result<Vec<String>> {
+    sync_inner(db, sel, o, true)
+}
+
+fn sync_inner(db: &Db, sel: &mut Selection, o: &Outline, update_pins: bool) -> Result<Vec<String>> {
     let records = db.records()?;
-    let valid: HashSet<_> = records
-        .iter()
-        .filter(|r| !r.excluded() && !sel.presentation.hidden.contains(&r.id))
-        .flat_map(|r| {
-            std::iter::once(r.id.clone()).chain(
-                r.bullets
-                    .iter()
-                    .filter(|b| !b.exclude && !sel.presentation.hidden.contains(&b.id))
-                    .map(|b| b.id.clone()),
-            )
-        })
-        .collect();
+    let valid = visible_ids(&records, &sel.presentation);
     let mut warnings = vec![];
     let mut picks = Included::default();
     let p = &mut sel.presentation;
-    p.pinned_bullets.clear();
-    p.pinned_entities.clear();
+    if update_pins {
+        p.pinned_bullets.clear();
+        p.pinned_entities.clear();
+    }
     for s in o.sections.iter().filter(|s| !s.hidden) {
         picks.section_order.push(s.id.clone());
-        let mut count = 0;
+        let used = SectionUsage::visible(s, &valid);
         for x in &s.placements {
-            if !valid.contains(&x.source) {
+            if !valid.contains(x.source.as_str()) {
                 warnings.push(format!(
                     "{} contains unavailable evidence: {}",
                     s.title, x.source
@@ -849,9 +998,8 @@ pub fn sync(db: &Db, sel: &mut Selection, o: &Outline) -> Result<Vec<String>> {
             }
             let mut add_bullet = |id: &str| {
                 if valid.contains(id) {
-                    count += 1;
                     append_unique(&mut picks.bullets, id);
-                    if x.manual {
+                    if update_pins && x.manual {
                         append_unique(&mut p.pinned_bullets, id)
                     }
                 } else {
@@ -868,7 +1016,7 @@ pub fn sync(db: &Db, sel: &mut Selection, o: &Outline) -> Result<Vec<String>> {
                 } else {
                     append_unique(&mut picks.entities, &x.source)
                 }
-                if x.manual {
+                if update_pins && x.manual {
                     append_unique(&mut p.pinned_entities, &x.source)
                 }
             }
@@ -880,12 +1028,14 @@ pub fn sync(db: &Db, sel: &mut Selection, o: &Outline) -> Result<Vec<String>> {
                 }
                 add_bullet(id)
             }
-            if s.per_entry.is_some_and(|n| x.bullets.len() > n) {
-                warnings.push(format!("{} exceeds the bullets per entry limit", s.title))
-            }
         }
-        if s.max_entries.is_some_and(|n| s.placements.len() > n)
-            || s.max_bullets.is_some_and(|n| count > n)
+        if s.per_entry
+            .is_some_and(|n| used.by_parent.values().any(|&count| count > n))
+        {
+            warnings.push(format!("{} exceeds the bullets per entry limit", s.title))
+        }
+        if s.max_entries.is_some_and(|n| used.entries > n)
+            || s.max_bullets.is_some_and(|n| used.bullets > n)
         {
             warnings.push(format!("{} exceeds its automatic budget", s.title))
         }

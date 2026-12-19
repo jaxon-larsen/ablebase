@@ -2,7 +2,9 @@
 
 Browse the template samples on the Library screen or open **Résumés** to see all templates and saved drafts. Selecting a template previews its section order and page target. A résumé draft is created when you build. Optionally paste a job description and confirm skills.
 
-In a template-based résumé, click the name, section heading, summary, entry title, date or bullet in the preview to edit it. Entry fields are saved together for this draft. Bullet edits can also update the library if you select that option. Use **Apply all** to preview pending outline edits or **Discard** to return to the saved draft. Use **Undo** to revert a saved draft change.
+In a template-based résumé, click the name, section heading, summary, entry title, date or bullet in the preview to edit it. Entry fields are saved together for this draft. Bullet edits can also update the library if you select that option. Use **Preview changes** to compare the current and proposed output, **Apply all** to save or **Discard** to return to the saved draft. Use **Undo** to revert a saved draft change. The editor shows the effective order from CLI edits. Moving entries or bullets updates the order that both exporters use.
+
+Use **Draft options** to change the institution, location, degree, minor, GPA, graduation or status just for this résumé. Blank optional values suppress them. Reset follows the library. Apply saves the form as one undoable change.
 
 In the editor, expand a section to add library evidence, create an entry or place a bullet on its own. Use Design to change the look independently of the content. Changes to the design and section structure live in the draft. A saved preset supplies a copy, so deleting it leaves existing drafts intact.
 
@@ -14,7 +16,7 @@ ablebase --db library.db resume build --job job/demo-data-engineer --accept-matc
 ablebase --db library.db render --selection selection/job/demo-data-engineer --no-trim --out output
 ```
 
-Without a job the builder uses general ranking. Use `professional`, `student`, `technical`, `career`, `executive`, `academic`, `comprehensive`, `functional`, `blank` or a saved starter ID. Specify a unique selection ID to keep separate versions of a job. To refresh a named draft with its current sections and style, omit the starter and provide the selection ID. Repeat the skill confirmation for a tailored job. In Desktop use **Document options → Refresh automatic picks** after saving the section rules.
+Without a job the builder uses general ranking. Use `professional`, `student`, `technical`, `career`, `executive`, `academic`, `comprehensive`, `functional`, `blank` or a saved starter ID. Specify a unique selection ID to keep separate versions of a job. A named draft keeps its current choices. Supply `--refill` for additions or `--fresh` to rebuild automatic picks with the current sections and style. Omit the starter and repeat skill confirmation for a fresh tailored build. Switching jobs requires a new selection or an explicit fresh build. In Desktop use **Document options → Refresh automatic picks** after saving the section rules.
 
 The technical example fails before committing a draft that exceeds one page. On failure, stop before exporting. The default policy preserves content and reports overflow. Zero means unlimited. Word paginates independently, so verify the final DOCX in Word.
 

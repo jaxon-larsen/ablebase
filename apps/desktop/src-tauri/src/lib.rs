@@ -248,6 +248,47 @@ mod tests {
     }
 
     #[test]
+    fn draft_options_preview_and_undo_match_the_shared_build_dispatcher() {
+        let mut app = App {
+            db: ablebase_core::Db::open_in_memory().unwrap(),
+        };
+        seed_demo_library(&mut app);
+        let id = "selection/desktop";
+        let mut call = |name: &str, params: Value| {
+            ablebase_build::handle_request(
+                &mut app,
+                Request {
+                    schema_version: SCHEMA_VERSION,
+                    id: None,
+                    command: name.into(),
+                    params,
+                },
+            )
+            .unwrap()
+        };
+        call(
+            "resume.build",
+            json!({"selection_id":id,"general":true,"starter":"technical","page_target":0,"max_projects":0}),
+        );
+        let before = call("selection.get", json!({"id":id}));
+        let mut payload = json!({"selection_id":id,"fields":{"education/cascade-bs/minor":"","education/cascade-bs/degree":"Sample Degree"},"label":"Edited","dry_run":true});
+        let proposed = call("resume.update", payload.clone());
+        assert_eq!(before, call("selection.get", json!({"id":id})));
+        payload["dry_run"] = json!(false);
+        call("resume.update", payload);
+        call("resume.build", json!({"selection_id":id}));
+        let after = call("selection.get", json!({"id":id}));
+        assert_eq!(proposed["after"], after["document_map"]);
+        assert!(after["document_map"].to_string().contains("Sample Degree"));
+        assert!(!after["document_map"].to_string().contains("Data Analytics"));
+        assert_eq!(before["included"], after["included"]);
+        call("history.undo", json!({"selection_id":id}));
+        let restored = call("selection.get", json!({"id":id}));
+        assert_eq!(restored["document_map"], before["document_map"]);
+        assert_eq!(restored["label"], before["label"]);
+    }
+
+    #[test]
     fn desktop_builds_comprehensive_resume_without_a_job_description() {
         let mut app = App {
             db: ablebase_core::Db::open_in_memory().unwrap(),

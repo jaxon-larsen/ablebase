@@ -15,6 +15,14 @@ pub fn handle_request(app: &mut App, req: Request) -> Result<Value> {
     if req.schema_version != SCHEMA_VERSION {
         return Err(Error::UnsupportedSchema(req.schema_version));
     }
+    if let Some(value) = req.params.get("dry_run") {
+        if value
+            .as_bool()
+            .ok_or_else(|| Error::InvalidParams("dry_run must be boolean".into()))?
+        {
+            return crate::preview::preview(app, req);
+        }
+    }
     let name = req.command.as_str();
     if matches!(
         name,
@@ -46,42 +54,69 @@ pub fn handle_request(app: &mut App, req: Request) -> Result<Value> {
     }
     let mut cmd = Command::parse(name, &req.params)?;
     if let Command::Pack(ref mut params) = cmd {
-        if name == "resume.build" {
-            // Resolve defaults once for Desktop, JSON and the CLI. Refreshing a
-            // named draft keeps its layout unless a new starter is requested.
-            let saved = match params.selection_id.as_deref() {
-                Some(id) => match app.db.get_selection(id) {
-                    Ok(sel) => Some(sel),
-                    Err(Error::NotFound(_)) => None,
-                    Err(e) => return Err(e),
-                },
-                None => None,
-            };
-            if let Some(sel) = saved.as_ref() {
-                if params.job_id.is_none() && params.job.is_none() {
-                    params.job_id = Some(sel.job_id.clone());
-                    params.general = false;
-                }
-                if params.starter.is_none() && sel.presentation.outline.is_some() {
-                    params.page_target.get_or_insert(sel.page_target);
-                }
-            }
-            if params.starter.is_none()
-                && saved
-                    .as_ref()
-                    .is_none_or(|s| s.presentation.outline.is_none())
-            {
-                params.starter = Some("professional".into());
-            }
-            if let Some(key) = params.starter.as_deref() {
-                if params.page_target.is_none() {
-                    params.page_target =
-                        Some(ablebase_core::builder::resolve_starter(&app.db, key)?.1 as f32);
-                }
-            }
-        }
+        resolve_pack_defaults(app, params, name == "resume.build")?;
     }
     execute(app, cmd)
+}
+
+// Resolve implicit selection IDs as well as named ones before picking a starter
+// or page target. Re-measuring a saved draft must not reset its layout.
+fn resolve_pack_defaults(app: &App, params: &mut PackParams, builder: bool) -> Result<()> {
+    if params.fresh && params.refill {
+        return Err(Error::InvalidParams("choose either fresh or refill".into()));
+    }
+    let job = if let Some(job) = &params.job {
+        Some(job.id.clone())
+    } else if params.general {
+        Some(
+            params
+                .job_id
+                .clone()
+                .unwrap_or_else(|| "job/general".into()),
+        )
+    } else {
+        params
+            .job_id
+            .as_deref()
+            .map(|id| app.db.resolve_job_id(id))
+            .transpose()?
+    };
+    let id = params
+        .selection_id
+        .clone()
+        .or_else(|| job.as_ref().map(|id| format!("selection/{id}")));
+    let saved = match id.as_deref().map(|id| app.db.get_selection(id)).transpose() {
+        Err(Error::NotFound(_)) => None,
+        other => other?,
+    };
+    if let Some(sel) = &saved {
+        let use_saved_job =
+            params.job_id.is_none() && params.job.is_none() && params.selection_id.is_some();
+        if use_saved_job {
+            params.job_id = Some(sel.job_id.clone());
+            params.general = false;
+        }
+        if !params.fresh || params.starter.is_none() {
+            params.page_target.get_or_insert(sel.page_target);
+        }
+        if !params.fresh
+            && !params.accept_matches
+            && params.confirmed_skills.is_none()
+            && params.selection_id.is_some()
+            && (use_saved_job || job.as_deref() == Some(sel.job_id.as_str()))
+        {
+            params.confirmed_skills = sel.confirmed_skills.clone();
+        }
+    } else if builder && params.starter.is_none() {
+        params.starter = Some("professional".into());
+    }
+    if params.page_target.is_none() {
+        if let Some(key) = params.starter.as_deref() {
+            params.page_target =
+                Some(ablebase_core::builder::resolve_starter(&app.db, key)?.1 as f32);
+        }
+    }
+    Ok(())
 }
 
 /// Envelope + exit code for CLI `ablebase json` and clap wrappers.
@@ -92,6 +127,38 @@ pub fn dispatch(app: &mut App, req: Request) -> (Response, i32) {
 
 pub fn execute(app: &mut App, cmd: Command) -> Result<Value> {
     match cmd {
+        Command::SelectionGet(params) => {
+            let sel = app.db.get_selection(&params.id)?;
+            let map = ablebase_render::selection_document_map(&app.db, &sel)?;
+            let known: std::collections::HashSet<_> = app
+                .db
+                .list_bullets(None)?
+                .into_iter()
+                .map(|b| b.id)
+                .collect();
+            let prefs = &sel.presentation;
+            let placed = prefs
+                .outline
+                .iter()
+                .flat_map(|o| &o.sections)
+                .flat_map(|s| &s.placements)
+                .flat_map(|x| std::iter::once(&x.source).chain(&x.bullets));
+            let unresolved: std::collections::BTreeSet<_> = sel
+                .included
+                .bullets
+                .iter()
+                .chain(&prefs.bullet_order)
+                .chain(&prefs.pinned_bullets)
+                .chain(&prefs.hidden)
+                .chain(prefs.text.keys())
+                .chain(placed)
+                .filter(|id| id.contains(':') && !known.contains(*id))
+                .collect();
+            let mut result = serde_json::to_value(&sel)?;
+            result["document_map"] = json!(map);
+            result["unresolved_bullets"] = json!(unresolved);
+            Ok(result)
+        }
         Command::Pack(p) => pack(app, p),
         Command::Render(p) => render(app, p),
         Command::SiteExport(p) => site_export(app, p),
@@ -124,6 +191,11 @@ pub fn pack(app: &mut App, params: PackParams) -> Result<Value> {
         None => app.db.get_settings()?.pack.page_target,
     };
     let options = PackOptions {
+        fresh: params.fresh,
+        fill_strategy: params.fill_strategy,
+        exclude_tags: params.exclude_tags,
+        max_projects: params.max_projects,
+        refill: params.refill,
         strict_fit: params.fit_policy == ablebase_core::command::FitPolicy::Strict,
         starter: params.starter,
         general_skills: params.general_skills,
@@ -148,8 +220,35 @@ pub fn pack(app: &mut App, params: PackParams) -> Result<Value> {
 }
 
 pub fn render(app: &mut App, params: RenderParams) -> Result<Value> {
+    let mut result = render_file(app, &params)?;
+    if params.check_links {
+        let links =
+            ablebase_core::links::check_links(&app.db, Some(&params.selection_id), false, false)?;
+        let mut warnings = vec![];
+        if links.broken > 0 || links.inconclusive > 0 {
+            warnings.push(format!(
+                "Link check found {} broken and {} inconclusive links. Review links.items before sending.",
+                links.broken, links.inconclusive
+            ));
+        }
+        result["warnings"] = json!(warnings);
+        result["links"] = json!(links);
+    } else {
+        let urls = ablebase_core::links::collect_selection_urls(&app.db, &params.selection_id)?;
+        if !urls.is_empty() {
+            result["warnings"] = json!([format!(
+                "Links not checked ({}). Run validate --check-links before sending.",
+                urls.len()
+            )]);
+        }
+    }
+    Ok(result)
+}
+
+fn render_file(app: &mut App, params: &RenderParams) -> Result<Value> {
     let out_dir = params
         .out_dir
+        .as_deref()
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("output"));
     if params.format == ResumeFileKind::Docx {

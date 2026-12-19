@@ -5,7 +5,7 @@ The [builder](builder.md) stores an outline in each selection. The editor and CL
 Ablebase is a **local evidence library** and **tailored resume builder**:
 
 - **Library (`ablebase-core`):** SQLite-backed evidence store (`profile`, `experience`, `education`, `project`, `skill`, `award`, `certification`, `class`, `publication`, `bullet`, `entity_link`), zip interchange (`library.export` / `library.import`), and public portfolio snapshot export (`site.export`).
-- **Entity identity (`ablebase-core::entity`):** `EntityKind::from_id` / `id_matches`, `BulletRef` (`entity:position`), and `Entity` primary/scoring text — one seam for kind↔prefix ladders used by API, scoring, pack, and render.
+- **Entity identity (`ablebase-core::entity`):** `EntityKind::from_id` / `id_matches`, `BulletRef` (parent of a stable bullet ID or a numeric position resolved by `Db::resolve_bullet_id` before editing), and `Entity` primary/scoring text — one seam for kind↔prefix ladders used by API, scoring, pack, and render.
 - **Persistence:** `Db::record_render` owns the `render` table; `conn()` is crate-private. Job/selection lists live in `library.rs` with shared row mappers.
 - **Rules (`RuleContext`):** One load from `LibrarySettings` + selection presentation drives pack gates, fit prune/fill, and `validate` / `require_ok` so the three paths agree.
 - **Matching (`ablebase-core::matching`):** One word-boundary matcher; skill `aliases` / `case_sensitive` / `needs_context` flags; the `match` proposal and `resolve_confirmed_skills` that every build goes through ([scoring.md](scoring.md#matching)).
@@ -40,7 +40,7 @@ flowchart TB
   Rend --> Core
 ```
 
-- **Build (`ablebase-build`):** Shared `build_resume` orchestration — job resolve/upsert, skill confirmation (`accept_matches` / `confirmed_skills`, see [cli.md](cli.md#match-confirm-pack)), and `pack_and_fit` bridged to `ablebase-render::TypstPageOracle` — used by Desktop and CLI. Also owns unified JSON protocol dispatch (`handle_request` / `dispatch`) for `pack`, `render`, `site.export`, plus core commands.
+- **Build (`ablebase-build`):** Shared `build_resume` orchestration — job resolve/upsert, skill confirmation (`accept_matches` / `confirmed_skills`, see [cli.md](cli.md#match-confirm-pack)), and `pack_and_fit` bridged to `ablebase-render::TypstPageOracle` — used by Desktop and CLI. Also owns unified JSON protocol dispatch (`handle_request` / `dispatch`) for `pack`, `render`, `site.export`, plus core commands. Draft previews use the same dispatch on an in-memory SQLite snapshot. Both sides of the comparison use the resolved document map and PDF page measurement. Preview never writes to draft history or exports a file.
 - **Protocol (`ablebase-core::command`):** Typed `Command` + params (`PackParams`, `RenderParams`, …). CLI JSON and Tauri `api` share one dispatch path.
 - **Desktop seams:** `entity.kinds` form descriptors; `selection.evidence` / `selection.apply_evidence` (eligibility + pin coupling); `skill.set_heading` (used by `EntityForm`) and `settings.patch` (partial settings updates).
 

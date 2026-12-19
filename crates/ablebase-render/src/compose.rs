@@ -28,13 +28,19 @@ fn entry_text(
     settings: &LibrarySettings,
 ) -> String {
     let field = |k: &str| {
-        p.fields
-            .get(&format!("{}/{k}", e.id))
-            .cloned()
+        ablebase_core::presentation::resolve_field(p, &e.id, k, None)
+            .map(str::to_owned)
             .unwrap_or_else(|| line(&e.data[k]))
     };
     let dates = format_range(&Some(field("start_date")), &Some(field("end_date")));
-    let name = resolve_text(p, &e.id, &e.primary()).to_string();
+    let mut name = resolve_text(p, &e.id, &e.primary()).to_string();
+    if e.preset == "education" {
+        if let Some(institution) =
+            ablebase_core::presentation::resolve_field(p, &e.id, "institution", None)
+        {
+            name = institution.into();
+        }
+    }
     if e.id == "profile" {
         return resolve_text(p, "profile/summary", &field("summary")).into();
     }
@@ -99,7 +105,10 @@ fn entry_text(
     parts.extend([field("issuer"), field("code")]);
     let when = joined(
         vec![
-            format_month_year(&field("graduation")),
+            crate::document::format_education_graduation(
+                Some(&field("graduation")),
+                Some(&field("status")),
+            ),
             format_month_year(&field("date")),
             field("semester"),
             dates,
@@ -129,10 +138,11 @@ pub fn compose(
     let records = db.records()?;
     let lookup: HashMap<_, _> = records
         .iter()
-        .filter(|e| !e.excluded() && !p.hidden.contains(&e.id))
+        .filter(|e| e.visible(p))
         .map(|e| (e.id.as_str(), e))
         .collect();
-    for section in outline.sections.iter().filter(|s| !s.hidden) {
+    for section in outline.sections.iter_mut().filter(|s| !s.hidden) {
+        section.apply_order(p);
         let mut blocks = Vec::new();
         let mut groups: Vec<(String, Vec<String>)> = Vec::new();
         let mut emitted = HashSet::new();
@@ -155,11 +165,7 @@ pub fn compose(
             let Some(&e) = lookup.get(parent) else {
                 continue;
             };
-            let arrangement = if x.arrangement.is_empty() {
-                &section.arrangement
-            } else {
-                &x.arrangement
-            };
+            let arrangement = section.arrangement_for(x);
             let text = entry_text(e, p, arrangement, settings);
             let bullet = |id: &str| {
                 e.bullets
@@ -188,9 +194,7 @@ pub fn compose(
                 }
                 continue;
             }
-            if (e.preset == "skill" && arrangement.is_empty())
-                || (arrangement == "grouped" && x.bullets.is_empty())
-            {
+            if e.grouped(arrangement, x) {
                 let label = if e.preset == "skill" {
                     resolve_skill_heading(&db.get_skill(parent)?, p, &settings.presentation)
                 } else {
@@ -203,7 +207,7 @@ pub fn compose(
                 }
                 continue;
             }
-            let kind = match arrangement.as_str() {
+            let kind = match arrangement {
                 "bullet" => "bullet",
                 "paragraph" | "citation" | "compact" => "body",
                 _ if parent == "profile" || e.preset == "publication" => "body",
@@ -219,13 +223,8 @@ pub fn compose(
                 text,
                 Some(x.id.clone()),
             );
-            for k in ["url", "github"] {
-                if let Some(url) = e.data[k]
-                    .as_str()
-                    .filter(|v| v.starts_with("https://") || v.starts_with("http://"))
-                {
-                    push(&format!("{parent}/{k}"), "link", url.into(), None)
-                }
+            for (k, url) in e.display_links() {
+                push(&format!("{parent}/{k}"), "link", url.into(), None);
             }
             for f in e.fields.as_array().into_iter().flatten().filter(|f| {
                 f["hidden"] != true

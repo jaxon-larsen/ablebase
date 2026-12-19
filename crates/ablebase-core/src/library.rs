@@ -375,6 +375,25 @@ impl Db {
         Ok(b.id)
     }
 
+    /// Selection inputs may use a current library position. Persist only the
+    /// actual row id, even when a migration registered a different legacy alias.
+    pub fn resolve_bullet_id(&self, raw: &str) -> Result<String> {
+        let id = if let Some(reference) = crate::BulletRef::parse(raw) {
+            self.conn()
+                .query_row(
+                    "SELECT id FROM bullet WHERE entity_id=?1 AND position=?2",
+                    params![reference.entity_id, reference.position],
+                    |row| row.get(0),
+                )
+                .optional()?
+        } else {
+            self.conn()
+                .query_row("SELECT id FROM bullet WHERE id=?1", [raw], |row| row.get(0))
+                .optional()?
+        };
+        id.ok_or_else(|| Error::InvalidParams(format!("unknown bullet reference: {raw}")))
+    }
+
     pub fn get_bullet(&self, id: &str) -> Result<Bullet> {
         self.conn()
             .query_row(
@@ -589,15 +608,87 @@ impl Db {
         Ok(s.id)
     }
 
+    // 0.2.1 accepted position strings without resolving them. Normalize the
+    // draft in memory, including history restored by undo. Reading never writes
+    // to the library. A migrated identity wins over a reused position.
+    fn resolve_saved_refs(&self, mut sel: Selection) -> Result<Selection> {
+        let resolve = |id: &mut String| -> Result<()> {
+            let Some(pos) = crate::BulletRef::parse(id) else {
+                return Ok(());
+            };
+            let found: Option<String> = self
+                .conn()
+                .prepare_cached(
+                    "SELECT id FROM bullet WHERE id = COALESCE(
+                    (SELECT id FROM identity_registry WHERE legacy=?1),
+                    (SELECT id FROM bullet WHERE entity_id=?2 AND position=?3))",
+                )?
+                .query_row(params![id.as_str(), pos.entity_id, pos.position], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            if let Some(stable) = found {
+                *id = stable;
+            }
+            Ok(())
+        };
+        let prefs = &mut sel.presentation;
+        let normalize = |ids: &mut Vec<String>| -> Result<()> {
+            let mut seen = std::collections::HashSet::new();
+            for id in ids.iter_mut() {
+                resolve(id)?;
+            }
+            ids.retain(|id| seen.insert(id.clone()));
+            Ok(())
+        };
+        for ids in [
+            &mut sel.included.bullets,
+            &mut prefs.hidden,
+            &mut prefs.pinned_bullets,
+            &mut prefs.bullet_order,
+        ] {
+            normalize(ids)?;
+        }
+        for ids in prefs.removed_bullets.values_mut() {
+            normalize(ids)?;
+        }
+        if let Some(outline) = &mut prefs.outline {
+            for x in outline.sections.iter_mut().flat_map(|s| &mut s.placements) {
+                normalize(&mut x.bullets)?;
+                resolve(&mut x.source)?;
+            }
+        }
+        for key in prefs.text.keys().cloned().collect::<Vec<_>>() {
+            let mut id = key.clone();
+            resolve(&mut id)?;
+            if key != id {
+                if let Some(text) = prefs.text.remove(&key) {
+                    prefs.text.entry(id).or_insert(text);
+                }
+            }
+        }
+        Ok(sel)
+    }
+
     pub fn get_selection(&self, id: &str) -> Result<Selection> {
-        self.conn()
+        let sel = self
+            .conn()
             .query_row(
                 &format!("SELECT {SELECTION_COLUMNS} FROM selection WHERE id=?1"),
                 params![id],
                 row_to_selection,
             )
             .optional()?
-            .ok_or_else(|| Error::NotFound(format!("selection:{id}")))
+            .ok_or_else(|| Error::NotFound(format!("selection:{id}")))?;
+        self.resolve_saved_refs(sel)
+    }
+
+    /// Older drafts can have saved picks that predate a template visibility change.
+    /// Readiness checks follow the outline just like the renderer.
+    pub fn effective_selection(&self, id: &str) -> Result<Selection> {
+        let mut sel = self.get_selection(id)?;
+        crate::builder::refresh_included(self, &mut sel)?;
+        Ok(sel)
     }
 
     pub fn list_selections(&self) -> Result<Vec<Selection>> {
@@ -605,8 +696,7 @@ impl Db {
             "SELECT {SELECTION_COLUMNS} FROM selection ORDER BY id"
         ))?;
         let rows = stmt.query_map([], row_to_selection)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(Error::from)
+        rows.map(|row| self.resolve_saved_refs(row?)).collect()
     }
 
     /// Persist a PDF/DOCX render receipt in the `render` table.

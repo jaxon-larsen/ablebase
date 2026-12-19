@@ -113,6 +113,42 @@ pub fn resolve_field<'a>(
     }
 }
 
+/// Shared by the one-field edit command and the Desktop draft form.
+pub fn set_education_override(
+    p: &mut PresentationOverrides,
+    key: &str,
+    value: Option<&str>,
+) -> crate::Result<()> {
+    let Some((id, field)) = key
+        .rsplit_once('/')
+        .filter(|(id, _)| crate::EntityKind::Education.id_matches(id))
+    else {
+        return Err(crate::Error::InvalidParams(format!(
+            "expected education/<id>/<field>, got {key}"
+        )));
+    };
+    if !matches!(
+        field,
+        "institution" | "location" | "degree" | "minor" | "gpa" | "graduation" | "status"
+    ) || id.ends_with('/')
+    {
+        return Err(crate::Error::InvalidParams(format!(
+            "unsupported education field: {key}"
+        )));
+    }
+    if let Some(value) = value {
+        if field == "institution" && value.trim().is_empty() {
+            return Err(crate::Error::InvalidParams(
+                "institution cannot be blank".into(),
+            ));
+        }
+        p.fields.insert(key.into(), value.trim().into());
+    } else {
+        p.fields.remove(key);
+    }
+    Ok(())
+}
+
 pub fn is_hidden(overrides: &PresentationOverrides, id: &str) -> bool {
     overrides.hidden.iter().any(|h| h == id)
 }

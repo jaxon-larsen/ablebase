@@ -4,6 +4,11 @@ use thiserror::Error;
 /// CLI / API error with stable machine codes (docs/cli.md).
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("No unique visible section for {entry}. Use placement.add with a section_id")]
+    Placement {
+        entry: String,
+        sections: Vec<String>,
+    },
     #[error("strict PDF fit failed: {pages} pages exceed target {target}")]
     Overflow {
         pages: usize,
@@ -43,7 +48,7 @@ impl Error {
         match self {
             Self::UnsupportedSchema(_) => "unsupported_schema",
             Self::UnknownCommand(_) => "unknown_command",
-            Self::InvalidParams(_) => "invalid_params",
+            Self::InvalidParams(_) | Self::Placement { .. } => "invalid_params",
             Self::NotFound(_) => "not_found",
             Self::Conflict(_) => "conflict",
             Self::Db(_) => "db_error",
@@ -56,7 +61,10 @@ impl Error {
 
     pub fn exit_code(&self) -> i32 {
         match self {
-            Self::InvalidParams(_) | Self::UnsupportedSchema(_) | Self::UnknownCommand(_) => 2,
+            Self::InvalidParams(_)
+            | Self::Placement { .. }
+            | Self::UnsupportedSchema(_)
+            | Self::UnknownCommand(_) => 2,
             Self::NotFound(_) => 3,
             _ => 1,
         }
@@ -74,6 +82,9 @@ impl Error {
     }
 
     pub fn details(&self) -> Value {
+        if let Self::Placement { entry, sections } = self {
+            return json!({"entry_id":entry,"candidate_section_ids":sections});
+        }
         if let Self::Overflow {
             pages,
             target,

@@ -27,8 +27,12 @@ export type ResumeSelection = {
   label: string | null;
   page_target?: number;
   included: IncludedEvidence;
+  /** Resolved PDF blocks and stale bullet references returned by selection.get. */
+  document_map?: DocumentBlock[];
+  unresolved_bullets?: string[];
   presentation: {
     hidden: string[];
+    removed_bullets?: Record<string, string[]>;
     text: Record<string, string>;
     density?: Density;
     file_kind?: ResumeFileKind;
@@ -200,6 +204,8 @@ export type LibraryInfo = {
 };
 
 export type RenderResult = {
+  links?: LinkCheckReport;
+  warnings?: string[];
   render_id: string;
   pdf_path: string;
   page_count: number;
@@ -353,9 +359,27 @@ export async function matchJob(jobId: string): Promise<MatchProposal> {
   return api<MatchProposal>("match", { job_id: jobId });
 }
 
+export type PackingChoices = {
+  max_projects?: number;
+  fill_strategy?: "ranked" | "existing_entries_first" | "none";
+  exclude_tags?: string[];
+};
+
+export type DraftPreview = {
+  before: DocumentBlock[];
+  after: DocumentBlock[];
+  page_count_before: number;
+  page_count_after: number;
+  changes: { added_blocks: string[]; removed_blocks: string[]; reordered: boolean; changed_text: {id: string; before: string; after: string}[] };
+  warnings: string[];
+};
+
 export async function buildResume(options: {
   starter:string;
   generalSkills:boolean;
+  packing?: PackingChoices;
+  fresh?: boolean;
+  refill?: boolean;
   strictFit:boolean;
   job: Job & { jd_text: string };
   pageTarget: number;
@@ -375,6 +399,9 @@ export async function buildResume(options: {
     }>("resume.build", {
       starter:options.starter,
       general_skills:options.generalSkills,
+      ...options.packing,
+      fresh: options.fresh ?? false,
+      refill: options.refill ?? false,
       fit_policy:options.strictFit?"strict":"warn",
       job: options.job,
       page_target: options.pageTarget,

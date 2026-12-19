@@ -325,7 +325,7 @@ fn rank_order_keeps_unranked_after_ranked_and_manual_section_keeps_budget() {
     let rebuilt = call(
         &mut app,
         "resume.build",
-        json!({"selection_id":"selection/demo","job_id":"job/rust","accept_matches":true,"page_target":1}),
+        json!({"selection_id":"selection/demo","job_id":"job/rust","accept_matches":true,"page_target":1,"fresh":true}),
     )
     .unwrap();
     assert!(rebuilt["included"]["entities"]
@@ -457,7 +457,7 @@ fn functional_starter_ranks_bullets_across_entries_and_keeps_manual() {
     call(
         &mut app,
         "resume.build",
-        json!({"selection_id":"selection/functional","job_id":"job/rust","accept_matches":true,"page_target":1}),
+        json!({"selection_id":"selection/functional","job_id":"job/rust","accept_matches":true,"page_target":1,"fresh":true}),
     )
     .unwrap();
     let rebuilt_sel = app.db.get_selection("selection/functional").unwrap();
@@ -475,4 +475,382 @@ fn functional_starter_ranks_bullets_across_entries_and_keeps_manual() {
         role_a_placed_count <= 3,
         "manual placement must count toward per_entry cap (3), got {role_a_placed_count}"
     );
+}
+
+// Shared command path used by Desktop and the CLI.
+const DRAFT: &str = "selection/review";
+const PROJECT: &str = "projects/alpha";
+
+fn review_app() -> App {
+    let mut app = App {
+        db: Db::open_in_memory().unwrap(),
+    };
+    call(
+        &mut app,
+        "entity.upsert",
+        json!({"kind":"profile","entity":{"id":"profile","full_name":"Demo"}}),
+    )
+    .unwrap();
+    app
+}
+fn add_project(app: &mut App, id: &str, name: &str) {
+    call(
+        app,
+        "entity.upsert",
+        json!({"kind":"project","entity":{"id":id,"name":name}}),
+    )
+    .unwrap();
+    for text in ["First proof", "Second proof"] {
+        app.db.create_bullet(id, text, false, false).unwrap();
+    }
+}
+fn view(app: &mut App) -> Value {
+    call(app, "selection.get", json!({"id":DRAFT})).unwrap()
+}
+fn projects_section(app: &mut App, id: &str) {
+    call(app,"section.add",json!({"selection_id":DRAFT,"section":{"id":id,"title":id,"sources":["project"],"max_entries":1,"max_bullets":2,"per_entry":2}})).unwrap();
+}
+
+#[test]
+fn unhide_restores_link_checks_and_visible_evidence() {
+    let mut app = review_app();
+    add_project(&mut app, PROJECT, "Alpha");
+    let mut project = app.db.get_project(PROJECT).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    project.url = Some(format!("http://{}/broken", listener.local_addr().unwrap()));
+    app.db.upsert_project(project).unwrap();
+    call(
+        &mut app,
+        "resume.build",
+        json!({"general":true,"starter":"technical","selection_id":DRAFT,"page_target":0}),
+    )
+    .unwrap();
+    let before = view(&mut app);
+    for command in ["selection.patch", "resume.edit"] {
+        call(
+            &mut app,
+            "selection.patch",
+            json!({"id":DRAFT,"exclude":[PROJECT]}),
+        )
+        .unwrap();
+        assert!(ablebase_core::links::collect_selection_urls(&app.db, DRAFT)
+            .unwrap()
+            .is_empty());
+        let params = if command == "selection.patch" {
+            json!({"id":DRAFT,"unhide":[PROJECT]})
+        } else {
+            json!({"selection_id":DRAFT,"scope":"once","field":"unhide","target":PROJECT})
+        };
+        call(&mut app, command, params).unwrap();
+        let after = view(&mut app);
+        assert_eq!(after["document_map"], before["document_map"]);
+        assert_eq!(after["included"], before["included"]);
+        assert_eq!(
+            ablebase_core::links::collect_selection_urls(&app.db, DRAFT)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+    let server = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0; 1024];
+        let n = stream.read(&mut request).unwrap();
+        assert!(request[..n].starts_with(b"HEAD /broken "));
+        stream
+            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .unwrap();
+    });
+    let checked = call(
+        &mut app,
+        "validate",
+        json!({"selection_id":DRAFT,"strict":true,"check_links":true}),
+    )
+    .unwrap();
+    assert_eq!(checked["ok"], false);
+    assert_eq!(checked["links"]["broken"], 1);
+    server.join().unwrap();
+    // A draft saved by a previous version can have placements but stale lists.
+    let mut stale = app.db.get_selection(DRAFT).unwrap();
+    stale.included = Default::default();
+    app.db.upsert_selection(stale).unwrap();
+    assert_eq!(
+        ablebase_core::links::collect_selection_urls(&app.db, DRAFT)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn refill_checks_combined_skill_limits() {
+    for starter in [None, Some("technical")] {
+        for enforced in [false, true] {
+            let mut app = review_app();
+            call(
+                &mut app,
+                "settings.patch",
+                json!({"rules":{"max_skills_per_heading":1,"require_evidence":false}}),
+            )
+            .unwrap();
+            let skill = |app: &mut App, name: &str, hint: i32| {
+                call(app,"entity.upsert",json!({"kind":"skill","entity":{"id":format!("skills/languages/{}",name.to_lowercase()),"name":name,"category":"languages","sort_hint":hint}})).unwrap()
+            };
+            skill(&mut app, "Rust", 0);
+            let first=call(&mut app,"pack",json!({"starter":starter,"general":true,"selection_id":DRAFT,"page_target":0,"enforce_rules":enforced})).unwrap();
+            assert_eq!(
+                first["included"]["skills"],
+                json!(["skills/languages/rust"])
+            );
+            skill(&mut app, "Python", -1);
+            let next = call(
+                &mut app,
+                "pack",
+                json!({"selection_id":DRAFT,"refill":true}),
+            )
+            .unwrap();
+            assert_eq!(next["included"]["skills"], first["included"]["skills"]);
+            assert_eq!(
+                call(
+                    &mut app,
+                    "validate",
+                    json!({"selection_id":DRAFT,"strict":true})
+                )
+                .unwrap()["ok"],
+                true
+            );
+        }
+    }
+}
+
+#[test]
+fn job_switch_requires_fresh_and_new_confirmation() {
+    let mut app = review_app();
+    call(
+        &mut app,
+        "settings.patch",
+        json!({"rules":{"require_evidence":false}}),
+    )
+    .unwrap();
+    for skill in ["Python", "Rust"] {
+        let slug = skill.to_lowercase();
+        call(&mut app,"entity.upsert",json!({"kind":"skill","entity":{"id":format!("skills/languages/{slug}"),"name":skill,"category":"languages"}})).unwrap();
+        call(&mut app,"job.upsert",json!({"job":{"id":format!("job/{slug}"),"title":skill,"mode":"job","jd_text":format!("Required: {skill}")}})).unwrap();
+    }
+    call(
+        &mut app,
+        "pack",
+        json!({"selection_id":DRAFT,"job_id":"job/python","accept_matches":true,"page_target":0}),
+    )
+    .unwrap();
+    let before = view(&mut app);
+    call(
+        &mut app,
+        "pack",
+        json!({"selection_id":DRAFT,"job_id":"python"}),
+    )
+    .unwrap();
+    for params in [
+        json!({"job_id":"rust"}),
+        json!({"job_id":"job/rust","accept_matches":true,"refill":true}),
+        json!({"job_id":"rust","fresh":true}),
+        json!({"job":{"id":"job/rust","mode":"job","jd_text":"Required: Rust"},"accept_matches":true}),
+    ] {
+        let mut params = params;
+        params["selection_id"] = json!(DRAFT);
+        assert!(call(&mut app, "resume.build", params).is_err());
+        assert_eq!(before, view(&mut app));
+    }
+    call(
+        &mut app,
+        "pack",
+        json!({"selection_id":DRAFT,"job_id":"rust","fresh":true,"accept_matches":true}),
+    )
+    .unwrap();
+    let saved = view(&mut app);
+    assert_eq!(saved["job_id"], "job/rust");
+    assert_eq!(saved["confirmed_skills"], json!(["skills/languages/rust"]));
+    assert_eq!(saved["included"]["skills"], saved["confirmed_skills"]);
+}
+
+#[test]
+fn template_refill_reuses_hidden_capacity() {
+    let mut app = review_app();
+    add_project(&mut app, PROJECT, "Alpha");
+    call(
+        &mut app,
+        "resume.build",
+        json!({"general":true,"starter":"blank","selection_id":DRAFT,"page_target":0}),
+    )
+    .unwrap();
+    projects_section(&mut app, "work");
+    call(&mut app, "pack", json!({"selection_id":DRAFT,"fresh":true})).unwrap();
+    call(
+        &mut app,
+        "selection.patch",
+        json!({"id":DRAFT,"exclude":[PROJECT]}),
+    )
+    .unwrap();
+    add_project(&mut app, "projects/beta", "Beta");
+    let next = call(
+        &mut app,
+        "pack",
+        json!({"selection_id":DRAFT,"refill":true}),
+    )
+    .unwrap();
+    assert_eq!(next["included"]["entities"], json!(["projects/beta"]));
+    assert_eq!(next["included"]["bullets"].as_array().unwrap().len(), 2);
+    assert!(!next["warnings"].to_string().contains("exceeds"));
+    assert!(!view(&mut app)["document_map"].to_string().contains("Alpha"));
+    // The invisible child still occupies a slot in storage. Only the visible
+    // one counts against both max_bullets and per_entry.
+    call(
+        &mut app,
+        "selection.patch",
+        json!({"id":DRAFT,"exclude":["projects/beta:0"]}),
+    )
+    .unwrap();
+    let extra = app
+        .db
+        .create_bullet("projects/beta", "New proof", false, false)
+        .unwrap();
+    let refill = call(
+        &mut app,
+        "pack",
+        json!({"selection_id":DRAFT,"refill":true}),
+    )
+    .unwrap();
+    let bullets = refill["included"]["bullets"].as_array().unwrap();
+    assert_eq!(bullets.len(), 2);
+    assert!(bullets.contains(&json!(extra)));
+}
+
+#[test]
+fn ambiguous_bullet_include_is_atomic() {
+    let mut app = review_app();
+    add_project(&mut app, PROJECT, "Alpha");
+    call(
+        &mut app,
+        "resume.build",
+        json!({"general":true,"starter":"blank","selection_id":DRAFT,"page_target":0}),
+    )
+    .unwrap();
+    for section in ["one", "two"] {
+        projects_section(&mut app, section);
+        call(
+            &mut app,
+            "placement.add",
+            json!({"selection_id":DRAFT,"section_id":section,"source":PROJECT,"bullets":[]}),
+        )
+        .unwrap();
+    }
+    let before = view(&mut app);
+    let err = call(
+        &mut app,
+        "selection.patch",
+        json!({"id":DRAFT,"include":["projects/alpha:0"]}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.details()["candidate_section_ids"],
+        json!(["one", "two"])
+    );
+    assert_eq!(before, view(&mut app));
+}
+
+#[test]
+fn desktop_can_reorder_cli_sorted_template() {
+    let mut app = review_app();
+    add_project(&mut app, PROJECT, "Alpha");
+    add_project(&mut app, "projects/beta", "Beta");
+    call(
+        &mut app,
+        "resume.build",
+        json!({"general":true,"starter":"technical","selection_id":DRAFT,"page_target":0}),
+    )
+    .unwrap();
+    let ids = |app: &mut App| {
+        view(app)["document_map"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|b| {
+                b["id"]
+                    .as_str()
+                    .filter(|id| id.starts_with("projects/"))
+                    .map(str::to_owned)
+            })
+            .collect::<Vec<_>>()
+    };
+    let initial = ids(&mut app);
+    assert_eq!(initial.len(), 6);
+    call(&mut app,"selection.patch",json!({"id":DRAFT,"entity_order":[initial[3].clone(),initial[0].clone()],"bullet_order":[initial[5],initial[4],initial[2],initial[1]]})).unwrap();
+    let sorted = ids(&mut app);
+    assert_ne!(initial, sorted);
+    let mut outline = call(&mut app, "resume.get", json!({"id":DRAFT})).unwrap()["outline"].take();
+    let projects = outline["sections"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|s| s["sources"].as_array().unwrap().contains(&json!("project")))
+        .unwrap()["placements"]
+        .as_array_mut()
+        .unwrap();
+    assert_eq!(projects[0]["source"], sorted[0]);
+    assert_eq!(projects[0]["bullets"][0], sorted[1]);
+    projects.reverse();
+    for x in projects {
+        x["bullets"].as_array_mut().unwrap().reverse();
+    }
+    call(
+        &mut app,
+        "resume.update",
+        json!({"selection_id":DRAFT,"outline":outline}),
+    )
+    .unwrap();
+    assert_eq!(ids(&mut app), initial);
+    call(&mut app, "history.undo", json!({"selection_id":DRAFT})).unwrap();
+    assert_eq!(ids(&mut app), sorted);
+}
+
+#[test]
+fn budget_reports_final_picks_after_remeasurement_and_refill() {
+    let mut app = review_app();
+    add_project(&mut app, PROJECT, "Alpha");
+    let first = call(
+        &mut app,
+        "pack",
+        json!({"general":true,"selection_id":DRAFT,"page_target":1}),
+    )
+    .unwrap();
+    let measured = call(&mut app, "pack", json!({"selection_id":DRAFT})).unwrap();
+    assert_eq!(first["used_units"], 25.);
+    assert_eq!(first["budget_units"], 100.);
+    assert_eq!(measured["used_units"], first["used_units"]);
+    assert_eq!(measured["budget_units"], first["budget_units"]);
+    call(
+        &mut app,
+        "selection.patch",
+        json!({"id":DRAFT,"exclude":["projects/alpha:1"]}),
+    )
+    .unwrap();
+    let changed = call(&mut app, "pack", json!({"selection_id":DRAFT})).unwrap();
+    assert_eq!(changed["used_units"], 21.);
+    add_project(&mut app, "projects/beta", "Beta");
+    let more = call(
+        &mut app,
+        "pack",
+        json!({"selection_id":DRAFT,"refill":true}),
+    )
+    .unwrap();
+    assert_eq!(more["used_units"], 34.);
+    let unlimited = call(
+        &mut app,
+        "pack",
+        json!({"selection_id":DRAFT,"page_target":0}),
+    )
+    .unwrap();
+    assert_eq!(unlimited["budget_units"], 0.);
+    assert_eq!(unlimited["used_units"], 34.);
 }

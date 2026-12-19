@@ -3,9 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use ablebase_core::api::{App, Request, Response, SCHEMA_VERSION};
-use ablebase_core::{
-    Error, PackParams, RenderParams, ResumeFileKind, SiteExportParams, SiteResumeSpec,
-};
+use ablebase_core::{Error, RenderParams, ResumeFileKind, SiteExportParams, SiteResumeSpec};
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
 
@@ -63,7 +61,7 @@ enum LibraryAction {
 enum SelectionAction {
     /// List saved resume selections
     List,
-    /// Inspect one saved selection (included evidence, presentation overrides, confirmed skills)
+    /// Inspect saved picks, resolved PDF document map, and unresolved bullet references
     Get {
         /// Selection id (e.g. `selection/job/acme`)
         #[arg(long)]
@@ -71,10 +69,16 @@ enum SelectionAction {
     },
     /// Include, exclude, unhide, pin, or reorder evidence in an existing selection
     Patch {
+        /// Compare the printed draft before and after without saving
+        #[arg(long)]
+        dry_run: bool,
+        /// Include entries without bullets on templates
+        #[arg(long, requires = "include")]
+        title_only: bool,
         /// Selection id (e.g. `selection/job/acme`)
         #[arg(long)]
         id: String,
-        /// Comma-separated entity, bullet (`entity:pos`), or skill ids to include
+        /// Comma-separated entity, bullet (full id or `entity:position`), or skill ids to include
         #[arg(long, value_delimiter = ',')]
         include: Option<Vec<String>>,
         /// Comma-separated entity, bullet, or skill ids to hide for this resume
@@ -83,7 +87,7 @@ enum SelectionAction {
         /// Comma-separated hidden ids to restore
         #[arg(long, value_delimiter = ',')]
         unhide: Option<Vec<String>>,
-        /// Comma-separated included bullet refs (`entity:pos`) to pin across re-packs
+        /// Comma-separated included bullet refs (full id or `entity:position`) to pin across re-packs
         #[arg(long, value_delimiter = ',')]
         pin_bullets: Option<Vec<String>>,
         /// Comma-separated included entity ids to pin across re-packs
@@ -99,7 +103,43 @@ enum SelectionAction {
 }
 
 #[derive(Subcommand, Debug)]
+enum HistoryAction {
+    Undo {
+        #[arg(long)]
+        selection: String,
+    },
+    Redo {
+        #[arg(long)]
+        selection: String,
+    },
+}
+
+#[derive(clap::Args, Debug, serde::Serialize)]
+struct Packing {
+    /// Limit automatic projects, counting protected projects first (default unlimited)
+    #[arg(long)]
+    max_projects: Option<usize>,
+    /// Add evidence without removing current picks
+    #[arg(long)]
+    refill: bool,
+    /// Rank automatic choices again, keeping manual placements and overrides
+    #[arg(long, conflicts_with = "refill")]
+    fresh: bool,
+    /// How to use remaining space during generation or refill
+    #[arg(long,default_value="ranked", value_parser=["ranked","existing_entries_first","none"])]
+    fill_strategy: String,
+    /// Omit entries with any of these tags from automatic choices
+    #[arg(long, value_delimiter = ',')]
+    exclude_tags: Vec<String>,
+}
+
+#[derive(Subcommand, Debug)]
 enum Commands {
+    /// Undo or redo one saved draft change
+    History {
+        #[command(subcommand)]
+        action: HistoryAction,
+    },
     /// Check for and install standalone CLI updates from ablebase-releases
     Update {
         /// Check whether a newer version is available without downloading
@@ -151,8 +191,10 @@ enum Commands {
     },
     /// Pack a tailored or general resume selection (run `ablebase render` to write PDF/DOCX)
     Pack {
+        #[command(flatten)]
+        packing: Packing,
         /// Job id (`job/<slug>` or bare `<slug>`)
-        #[arg(long, required_unless_present = "general")]
+        #[arg(long, required_unless_present_any = ["general","selection"])]
         job: Option<String>,
         /// Pack a general (non-JD-tailored) resume using neutral evidence scoring
         #[arg(long)]
@@ -188,6 +230,9 @@ enum Commands {
     },
     /// Render a saved selection to PDF or Word (.docx)
     Render {
+        /// Check selection URLs over the network and return link warnings
+        #[arg(long)]
+        check_links: bool,
         /// Selection id (e.g. `selection/job/acme`)
         #[arg(long)]
         selection: String,
@@ -205,14 +250,20 @@ enum Commands {
     #[command(
         long_about = "Edit a saved selection (`--scope once`) or underlying library record (`--scope library --confirm-library`).\n\
         Valid --field values: text, name, skill_category, show_project_type, section_order,\n\
-        bullet_order, entity_order, hidden, unhide, field_override (target `education/<id>/graduation`),\n\
+        bullet_order, entity_order, hidden, unhide, field_override (target `education/<id>/<field>`),\n\
         clear_field_override, density, file_kind, label."
     )]
     Edit {
+        /// Preview a one-time edit without writing history or exporting a file
+        #[arg(long,conflicts_with_all=["render","confirm_library"])]
+        dry_run: bool,
+        /// Check selection URLs over the network and return link warnings
+        #[arg(long, requires = "render")]
+        check_links: bool,
         /// Selection id (e.g. `selection/job/acme`)
         #[arg(long)]
         selection: String,
-        /// Target id (`entity:pos`, `entity_id`, `skill_id`, `education/<id>/graduation`, `bullet_order`, `entity_order`, etc.)
+        /// Target id (full bullet id, `entity:position`, `entity_id`, `skill_id`, `education/<id>/<field>`, `bullet_order`, `entity_order`, etc.)
         #[arg(long)]
         target: String,
         /// Edit scope: `once` (selection-only) or `library` (mutates DB + requires --confirm-library)
@@ -294,6 +345,8 @@ enum Commands {
 #[derive(Subcommand, Debug)]
 enum ResumeAction {
     Build {
+        #[command(flatten)]
+        packing: Packing,
         #[arg(long)]
         job: Option<String>,
         #[arg(long)]
@@ -310,8 +363,8 @@ enum ResumeAction {
         skills: Option<Vec<String>>,
         #[arg(long,default_value="warn",value_parser=["warn","strict"])]
         fit_policy: String,
-        #[arg(long,default_value="pdf",value_parser=["pdf","docx"])]
-        format: String,
+        #[arg(long,value_parser=["pdf","docx"])]
+        format: Option<String>,
     },
 }
 
@@ -341,9 +394,17 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mut app = App::open(cli.db.as_deref())?;
 
     match cli.command {
+        Commands::History { action } => {
+            let (command, selection) = match action {
+                HistoryAction::Undo { selection } => ("history.undo", selection),
+                HistoryAction::Redo { selection } => ("history.redo", selection),
+            };
+            dispatch_print(&mut app, command, json!({"selection_id":selection}))
+        }
         Commands::Resume {
             action:
                 ResumeAction::Build {
+                    packing,
                     job,
                     starter,
                     selection,
@@ -354,10 +415,22 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     fit_policy,
                     format,
                 },
-        } => dispatch_print(
+        } => dispatch_pack(
             &mut app,
             "resume.build",
-            json!({"job_id":job,"general":job.is_none(),"starter":starter,"selection_id":selection,"page_target":pages,"fit_policy":fit_policy,"file_kind":format,"accept_matches":accept_matches,"general_skills":general_skills,"confirmed_skills":skill_list(skills)}),
+            packing,
+            json!({
+                "job_id": job,
+                "general": job.is_none(),
+                "starter": starter,
+                "selection_id": selection,
+                "page_target": pages,
+                "fit_policy": fit_policy,
+                "file_kind": format,
+                "accept_matches": accept_matches,
+                "general_skills": general_skills,
+                "confirmed_skills": skill_list(skills)
+            }),
         ),
         Commands::Json => {
             let mut buf = String::new();
@@ -384,6 +457,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         ),
         Commands::Match { job } => dispatch_print(&mut app, "match", json!({ "job_id": job })),
         Commands::Pack {
+            packing,
             job,
             general,
             pages,
@@ -403,34 +477,19 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             } else {
                 None
             };
-            let params = PackParams {
-                starter: None,
-                fit_policy: Default::default(),
-                general_skills: false,
-                job_id: job,
-                job: None,
-                general,
-                page_target: pages,
-                selection_id: selection,
-                density: density
-                    .as_deref()
-                    .map(|s| serde_json::from_value(json!(s)))
-                    .transpose()
-                    .map_err(|e| Error::InvalidParams(e.to_string()))?,
-                label,
-                file_kind: format
-                    .as_deref()
-                    .map(|s| serde_json::from_value(json!(s)))
-                    .transpose()
-                    .map_err(|e| Error::InvalidParams(e.to_string()))?,
-                enforce_rules: rule_override,
-                accept_matches,
-                confirmed_skills: skill_list(skills),
-                strict_page_target: false,
-            };
-            print_result(ablebase_build::pack(&mut app, params))
+            dispatch_pack(
+                &mut app,
+                "pack",
+                packing,
+                json!({
+                    "job_id":job,"general":general,"page_target":pages,"selection_id":selection,
+                    "density":density,"label":label,"file_kind":format,"enforce_rules":rule_override,
+                    "accept_matches": accept_matches, "confirmed_skills":skill_list(skills)
+                }),
+            )
         }
         Commands::Render {
+            check_links,
             selection,
             out,
             format,
@@ -438,6 +497,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         } => {
             let effective_format = render_format(format.as_deref(), out.as_deref())?;
             let params = RenderParams {
+                check_links,
                 selection_id: selection,
                 out_dir: out.map(|p| p.display().to_string()),
                 format: effective_format,
@@ -446,6 +506,8 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             print_result(ablebase_build::render(&mut app, params))
         }
         Commands::Edit {
+            dry_run,
+            check_links,
             selection,
             target,
             scope,
@@ -461,6 +523,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 "target": target,
                 "scope": scope,
                 "confirm_library": confirm_library,
+                "dry_run": dry_run,
             });
             if let Some(t) = text {
                 params["text"] = json!(t);
@@ -476,11 +539,12 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 command: "resume.edit".into(),
                 params,
             };
-            let res = app.handle(req).and_then(|mut v| {
+            let res = ablebase_build::handle_request(&mut app, req).and_then(|mut v| {
                 if render {
                     let r = ablebase_build::render(
                         &mut app,
                         RenderParams {
+                            check_links,
                             selection_id: selection.clone(),
                             out_dir: out.map(|p| p.display().to_string()),
                             format: fmt,
@@ -576,6 +640,8 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             }
             SelectionAction::Patch {
                 id,
+                dry_run,
+                title_only,
                 include,
                 exclude,
                 unhide,
@@ -584,7 +650,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 bullet_order,
                 entity_order,
             } => {
-                let mut params = json!({ "id": id });
+                let mut params = json!({ "id": id, "dry_run":dry_run, "title_only":title_only });
                 if let Some(items) = skill_list(include) {
                     params["include"] = json!(items);
                 }
@@ -664,6 +730,19 @@ fn skill_list(skills: Option<Vec<String>>) -> Option<Vec<String>> {
             .filter(|s| !s.is_empty())
             .collect()
     })
+}
+
+fn dispatch_pack(
+    app: &mut App,
+    command: &str,
+    packing: Packing,
+    mut params: Value,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    params
+        .as_object_mut()
+        .unwrap()
+        .extend(serde_json::to_value(packing)?.as_object().unwrap().clone());
+    dispatch_print(app, command, params)
 }
 
 fn dispatch_print(

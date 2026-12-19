@@ -557,22 +557,43 @@ fn build_education_section(
     let title = section_title_block("education", prefs, map);
     let mut entries = Vec::with_capacity(edu.len());
     for e in &edu {
-        let inst = resolve_text(presentation, &e.id, &e.institution).to_string();
-        push_block(map, &e.id, "entity", "education", &inst);
-        // Per-resume override (`education/<slug>/graduation`) wins over the library row, which
-        // is never modified; the result still goes through `format_education_graduation`.
-        let graduation = resolve_field(presentation, &e.id, "graduation", e.graduation.as_deref())
-            .map(str::to_owned);
-        entries.push(EducationEntry {
+        let field = |key: &str, value: Option<&str>| {
+            resolve_field(presentation, &e.id, key, value)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+        };
+        let inst = resolve_text(presentation, &e.id, &e.institution);
+        let entry = EducationEntry {
             id: e.id.clone(),
-            institution: inst,
-            location: e.location.clone(),
-            degree: e.degree.clone(),
-            minor: e.minor.clone(),
-            gpa: e.gpa.clone(),
-            graduation,
-            status: e.status.clone(),
-        });
+            institution: field("institution", Some(inst)).unwrap_or_else(|| inst.into()),
+            location: field("location", e.location.as_deref()),
+            degree: field("degree", e.degree.as_deref()),
+            minor: field("minor", e.minor.as_deref()),
+            gpa: field("gpa", e.gpa.as_deref()),
+            graduation: field("graduation", e.graduation.as_deref()),
+            status: field("status", e.status.as_deref()),
+        };
+        push_block(map, &e.id, "entity", "education", &entry.institution);
+        let date =
+            format_education_graduation(entry.graduation.as_deref(), entry.status.as_deref());
+        let minor = entry.minor.as_ref().map(|v| format!("Minor in {v}"));
+        let gpa = entry
+            .gpa
+            .as_ref()
+            .filter(|_| prefs.show_gpa)
+            .map(|v| format!("GPA: {v}"));
+        for (key, text) in [
+            ("location", entry.location.as_deref()),
+            ("degree", entry.degree.as_deref()),
+            ("minor", minor.as_deref()),
+            ("graduation", Some(date.as_str())),
+            ("gpa", gpa.as_deref()),
+        ] {
+            if let Some(text) = text.filter(|s| !s.is_empty()) {
+                push_block(map, &format!("{}/{key}", e.id), "detail", "education", text);
+            }
+        }
+        entries.push(entry);
     }
     Some(ResumeSection::Education { title, entries })
 }
