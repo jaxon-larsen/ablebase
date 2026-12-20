@@ -659,4 +659,47 @@ mod tests {
         assert!(err.to_string().contains("SHA-256 mismatch"), "{err}");
         assert_eq!(fs::read(&target_exe).unwrap(), b"original");
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_follows_symlink_and_replaces_resolved_target() {
+        let (artifact_name, bin_name) = platform_cli_artifact().unwrap();
+        let new_bin = b"#!/bin/sh\necho ablebase 0.2.1\n";
+        let archive = build_test_archive(artifact_name, &[(bin_name, new_bin)]);
+        let sum = sha256_hex(&archive);
+        let sums_txt = format!("{sum}  {artifact_name}\n");
+
+        let base = spawn_mock_release_server(vec![
+            (
+                "/releases/download/v0.2.1/SHA256SUMS.txt".into(),
+                sums_txt.into_bytes(),
+                200,
+            ),
+            (
+                format!("/releases/download/v0.2.1/{artifact_name}"),
+                archive,
+                200,
+            ),
+        ]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let real_dir = dir.path().join("Ablebase").join("cli");
+        let bin_dir = dir.path().join("bin");
+        fs::create_dir_all(&real_dir).unwrap();
+        fs::create_dir_all(&bin_dir).unwrap();
+
+        let real_exe = real_dir.join(bin_name);
+        let symlink_exe = bin_dir.join(bin_name);
+        fs::write(&real_exe, b"old-binary").unwrap();
+        std::os::unix::fs::symlink(&real_exe, &symlink_exe).unwrap();
+
+        let outcome = install_cli_update_at(&base, &symlink_exe, "0.2.0", Some("0.2.1")).unwrap();
+        assert!(outcome.updated);
+        assert!(symlink_exe
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read(&real_exe).unwrap(), new_bin);
+    }
 }

@@ -80,7 +80,9 @@ fn docx_parts(path: &Path) -> (String, String) {
 }
 
 fn assert_markers(label: &str, text: &str) {
-    let first = text.find("First sentence.").unwrap_or_else(|| panic!("{label} missing first line: {text}"));
+    let first = text
+        .find("First sentence.")
+        .unwrap_or_else(|| panic!("{label} missing first line: {text}"));
     let second = text
         .find("Second sentence.")
         .unwrap_or_else(|| panic!("{label} missing second line: {text}"));
@@ -116,7 +118,10 @@ fn exported_pdf_and_docx_keep_edits_for_original_and_template_drafts() {
     let mut app = seeded_app(Db::open(&db_path).unwrap());
     let original_education = json!(app.db.get_education("education/cascade-bs").unwrap());
 
-    for (starter, selection) in [(None, "selection/original-export"), (Some("technical"), "selection/template-export")] {
+    for (starter, selection) in [
+        (None, "selection/original-export"),
+        (Some("technical"), "selection/template-export"),
+    ] {
         let mut build = json!({
             "general": true,
             "selection_id": selection,
@@ -212,8 +217,12 @@ fn exported_pdf_and_docx_keep_edits_for_original_and_template_drafts() {
             document.contains("<w:br/>") || document.contains("<w:br "),
             "{selection} docx missing a line break: {document}"
         );
-        let fuzzy = document.find("Added fuzzy search").expect("reordered docx bullet");
-        let sqlite = document.find("SQLite-backed Rust CLI").expect("original docx bullet");
+        let fuzzy = document
+            .find("Added fuzzy search")
+            .expect("reordered docx bullet");
+        let sqlite = document
+            .find("SQLite-backed Rust CLI")
+            .expect("original docx bullet");
         assert!(fuzzy < sqlite, "{selection} docx ignored bullet_order");
         assert!(
             !document.contains("Cut dashboard query latency"),

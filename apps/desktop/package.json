@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite dev",
-    "test:release": "node --test scripts/release.test.mjs scripts/reuse-cli.test.mjs scripts/ort.test.mjs",
+    "test:release": "node scripts/version-check.mjs && node --test scripts/release.test.mjs scripts/reuse-cli.test.mjs scripts/ort.test.mjs",
     "fetch:ort": "node scripts/fetch-ort.mjs",
     "smoke:windows": "node scripts/smoke-windows.mjs",
     "start": "tauri dev",

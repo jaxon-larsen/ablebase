@@ -28,7 +28,10 @@ fn ort_version() -> &'static str {
     VERSION.get_or_init(|| {
         const SPEC: &str = include_str!("ort-runtime.json");
         let marker = "\"version\": \"";
-        let start = SPEC.find(marker).expect("ort-runtime.json is missing version") + marker.len();
+        let start = SPEC
+            .find(marker)
+            .expect("ort-runtime.json is missing version")
+            + marker.len();
         let end = SPEC[start..]
             .find('"')
             .expect("ort-runtime.json version is unterminated")

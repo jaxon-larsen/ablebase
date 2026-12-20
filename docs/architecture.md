@@ -11,7 +11,7 @@ Desktop and the CLI use the same local library and [command dispatcher](../crate
 | [CLI](../crates/ablebase-cli/src/main.rs) | Expose [JSON and subcommands](cli.md), choose a library and report exit status. |
 | [Desktop](../apps/desktop/) | Present the same operations in a SvelteKit UI through a Tauri bridge. |
 
-The [release workflow](releases.md) distributes installers, signed Desktop updates and standalone CLI archives. `ablebase update` checks the CLI archive's SHA-256 before installing it.
+The [release workflow](releases.md) distributes installers, signed Desktop updates and standalone CLI archives. `ablebase update` checks the CLI archive's SHA-256 before installing it, and Desktop updates also sync detected user-installed CLI binaries (canonicalizing symlink targets such as `~/.local/bin/ablebase` → `Ablebase/cli`).
 
 ```mermaid
 flowchart TB
