@@ -114,7 +114,12 @@ export function reuseCli({
   const extracted = join(dest, "extracted");
   mkdirSync(extracted, { recursive: true });
   if (extract) extract(zipPath, extracted);
-  else execFileSync("tar", ["-xf", zipPath, "-C", extracted], { stdio: "inherit" });
+  else if (process.platform === "win32") {
+    const tar = process.env.SystemRoot ? join(process.env.SystemRoot, "System32", "tar.exe") : "tar";
+    execFileSync(tar, ["-xf", zipPath, "-C", extracted], { stdio: "inherit" });
+  } else {
+    execFileSync("unzip", ["-oq", zipPath, "-d", extracted], { stdio: "inherit" });
+  }
 
   const files = expectedFiles(os);
   const names = readdirSync(extracted).sort();

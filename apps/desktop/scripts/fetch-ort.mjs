@@ -36,7 +36,12 @@ function download(url, dest) {
 
 function extract(nupkg, entry, destDir) {
   mkdirSync(destDir, { recursive: true });
-  execFileSync("tar", ["-xf", nupkg, "-C", destDir, entry], { stdio: "inherit" });
+  if (process.platform === "win32") {
+    const tar = process.env.SystemRoot ? join(process.env.SystemRoot, "System32", "tar.exe") : "tar";
+    execFileSync(tar, ["-xf", nupkg, "-C", destDir, entry], { stdio: "inherit" });
+  } else {
+    execFileSync("unzip", ["-oq", nupkg, entry, "-d", destDir], { stdio: "inherit" });
+  }
 }
 
 export async function fetchOrt({
