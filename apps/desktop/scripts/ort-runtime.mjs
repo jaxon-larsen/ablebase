@@ -1,7 +1,8 @@
 // Shared ONNX Runtime version, platform mapping, cache path, and architecture checks.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createReadStream, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -91,6 +92,21 @@ export function hashFile(path, algorithm, encoding) {
     stream.on("error", reject);
     stream.on("end", () => resolveHash(hash.digest(encoding)));
   });
+}
+
+export function extractZip(archive, destDir, entry, platform = process.platform) {
+  mkdirSync(destDir, { recursive: true });
+  if (platform === "win32") {
+    const tar = process.env.SystemRoot ? join(process.env.SystemRoot, "System32", "tar.exe") : "tar";
+    const args = ["-xf", archive, "-C", destDir];
+    if (entry) args.push(entry);
+    execFileSync(tar, args, { stdio: "inherit" });
+  } else {
+    const args = ["-oq", archive];
+    if (entry) args.push(entry);
+    args.push("-d", destDir);
+    execFileSync("unzip", args, { stdio: "inherit" });
+  }
 }
 
 export function existingRuntime(platform = process.platform, arch = process.arch) {

@@ -172,6 +172,15 @@ fn json_help_describes_public_commands() {
     ] {
         assert!(help.contains(name));
     }
+    let version = Command::new(env!("CARGO_BIN_EXE_ablebase"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(version.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&version.stdout).trim(),
+        format!("ablebase {}", env!("CARGO_PKG_VERSION"))
+    );
 }
 
 #[test]

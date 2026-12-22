@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { assertNativeArch, cacheDir, existingRuntime, hostPlatform, spec } from "./ort-runtime.mjs";
+import { assertNativeArch, cacheDir, existingRuntime, extractZip, hostPlatform, spec } from "./ort-runtime.mjs";
 import { fetchOrt } from "./fetch-ort.mjs";
-import { readFileSync } from "node:fs";
+import { findMsiFileEntry } from "./verify-ort-bundles.mjs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -84,4 +85,41 @@ test("fetch-ort reuses a verified cached library", async () => {
     if (previous.ORT_DYLIB_PATH === undefined) delete process.env.ORT_DYLIB_PATH;
     else process.env.ORT_DYLIB_PATH = previous.ORT_DYLIB_PATH;
   }
+});
+
+test("extractZip unpacks a real zip archive including a single entry", () => {
+  const dir = join(tmpdir(), "ort-zip-" + Math.random().toString(16).slice(2));
+  const src = join(dir, "src");
+  const out = join(dir, "out");
+  const archive = join(dir, "sample.zip");
+  mkdirSync(join(src, "nested"), { recursive: true });
+  writeFileSync(join(src, "nested", "target.txt"), "ok");
+  writeFileSync(join(src, "other.txt"), "skip");
+  try {
+    if (process.platform === "win32") {
+      const tar = process.env.SystemRoot ? join(process.env.SystemRoot, "System32", "tar.exe") : "tar";
+      execFileSync(tar, ["-a", "-cf", archive, "-C", src, "."]);
+    } else {
+      execFileSync("zip", ["-qr", archive, "."], { cwd: src });
+    }
+    extractZip(archive, out, "nested/target.txt");
+    assert.equal(readFileSync(join(out, "nested", "target.txt"), "utf8"), "ok");
+    assert.equal(existsSync(join(out, "other.txt")), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("findMsiFileEntry matches MSI short|long filenames and checks file size", () => {
+  const table = [
+    "Path\trif24zcg.exe|ablebase-desktop.exe\t75020288",
+    "PathFile_I214912ba36f64ee9832c9903d0eb8418\tREADME.md\t1067",
+    "PathFile_I4626abd076a9482e887beec46aaf5457\ttrfx5ypi.dll|onnxruntime.dll\t14203464",
+  ].join("\r\n");
+  assert.equal(
+    findMsiFileEntry(table, "onnxruntime.dll", 14203464),
+    "PathFile_I4626abd076a9482e887beec46aaf5457",
+  );
+  assert.throws(() => findMsiFileEntry(table, "onnxruntime.dll", 999), /size mismatch/);
+  assert.throws(() => findMsiFileEntry(table, "missing.dll", 1), /missing missing\.dll/);
 });

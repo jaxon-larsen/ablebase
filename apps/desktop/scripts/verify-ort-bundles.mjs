@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { hostPlatform } from "./ort-runtime.mjs";
 
 const mapped = hostPlatform();
@@ -28,16 +29,16 @@ function assertListed(label, text) {
   assert.match(text, new RegExp(mapped.lib.replace(/\./g, "\\.")), label + " is missing " + mapped.lib);
 }
 
-const roots = ["target", join("apps", "desktop", "src-tauri", "target")]
-  .map(path => resolve(path))
-  .filter(existsSync);
-assert.ok(roots.length, "No Cargo target directory found");
-
-const files = roots.flatMap(root => walk(join(root, "release", "bundle")));
-assert.ok(files.length, "No desktop bundles found");
-
-const resources = resolve("apps", "desktop", "src-tauri", "resources", mapped.lib);
-assert.ok(existsSync(resources), "Staged resource missing: " + resources);
+export function findMsiFileEntry(tableText, libName, expectedSize) {
+  const entry = tableText
+    .split(/\r?\n/)
+    .map(line => line.split("\t"))
+    .find(([, name]) => name && name.split("|").pop().toLowerCase() === libName.toLowerCase());
+  assert.ok(entry, "MSI File table is missing " + libName + "\n" + tableText);
+  const [cabKey, , fileSize] = entry;
+  assert.equal(Number(fileSize), expectedSize, "MSI size mismatch for " + libName);
+  return cabKey;
+}
 
 function msiFileTable(msiPath) {
   const script = [
@@ -53,50 +54,59 @@ function msiFileTable(msiPath) {
   });
 }
 
-if (process.platform === "win32") {
-  const setup = files.find(path => path.endsWith("-setup.exe"));
-  const msi = files.find(path => path.endsWith(".msi"));
-  assert.ok(setup, "NSIS installer missing");
-  assert.ok(msi, "MSI installer missing");
-  assertListed(setup, listing("7z", ["l", setup]));
-  const msiTable = msiFileTable(msi);
-  const expectedSize = statSync(resources).size;
-  const entry = msiTable
-    .split(/\r?\n/)
-    .map(line => line.split("\t"))
-    .find(([, name]) => name && name.split("|").pop().toLowerCase() === mapped.lib.toLowerCase());
-  assert.ok(entry, msi + " File table is missing " + mapped.lib + "\n" + msiTable);
-  const [cabKey, , fileSize] = entry;
-  assert.equal(Number(fileSize), expectedSize, msi + " size mismatch for " + mapped.lib);
-  const msiContents = listing("7z", ["l", msi]);
-  assert.ok(msiContents.includes(cabKey), msi + " CAB is missing key " + cabKey + " for " + mapped.lib + "\n" + msiContents);
-} else if (process.platform === "linux") {
-  const deb = files.find(path => path.endsWith(".deb"));
-  const appimage = files.find(path => path.endsWith(".AppImage"));
-  assert.ok(deb, "deb bundle missing");
-  assert.ok(appimage, "AppImage bundle missing");
-  assertListed(deb, listing("dpkg-deb", ["-c", deb]));
-  const extractDir = mkdtempSync(join(tmpdir(), "ablebase-appimage-"));
-  try {
-    listing(appimage, ["--appimage-extract"], { cwd: extractDir });
-    assertListed(appimage, listing("find", [join(extractDir, "squashfs-root"), "-name", mapped.lib]));
-  } finally {
-    rmSync(extractDir, { recursive: true, force: true });
+function main() {
+  const roots = ["target", join("apps", "desktop", "src-tauri", "target")]
+    .map(path => resolve(path))
+    .filter(existsSync);
+  assert.ok(roots.length, "No Cargo target directory found");
+
+  const files = roots.flatMap(root => walk(join(root, "release", "bundle")));
+  assert.ok(files.length, "No desktop bundles found");
+
+  const resources = resolve("apps", "desktop", "src-tauri", "resources", mapped.lib);
+  assert.ok(existsSync(resources), "Staged resource missing: " + resources);
+
+  if (process.platform === "win32") {
+    const setup = files.find(path => path.endsWith("-setup.exe"));
+    const msi = files.find(path => path.endsWith(".msi"));
+    assert.ok(setup, "NSIS installer missing");
+    assert.ok(msi, "MSI installer missing");
+    assertListed(setup, listing("7z", ["l", setup]));
+    const cabKey = findMsiFileEntry(msiFileTable(msi), mapped.lib, statSync(resources).size);
+    const msiContents = listing("7z", ["l", msi]);
+    assert.ok(msiContents.includes(cabKey), msi + " CAB is missing key " + cabKey + " for " + mapped.lib + "\n" + msiContents);
+  } else if (process.platform === "linux") {
+    const deb = files.find(path => path.endsWith(".deb"));
+    const appimage = files.find(path => path.endsWith(".AppImage"));
+    assert.ok(deb, "deb bundle missing");
+    assert.ok(appimage, "AppImage bundle missing");
+    assertListed(deb, listing("dpkg-deb", ["-c", deb]));
+    const extractDir = mkdtempSync(join(tmpdir(), "ablebase-appimage-"));
+    try {
+      listing(appimage, ["--appimage-extract"], { cwd: extractDir });
+      assertListed(appimage, listing("find", [join(extractDir, "squashfs-root"), "-name", mapped.lib]));
+    } finally {
+      rmSync(extractDir, { recursive: true, force: true });
+    }
+  } else {
+    const appTar = files.find(path => path.endsWith(".app.tar.gz"));
+    const dmg = files.find(path => path.endsWith(".dmg"));
+    assert.ok(appTar, "macOS updater archive missing");
+    assert.ok(dmg, "dmg bundle missing");
+    assertListed(appTar, listing("tar", ["-tzf", appTar]));
+    const mount = mkdtempSync(join(tmpdir(), "ablebase-dmg-"));
+    try {
+      listing("hdiutil", ["attach", "-nobrowse", "-readonly", "-mountpoint", mount, dmg]);
+      assertListed(dmg, listing("find", [mount, "-name", mapped.lib]));
+    } finally {
+      try { listing("hdiutil", ["detach", mount]); } catch { /* already detached */ }
+      rmSync(mount, { recursive: true, force: true });
+    }
   }
-} else {
-  const appTar = files.find(path => path.endsWith(".app.tar.gz"));
-  const dmg = files.find(path => path.endsWith(".dmg"));
-  assert.ok(appTar, "macOS updater archive missing");
-  assert.ok(dmg, "dmg bundle missing");
-  assertListed(appTar, listing("tar", ["-tzf", appTar]));
-  const mount = mkdtempSync(join(tmpdir(), "ablebase-dmg-"));
-  try {
-    listing("hdiutil", ["attach", "-nobrowse", "-readonly", "-mountpoint", mount, dmg]);
-    assertListed(dmg, listing("find", [mount, "-name", mapped.lib]));
-  } finally {
-    try { listing("hdiutil", ["detach", mount]); } catch { /* already detached */ }
-    rmSync(mount, { recursive: true, force: true });
-  }
+
+  console.log("Verified " + mapped.lib + " in desktop bundles");
 }
 
-console.log("Verified " + mapped.lib + " in desktop bundles");
+if (resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main();
+}

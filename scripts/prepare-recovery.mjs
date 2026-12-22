@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { basename, dirname, join } from "node:path";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { extractZip } from "../apps/desktop/scripts/ort-runtime.mjs";
 
 const hashes = {
   "ablebase-cli-linux-x86_64.tar.gz": "bc9ddb8be4b9376e200fad63c46f34b778b4a1138a1637642dffcefcca67d358",
@@ -19,5 +20,8 @@ writeFileSync(name,bytes,{flag:"wx"});
 writeFileSync(name+".sha256",hash+"  "+name+"\n",{flag:"wx"});
 const dir=join(dirname(archive),"reader");
 mkdirSync(dir,{mode:0o700});
-const tar = process.platform === "win32" && process.env.SystemRoot ? join(process.env.SystemRoot, "System32", "tar.exe") : "tar";
-execFileSync(tar, ["-xf", archive, "-C", dir]);
+if (archive.endsWith(".zip")) {
+  extractZip(archive, dir);
+} else {
+  execFileSync("tar", ["-xf", archive, "-C", dir]);
+}
