@@ -148,6 +148,7 @@ export async function installAndRestart() {
     });
 
     updaterState.status = "installing";
+    await invoke("retain_installed_reader");
     try {
       const cli = await invoke<CliUpdateOutcome | null>("sync_installed_cli", {
         targetVersion: update.version,

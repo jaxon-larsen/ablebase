@@ -530,6 +530,7 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
 }
 
 pub fn write_site_export(db: &Db, out_path: &Path, include_excluded: bool) -> Result<SiteExport> {
+    db.check_export_path(out_path)?;
     let export = build_site_export(db, include_excluded)?;
     if let Some(parent) = out_path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -538,7 +539,7 @@ pub fn write_site_export(db: &Db, out_path: &Path, include_excluded: bool) -> Re
         }
     }
     let json = serde_json::to_string_pretty(&export)?;
-    fs::write(out_path, format!("{json}\n"))
+    crate::files::write_atomic(out_path, format!("{json}\n").as_bytes())
         .map_err(|e| Error::Internal(format!("write site export: {e}")))?;
     Ok(export)
 }
@@ -721,15 +722,11 @@ mod tests {
             rel: "skills".into(),
         })
         .unwrap();
-        let general: Job =
-            serde_json::from_value(json!({ "id": "job/general", "mode": "general" })).unwrap();
-        db.upsert_job(general).unwrap();
-
         let tmp = tempfile::tempdir().unwrap();
         let zip = tmp.path().join("library.zip");
         export_zip(&db, &zip, true).unwrap();
         let restored = Db::open_in_memory().unwrap();
-        import_zip(&restored, &zip, ImportMode::Replace, None).unwrap();
+        import_zip(&restored, &zip, ImportMode::Replace).unwrap();
 
         let path = tmp.path().join("ablebase.json");
         write_site_export(&restored, &path, false).unwrap();
@@ -740,7 +737,7 @@ mod tests {
         assert_eq!(entities["projects/demo"]["bullets"], json!(["Bullet 1"]));
         assert_eq!(entities["projects/demo"]["links"], json!({}));
 
-        let scores = crate::scoring::score_job(&restored, "job/general").unwrap();
+        let scores = crate::scoring::score_posting(&restored, None, None).unwrap();
         assert!(scores.skill_scores.contains_key("skills/resume-only"));
         assert!(!scores.skill_scores.contains_key("skills/portfolio-only"));
         assert!(scores.bullet_scores.contains_key("projects/demo:0"));

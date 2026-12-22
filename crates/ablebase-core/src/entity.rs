@@ -92,19 +92,6 @@ impl EntityKind {
         )
     }
 
-    /// Experience/project blocks are dropped from a selection when no bullets remain.
-    pub fn requires_included_bullets(self) -> bool {
-        matches!(self, Self::Experience | Self::Project)
-    }
-
-    /// Soft trailing entities the PDF fitter may drop first under overflow.
-    pub fn is_fit_trailing(self) -> bool {
-        matches!(
-            self,
-            Self::Award | Self::Certification | Self::Class | Self::Publication
-        )
-    }
-
     /// Kinds that appear as scored library entities (excludes profile/bullet).
     pub const ALL: [Self; 10] = [
         Self::Profile,
@@ -198,22 +185,6 @@ impl Entity {
             Self::Publication(p) => &p.id,
             Self::Bullet(b) => &b.id,
         }
-    }
-
-    pub fn set_primary_text(&mut self, text: String) -> Result<()> {
-        match self {
-            Self::Profile(p) => p.full_name = text,
-            Self::Experience(e) => e.title = text,
-            Self::Education(e) => e.institution = text,
-            Self::Project(p) => p.name = text,
-            Self::Skill(s) => s.name = text,
-            Self::Award(a) => a.name = text,
-            Self::Certification(c) => c.name = text,
-            Self::Class(c) => c.name = text,
-            Self::Publication(p) => p.title = text,
-            Self::Bullet(b) => b.text = text,
-        }
-        Ok(())
     }
 
     /// Text blob used for hybrid/lexical scoring embeddings.
@@ -321,21 +292,6 @@ pub(crate) fn join_entity_text(parts: &[&str], keywords: &[String]) -> String {
     out
 }
 
-/// Resolve a `resume.edit` library target to `(kind, lookup_id)`.
-pub fn infer_library_target(target: &str) -> Result<(EntityKind, &str)> {
-    if BulletRef::entity_id_of(target).is_some() {
-        return Ok((EntityKind::Bullet, target));
-    }
-    let kind = EntityKind::from_id(target)
-        .ok_or_else(|| Error::InvalidParams(format!("cannot library-edit target: {target}")))?;
-    let id = if kind == EntityKind::Profile {
-        "profile"
-    } else {
-        target
-    };
-    Ok((kind, id))
-}
-
 impl Db {
     pub fn get_entity(&self, kind: EntityKind, id: &str) -> Result<Entity> {
         match kind {
@@ -373,73 +329,6 @@ impl Db {
             Entity::Publication(p) => self.upsert_publication(p),
             Entity::Bullet(b) => self.upsert_bullet(b),
         }
-    }
-
-    /// Apply a library-scope primary-text edit for `target`.
-    pub fn apply_entity_primary_edit(
-        &self,
-        target: &str,
-        field: &str,
-        new_text: &str,
-    ) -> Result<()> {
-        let (kind, id) = infer_library_target(target)?;
-        if kind == EntityKind::Profile {
-            let is_name = target == "profile" || target == "profile.full_name";
-            if !is_name && target != "profile.summary" {
-                return Err(Error::InvalidParams(format!(
-                    "unsupported profile target: {target}"
-                )));
-            }
-            // Never invent a name: a missing profile can only be created by naming it.
-            let mut p = match self.get_profile() {
-                Ok(p) => p,
-                Err(Error::NotFound(_)) if is_name => Profile {
-                    id: "profile".into(),
-                    full_name: String::new(),
-                    headline: None,
-                    email: None,
-                    phone: None,
-                    location: None,
-                    links: serde_json::json!({}),
-                    summary: None,
-                    updated_at: String::new(),
-                },
-                Err(Error::NotFound(_)) => {
-                    return Err(Error::InvalidParams(
-                        "no profile yet: set the profile name before editing its summary".into(),
-                    ));
-                }
-                Err(e) => return Err(e),
-            };
-            if is_name {
-                p.full_name = new_text.to_string();
-            } else {
-                p.summary = Some(new_text.to_string());
-            }
-            let mut entity = Entity::Profile(p);
-            self.validate_entity(&mut entity)?;
-            let Entity::Profile(p) = entity else {
-                unreachable!("validate_entity keeps the entity kind");
-            };
-            self.upsert_profile(p)?;
-            return Ok(());
-        }
-        if kind == EntityKind::Skill {
-            match field {
-                "name" | "text" => {}
-                other => {
-                    return Err(Error::InvalidParams(format!(
-                        "library skill edit field must be name, got {other}"
-                    )));
-                }
-            }
-        }
-        let mut entity = self.get_entity(kind, id)?;
-        entity.set_primary_text(new_text.to_string())?;
-        // Same blank / newline / length rules as `entity.upsert`.
-        self.validate_entity(&mut entity)?;
-        self.upsert_entity(entity)?;
-        Ok(())
     }
 }
 

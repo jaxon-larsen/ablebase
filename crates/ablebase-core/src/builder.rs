@@ -1,8 +1,6 @@
 //! Document composition is stored by value. Only evidence references are live.
 use crate::store::{decode, new_id};
-use crate::{
-    Db, EntityKind, Error, Included, LibrarySettings, PresentationOverrides, Result, Selection,
-};
+use crate::{Db, EntityKind, Error, Included, Result};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -97,7 +95,8 @@ pub struct Placement {
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct Section {
+pub struct Section<P = Placement> {
+    #[serde(default = "new_id")]
     pub id: String,
     pub title: String,
     pub sources: Vec<String>,
@@ -109,23 +108,63 @@ pub struct Section {
     pub hide_source: bool,
     pub max_entries: Option<usize>,
     pub max_bullets: Option<usize>,
+    #[serde(alias = "max_bullets_per_entry")]
     pub per_entry: Option<usize>,
+    pub max_skills_per_heading: Option<usize>,
+    pub skill_target: Option<usize>,
+    pub min_course_number: Option<u32>,
     pub order: String,
     pub arrangement: String,
-    pub placements: Vec<Placement>,
+    pub placements: Vec<P>,
+}
+impl<P> Section<P> {
+    pub fn with_placements<T>(self, placements: Vec<T>) -> Section<T> {
+        Section {
+            id: self.id,
+            title: self.title,
+            sources: self.sources,
+            hidden: self.hidden,
+            tags: self.tags,
+            exclude_tags: self.exclude_tags,
+            priority: self.priority,
+            manual_only: self.manual_only,
+            hide_source: self.hide_source,
+            max_entries: self.max_entries,
+            max_bullets: self.max_bullets,
+            per_entry: self.per_entry,
+            max_skills_per_heading: self.max_skills_per_heading,
+            skill_target: self.skill_target,
+            min_course_number: self.min_course_number,
+            order: self.order,
+            arrangement: self.arrangement,
+            placements,
+        }
+    }
+    pub fn validate_limits(&self) -> Result<()> {
+        if self
+            .skill_target
+            .zip(self.max_entries)
+            .is_some_and(|(t, m)| t > m)
+            || ((self.skill_target.is_some() || self.max_skills_per_heading.is_some())
+                && !self.sources.iter().any(|k| k == "skill"))
+            || (self.min_course_number.is_some() && !self.sources.iter().any(|k| k == "class"))
+        {
+            return Err(Error::InvalidParams(format!(
+                "{}: invalid section limits",
+                self.id
+            )));
+        }
+        Ok(())
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Outline {
-    #[serde(skip)]
-    pub filling: bool,
     /// During additive fit the oracle and final composition retain every placement.
     #[serde(skip)]
     pub refilling: bool,
     pub style: Style,
     pub sections: Vec<Section>,
-    pub unlimited: bool,
-    pub general_skills: bool,
 }
 pub const STARTERS: &[(&str, &str, &str, u32)] = &[
     (
@@ -202,6 +241,34 @@ pub fn title(key: &str) -> String {
     }
     .into()
 }
+fn section_choice(key: &str) -> Section {
+    Section {
+        id: new_id(),
+        title: if key == "custom" {
+            "Custom section".into()
+        } else {
+            title(key)
+        },
+        sources: if key == "custom" {
+            vec![]
+        } else {
+            vec![key.into()]
+        },
+        ..Default::default()
+    }
+}
+
+pub fn section_choices() -> Vec<Section> {
+    let mut seen = HashSet::new();
+    STARTERS
+        .iter()
+        .flat_map(|t| t.2.split_whitespace())
+        .chain(["custom"])
+        .filter(|k| seen.insert(*k))
+        .map(section_choice)
+        .collect()
+}
+
 pub fn starter(name: &str) -> Result<(Outline, u32)> {
     let (_, _, keys, pages) = STARTERS
         .iter()
@@ -214,77 +281,22 @@ pub fn starter(name: &str) -> Result<(Outline, u32)> {
         "career" => 4,
         _ => 1,
     };
-    let sections = keys
-        .split_whitespace()
-        .map(|key| Section {
-            id: new_id(),
-            title: title(key),
-            sources: vec![key.into()],
-            // A short starter leaves space for more than one role. Unlimited
-            // CVs and user-created sections have no implicit per-entry cap.
-            per_entry: match (name, key) {
-                ("professional" | "student" | "career" | "executive", "experience") => Some(4),
-                ("student", "project") => Some(3),
-                ("functional", "bullet") => Some(3),
-                _ => None,
-            },
-            order: if matches!((name, key), ("functional", "bullet")) {
-                "rank".into()
-            } else {
-                String::new()
-            },
-            ..Default::default()
-        })
-        .collect();
+    let mut sections: Vec<_> = keys.split_whitespace().map(section_choice).collect();
+    if name == "functional" {
+        for s in &mut sections {
+            if s.sources.iter().any(|k| k == "bullet") {
+                s.order = "rank".into();
+            }
+        }
+    }
     Ok((
         Outline {
             style: styles()[idx].clone(),
             sections,
-            unlimited: *pages == 0,
             ..Default::default()
         },
         *pages,
     ))
-}
-pub fn resolve_starter(db: &Db, name: &str) -> Result<(Outline, u32)> {
-    if let Some(saved) = db.state("preset", name)?.filter(|v| v["kind"] == "starter") {
-        let mut outline: Outline = decode(&saved["outline"].to_string())?;
-        for section in &mut outline.sections {
-            section.id = new_id();
-            section.placements.clear();
-        }
-        outline.validate()?;
-        return Ok((outline, saved["pages"].as_u64().unwrap_or(1) as u32));
-    }
-    starter(name)
-}
-pub fn original(settings: &LibrarySettings, p: &PresentationOverrides) -> Outline {
-    let sections = crate::presentation::resolve_section_order(p, &settings.presentation)
-        .iter()
-        .map(|name| {
-            let preset = EntityKind::ALL
-                .into_iter()
-                .find(|k| k.section() == Some(name))
-                .map(|k| k.as_str())
-                .unwrap_or(name);
-            Section {
-                id: format!("original/{name}"),
-                title: crate::presentation::resolve_section_title(name, &settings.presentation),
-                sources: vec![preset.into()],
-                ..Default::default()
-            }
-        })
-        .collect();
-    Outline {
-        sections,
-        style: Style {
-            name: "Original".into(),
-            color: settings.render.accent_color.clone(),
-            serif: settings.render.font_preset == crate::FontPreset::Serif,
-            ..Style::default()
-        },
-        ..Default::default()
-    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Record {
@@ -303,16 +315,6 @@ impl Record {
             .unwrap_or("")
             .to_string()
     }
-    pub fn visible(&self, p: &PresentationOverrides) -> bool {
-        !self.excluded() && !p.hidden.contains(&self.id)
-    }
-
-    /// Grouped entries render as text without a separate link block.
-    pub fn grouped(&self, arrangement: &str, place: &Placement) -> bool {
-        (self.preset == "skill" && arrangement.is_empty())
-            || (arrangement == "grouped" && place.bullets.is_empty())
-    }
-
     pub fn display_links(&self) -> impl Iterator<Item = (&'static str, &str)> {
         ["url", "github"].into_iter().filter_map(|key| {
             let url = self.data[key].as_str()?.trim();
@@ -359,12 +361,25 @@ impl Record {
 }
 impl Db {
     pub fn records(&self) -> Result<Vec<Record>> {
+        self.load_records(None)
+    }
+    pub fn record(&self, id: &str) -> Result<Record> {
+        self.load_records(Some(id))?
+            .pop()
+            .ok_or_else(|| Error::NotFound(id.into()))
+    }
+    fn load_records(&self, entry: Option<&str>) -> Result<Vec<Record>> {
         let mut bullets: HashMap<String, Vec<_>> = HashMap::new();
-        for b in self.list_bullets(None)? {
+        for b in self.list_bullets(entry)? {
             bullets.entry(b.entity_id.clone()).or_default().push(b)
         }
-        let mut stmt=self.conn().prepare("SELECT id,preset,data,fields,portfolio_description FROM entry ORDER BY json_extract(data,'$.sort_hint'),id")?;
-        let mut rows = stmt.query([])?;
+        let sql = if entry.is_some() {
+            "SELECT id,preset,data,fields,portfolio_description FROM entry WHERE id=?1"
+        } else {
+            "SELECT id,preset,data,fields,portfolio_description FROM entry ORDER BY json_extract(data,'$.sort_hint'),id"
+        };
+        let mut stmt = self.conn().prepare(sql)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(entry))?;
         let mut out = Vec::new();
         while let Some(r) = rows.next()? {
             let id: String = r.get(0)?;
@@ -423,11 +438,7 @@ impl Db {
         let old = if create {
             None
         } else {
-            let existing = self
-                .records()?
-                .into_iter()
-                .find(|v| v.id == id)
-                .ok_or_else(|| Error::NotFound(id.clone()))?;
+            let existing = self.record(&id)?;
             if existing.preset != preset {
                 return Err(Error::Conflict("entry type cannot change".into()));
             }
@@ -507,65 +518,14 @@ pub fn required<'a>(p: &'a Value, key: &str) -> Result<&'a str> {
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| Error::InvalidParams(format!("{key} is required")))
 }
-impl Section {
-    pub fn arrangement_for<'a>(&'a self, x: &'a Placement) -> &'a str {
-        if x.arrangement.is_empty() {
-            &self.arrangement
-        } else {
-            &x.arrangement
-        }
+impl<P> Section<P> {
+    pub fn course_allowed(&self, id: &str, rules: &crate::validate::RuleContext) -> bool {
+        self.min_course_number
+            .zip(rules.course_numbers.get(id))
+            .is_none_or(|(min, n)| *n >= min)
     }
 
-    /// The editor and both exporters use the same effective ordering.
-    pub fn apply_order(&mut self, p: &PresentationOverrides) {
-        use crate::presentation::apply_manual_order;
-        apply_manual_order(&mut self.placements, &p.entity_order, |x| &x.source);
-        if !p.bullet_order.is_empty() {
-            // Standalone placements retain their slots relative to other entries.
-            let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
-            for (i, place) in self.placements.iter().enumerate() {
-                if let Some((parent, _)) = place.source.split_once(':') {
-                    groups.entry(parent.into()).or_default().push(i);
-                }
-            }
-            for slots in groups.values() {
-                let mut ordered: Vec<_> =
-                    slots.iter().map(|&i| self.placements[i].clone()).collect();
-                apply_manual_order(&mut ordered, &p.bullet_order, |x| &x.source);
-                for (&i, place) in slots.iter().zip(ordered) {
-                    self.placements[i] = place;
-                }
-            }
-        }
-        for placement in &mut self.placements {
-            apply_manual_order(&mut placement.bullets, &p.bullet_order, String::as_str);
-        }
-    }
-
-    /// An explicitly submitted placement order wins over an earlier CLI sort.
-    /// Preserve overrides for other sections and unrelated bullet groups.
-    pub fn reconcile_order(&self, p: &mut PresentationOverrides) {
-        if p.entity_order.is_empty() && p.bullet_order.is_empty() {
-            return;
-        }
-        let mut sorted = self.clone();
-        sorted.apply_order(p);
-        let by_id: HashMap<_, _> = sorted.placements.iter().map(|x| (&x.id, x)).collect();
-        for (old, new) in sorted.placements.iter().zip(&self.placements) {
-            if old.id != new.id {
-                p.entity_order
-                    .retain(|id| !self.placements.iter().any(|x| x.source == *id));
-                if let Some(parent) = crate::BulletRef::entity_id_of(&new.source) {
-                    p.bullet_order
-                        .retain(|id| crate::BulletRef::entity_id_of(id) != Some(parent));
-                }
-            }
-            if by_id[&new.id].bullets != new.bullets {
-                p.bullet_order.retain(|id| !new.bullets.contains(id));
-            }
-        }
-    }
-    pub fn accepts(&self, e: &Record, p: &PresentationOverrides) -> bool {
+    pub fn accepts(&self, e: &Record) -> bool {
         let tagged = |t: &String| {
             e.data["tags"]
                 .as_array()
@@ -573,7 +533,7 @@ impl Section {
         };
         !self.hidden
             && !self.manual_only
-            && e.visible(p)
+            && !e.excluded()
             && (self.sources.contains(&e.preset)
                 || (self.sources.iter().any(|k| k == "bullet") && !e.bullets.is_empty())
                 || (self.sources.iter().any(|k| k == "other") && e.id.starts_with("custom/"))
@@ -585,15 +545,15 @@ impl Section {
     }
 }
 /// Evidence that can print, including the parent visibility of each bullet.
-pub fn visible_ids<'a>(records: &'a [Record], p: &PresentationOverrides) -> HashSet<&'a str> {
+pub fn visible_ids(records: &[Record]) -> HashSet<&str> {
     records
         .iter()
-        .filter(|r| r.visible(p))
+        .filter(|r| !r.excluded())
         .flat_map(|r| {
             std::iter::once(r.id.as_str()).chain(
                 r.bullets
                     .iter()
-                    .filter(|b| !b.exclude && !p.hidden.contains(&b.id))
+                    .filter(|b| !b.exclude)
                     .map(|b| b.id.as_str()),
             )
         })
@@ -645,9 +605,9 @@ impl SectionUsage {
     }
 }
 
-impl Outline {
-    pub fn validate(&mut self) -> Result<()> {
-        let s = &self.style;
+impl Style {
+    pub fn validate(&self) -> Result<()> {
+        let s = self;
         if !crate::is_valid_hex_color(&s.color)
             || !(7.0..=18.).contains(&s.size)
             || !(10.0..=48.).contains(&s.name_size)
@@ -661,6 +621,13 @@ impl Outline {
                 "invalid typography, margins or color".into(),
             ));
         }
+        Ok(())
+    }
+}
+
+impl Outline {
+    pub fn validate(&mut self) -> Result<()> {
+        self.style.validate()?;
         let mut seen = HashSet::new();
         for section in &mut self.sections {
             let valid_layout = |s: &str| {
@@ -706,9 +673,15 @@ impl Outline {
         Ok(())
     }
     /// Place automatic candidates once. Manual placements reserve their sources first.
-    pub fn fill(&mut self, db: &Db, picks: &Included, p: &PresentationOverrides) -> Result<()> {
-        let records = db.records()?;
-        let valid = visible_ids(&records, p);
+    pub fn fill_records(
+        &mut self,
+        records: &[Record],
+        picks: &Included,
+
+        rules: &crate::validate::RuleContext,
+        retained: Option<&crate::document::Document>,
+    ) -> Result<()> {
+        let valid = visible_ids(records);
         let previous: HashMap<_, _> = self
             .sections
             .iter()
@@ -717,6 +690,9 @@ impl Outline {
             .map(|x| (x.source.clone(), x.clone()))
             .collect();
         let mut taken = HashSet::new();
+        if let Some(doc) = retained {
+            taken.extend(doc.placements().filter_map(|p| p.source_id.clone()));
+        }
         for s in &mut self.sections {
             if !self.refilling {
                 s.placements.retain(|x| x.manual);
@@ -726,17 +702,52 @@ impl Outline {
                 taken.extend(x.bullets.iter().cloned());
             }
         }
-        let mut order: Vec<_> = self.sections.iter_mut().collect();
-        order.sort_by_key(|s| std::cmp::Reverse(s.priority));
-        for s in order {
+        for s in &mut self.sections {
             if s.hidden || s.manual_only {
                 continue;
             }
             let mut used = SectionUsage::visible(s, &valid);
+            let mut heading_counts: HashMap<String, usize> = HashMap::new();
+            if let Some(saved) = retained.and_then(|doc| doc.sections.iter().find(|v| v.id == s.id))
+            {
+                for item in saved.placements.iter().filter(|p| !p.hidden) {
+                    let count = item.children.iter().filter(|c| !c.hidden).count();
+                    let source = item.source_id.as_deref().unwrap_or(&item.id);
+                    match item.kind.as_str() {
+                        "skill_group" => {
+                            used.entries += count;
+                            *heading_counts
+                                .entry(item.fields["title"].clone())
+                                .or_default() += count;
+                        }
+                        "bullet" => {
+                            used.entries += 1;
+                            used.add_bullets(
+                                crate::BulletRef::entity_id_of(source).unwrap_or(source),
+                                1,
+                            );
+                        }
+                        _ => {
+                            used.entries += 1;
+                            used.add_bullets(source, count);
+                            if matches!(item.kind.as_str(), "entry" | "role")
+                                && item.source_id.is_some()
+                            {
+                                s.placements.push(Placement {
+                                    id: item.id.clone(),
+                                    source: source.into(),
+                                    ..Default::default()
+                                });
+                            }
+                        }
+                    }
+                }
+            }
             let mut candidates: Vec<_> = records
                 .iter()
                 .filter(|e| {
-                    s.accepts(e, p)
+                    s.accepts(e)
+                        && s.course_allowed(&e.id, rules)
                         && (e.id == "profile"
                             || picks.entities.contains(&e.id)
                             || picks.skills.contains(&e.id)
@@ -763,6 +774,22 @@ impl Outline {
                     })
                 })
             }
+            // Apply caps in ranking order, independently of the display sort.
+            let display_order: HashMap<_, _> = candidates
+                .iter()
+                .enumerate()
+                .map(|(i, e)| (&e.id, i))
+                .collect();
+            {
+                let ranks: HashMap<_, _> = picks
+                    .entities
+                    .iter()
+                    .chain(&picks.skills)
+                    .enumerate()
+                    .map(|(i, id)| (id, i))
+                    .collect();
+                candidates.sort_by_key(|e| ranks.get(&e.id).copied().unwrap_or(usize::MAX));
+            }
             let accepts_bullets = s.sources.iter().any(|k| k == "bullet");
             let push_bullet = |placements: &mut Vec<Placement>,
                                used: &mut SectionUsage,
@@ -787,8 +814,7 @@ impl Outline {
                         .bullets
                         .iter()
                         .filter(|id| {
-                            !p.hidden.contains(id)
-                                && !taken.contains(*id)
+                            !taken.contains(*id)
                                 && e.bullets.iter().any(|b| !b.exclude && b.id == **id)
                         })
                         .take(limit)
@@ -818,7 +844,7 @@ impl Outline {
                     {
                         break;
                     }
-                    if p.hidden.contains(bullet_id) || taken.contains(bullet_id) {
+                    if taken.contains(bullet_id) {
                         continue;
                     }
                     let Some(entry) = candidates.iter().find(|e| {
@@ -838,6 +864,11 @@ impl Outline {
                     }
                 }
             }
+            if retained.is_some() {
+                s.placements.retain(|p| {
+                    !p.bullets.is_empty() || crate::BulletRef::entity_id_of(&p.source).is_some()
+                });
+            }
             for e in candidates {
                 if used.full(s.max_entries) {
                     break;
@@ -855,9 +886,17 @@ impl Outline {
                     }
                     continue;
                 }
-                if !taken.insert(e.id.clone()) {
+                if taken.contains(&e.id) {
                     continue;
                 }
+                if let Some(heading) = rules.skill_headings.get(&e.id) {
+                    let count = heading_counts.entry(heading.clone()).or_insert(0usize);
+                    if s.max_skills_per_heading.is_some_and(|n| *count >= n) {
+                        continue;
+                    }
+                    *count += 1;
+                }
+                taken.insert(e.id.clone());
                 let limit = used.room(&e.id, s.per_entry, s.max_bullets);
                 // Select in ranking order, then display in the author's order.
                 let bullets = select_entry_bullets(e, limit, &taken);
@@ -865,292 +904,18 @@ impl Outline {
                 used.add_bullets(&e.id, bullets.len());
                 taken.extend(bullets.iter().cloned());
                 let mut place = previous.get(&e.id).cloned().unwrap_or_else(|| Placement {
-                    id: if s.id.starts_with("original/") {
-                        format!("original/entry/{}", e.id)
-                    } else {
-                        new_id()
-                    },
+                    id: new_id(),
                     source: e.id.clone(),
                     ..Default::default()
                 });
                 place.bullets = bullets;
                 s.placements.push(place);
             }
+            if !accepts_bullets {
+                s.placements
+                    .sort_by_key(|p| display_order.get(&p.source).copied().unwrap_or(usize::MAX));
+            }
         }
         Ok(())
-    }
-}
-pub fn save_draft(db: &Db, sel: &mut Selection, prior: Option<&Selection>) -> Result<()> {
-    if let Some(o) = &mut sel.presentation.outline {
-        o.validate()?;
-    }
-    if let Some(prev) = prior {
-        if sel.presentation.hidden != prev.presentation.hidden {
-            refresh_included(db, sel)?;
-        }
-        // A no-op (including remeasurement) must leave undo and redo intact.
-        let mut comparable = sel.clone();
-        comparable.updated_at = prev.updated_at.clone();
-        if json!(comparable) == json!(prev) {
-            *sel = comparable;
-            return Ok(());
-        }
-        let mut history = db.state("undo", &sel.id)?.unwrap_or(json!([]));
-        history
-            .as_array_mut()
-            .ok_or_else(|| Error::Internal("invalid history".into()))?
-            .push(json!(prev));
-        db.set_state("undo", &sel.id, &history)?;
-        db.remove_state("redo", &sel.id)?;
-    }
-    db.upsert_selection(sel.clone())?;
-    Ok(())
-}
-
-fn append_unique(v: &mut Vec<String>, id: &str) {
-    if !v.iter().any(|x| x == id) {
-        v.push(id.into())
-    }
-}
-
-const SKILL_TARGET: &str = "Skills included: ";
-
-pub fn skill_target_warning(count: usize, target: usize, confirmed_only: bool) -> Option<String> {
-    if count >= target {
-        return None;
-    }
-    let action = if confirmed_only {
-        "Confirm more skills for this job or lower the minimum in Settings."
-    } else {
-        "Choose more skills from your library or lower the minimum in Settings."
-    };
-    Some(format!(
-        "{SKILL_TARGET}{count}. Your minimum is {target}. {action}"
-    ))
-}
-
-/// A build report is a snapshot. Refresh its skill count after fitting or editing,
-/// without changing historical reports or unrelated warnings.
-pub fn draft_skill_warning(sel: &Selection, outline: &Outline, target: usize) -> Option<String> {
-    let confirmed = sel
-        .confirmed_skills
-        .as_ref()
-        .filter(|_| !outline.general_skills);
-    if confirmed.is_some_and(Vec::is_empty)
-        || !outline.sections.iter().any(|s| {
-            !s.hidden
-                && !s.manual_only
-                && s.max_entries != Some(0)
-                && s.sources.iter().any(|source| source == "skill")
-        })
-        || sel.score_snapshot.as_ref().is_none_or(|scores| {
-            !scores["skill_scores"].as_object().is_some_and(|skills| {
-                skills.keys().any(|id| {
-                    !sel.presentation.hidden.contains(id)
-                        && confirmed.is_none_or(|ids| ids.contains(id))
-                })
-            })
-        })
-    {
-        return None;
-    }
-    skill_target_warning(sel.included.skills.len(), target, confirmed.is_some())
-}
-
-pub fn is_skill_warning(message: &str) -> bool {
-    message.starts_with(SKILL_TARGET) || message.starts_with("skills: printed ")
-}
-
-/// Recompute membership after a visibility edit without changing explicit pins.
-pub fn refresh_included(db: &Db, sel: &mut Selection) -> Result<()> {
-    if let Some(o) = sel.presentation.outline.take() {
-        let result = sync_inner(db, sel, &o, false);
-        sel.presentation.outline = Some(o);
-        result?;
-    }
-    Ok(())
-}
-
-pub fn sync(db: &Db, sel: &mut Selection, o: &Outline) -> Result<Vec<String>> {
-    sync_inner(db, sel, o, true)
-}
-
-fn sync_inner(db: &Db, sel: &mut Selection, o: &Outline, update_pins: bool) -> Result<Vec<String>> {
-    let records = db.records()?;
-    let valid = visible_ids(&records, &sel.presentation);
-    let mut warnings = vec![];
-    let mut picks = Included::default();
-    let p = &mut sel.presentation;
-    if update_pins {
-        p.pinned_bullets.clear();
-        p.pinned_entities.clear();
-    }
-    for s in o.sections.iter().filter(|s| !s.hidden) {
-        picks.section_order.push(s.id.clone());
-        let used = SectionUsage::visible(s, &valid);
-        for x in &s.placements {
-            if !valid.contains(x.source.as_str()) {
-                // Hidden placements stay on the outline for undo. They are not missing evidence.
-                if !p.hidden.iter().any(|id| id == &x.source) {
-                    warnings.push(format!(
-                        "{} contains unavailable evidence: {}",
-                        s.title, x.source
-                    ));
-                }
-                continue;
-            }
-            let mut add_bullet = |id: &str| {
-                if valid.contains(id) {
-                    append_unique(&mut picks.bullets, id);
-                    if update_pins && x.manual {
-                        append_unique(&mut p.pinned_bullets, id)
-                    }
-                } else if !p.hidden.iter().any(|hidden| hidden == id) {
-                    warnings.push(format!("Unavailable bullet: {id}"))
-                }
-            };
-            if x.source.contains(':') {
-                add_bullet(&x.source);
-                continue;
-            }
-            if x.source != "profile" {
-                if EntityKind::Skill.id_matches(&x.source) {
-                    append_unique(&mut picks.skills, &x.source)
-                } else {
-                    append_unique(&mut picks.entities, &x.source)
-                }
-                if update_pins && x.manual {
-                    append_unique(&mut p.pinned_entities, &x.source)
-                }
-            }
-            for id in &x.bullets {
-                if crate::BulletRef::entity_id_of(id) != Some(&x.source) {
-                    return Err(Error::InvalidParams(
-                        "bullet belongs to another entry".into(),
-                    ));
-                }
-                add_bullet(id)
-            }
-        }
-        if s.per_entry
-            .is_some_and(|n| used.by_parent.values().any(|&count| count > n))
-        {
-            warnings.push(format!("{} exceeds the bullets per entry limit", s.title))
-        }
-        if s.max_entries.is_some_and(|n| used.entries > n)
-            || s.max_bullets.is_some_and(|n| used.bullets > n)
-        {
-            warnings.push(format!("{} exceeds its automatic budget", s.title))
-        }
-    }
-    sel.included = picks;
-    Ok(warnings)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::models::{Job, Skill};
-    use crate::Db;
-
-    fn skill(id: &str, name: &str) -> Skill {
-        Skill {
-            id: id.into(),
-            name: name.into(),
-            category: None,
-            skill_kind: "skill".into(),
-            years: None,
-            started: None,
-            notes: None,
-            keywords: vec![],
-            tags: vec![],
-            aliases: vec![],
-            case_sensitive: false,
-            needs_context: vec![],
-            exclude: false,
-            exclude_from_portfolio: None,
-            sort_hint: 0,
-            created_at: String::new(),
-            updated_at: String::new(),
-        }
-    }
-
-    fn draft_with_skill(hidden: bool) -> (Db, Selection, Outline) {
-        let db = Db::open_in_memory().unwrap();
-        db.upsert_skill(skill("skills/python", "Python")).unwrap();
-        db.upsert_job(Job {
-            id: "job/j".into(),
-            title: None,
-            company: None,
-            source_url: None,
-            jd_text: "Python".into(),
-            mode: "job".into(),
-            created_at: String::new(),
-            updated_at: String::new(),
-        })
-        .unwrap();
-        let outline = Outline {
-            sections: vec![Section {
-                id: "skills".into(),
-                title: "Skills".into(),
-                sources: vec!["skill".into()],
-                placements: vec![Placement {
-                    id: "place/python".into(),
-                    source: "skills/python".into(),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let mut presentation = PresentationOverrides {
-            outline: Some(outline.clone()),
-            ..Default::default()
-        };
-        if hidden {
-            presentation.hidden.push("skills/python".into());
-        }
-        let sel = Selection {
-            id: "selection/s".into(),
-            job_id: "job/j".into(),
-            label: None,
-            page_target: 1.0,
-            included: Included::default(),
-            score_snapshot: None,
-            presentation,
-            confirmed_skills: Some(vec!["skills/python".into()]),
-            created_at: String::new(),
-            updated_at: String::new(),
-        };
-        (db, sel, outline)
-    }
-
-    #[test]
-    fn hidden_placements_are_kept_without_unavailable_warnings() {
-        let (db, mut sel, outline) = draft_with_skill(true);
-        let warnings = sync(&db, &mut sel, &outline).unwrap();
-        assert!(
-            warnings.iter().all(|w| !w.contains("unavailable")),
-            "{warnings:?}"
-        );
-        assert!(sel.included.skills.is_empty());
-        assert_eq!(
-            sel.presentation.outline.as_ref().unwrap().sections[0].placements[0].source,
-            "skills/python"
-        );
-    }
-
-    #[test]
-    fn missing_placements_still_warn_as_unavailable() {
-        let (db, mut sel, mut outline) = draft_with_skill(false);
-        outline.sections[0].placements[0].source = "skills/missing".into();
-        sel.presentation.outline = Some(outline.clone());
-        let warnings = sync(&db, &mut sel, &outline).unwrap();
-        assert!(
-            warnings
-                .iter()
-                .any(|w| w.contains("unavailable evidence: skills/missing")),
-            "{warnings:?}"
-        );
     }
 }

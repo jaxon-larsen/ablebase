@@ -26,6 +26,22 @@ pub struct LibraryRevision {
     pub created_at: String,
 }
 
+impl LibraryRevision {
+    pub(crate) fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(LibraryRevision {
+            id: r.get(0)?,
+            action: r.get(1)?,
+            target_kind: r.get(2)?,
+            target_id: r.get(3)?,
+            field: r.get(4)?,
+            old_value: r.get(5)?,
+            new_value: r.get(6)?,
+            source: r.get(7)?,
+            created_at: r.get(8)?,
+        })
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct DeleteSnapshot {
     entity: Value,
@@ -34,12 +50,13 @@ struct DeleteSnapshot {
     fields: Option<Value>,
     #[serde(default)]
     portfolio_description: Option<String>,
-    #[serde(default)]
-    skill_heading: Option<String>,
+
     #[serde(default)]
     bullets: Vec<Bullet>,
     #[serde(default)]
     links: Vec<EntityLink>,
+    #[serde(default)]
+    variants: Vec<(String, String, String)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -79,26 +96,13 @@ impl Db {
         limit: usize,
     ) -> Result<Vec<LibraryRevision>> {
         let cap = limit.clamp(1, 500) as i64;
-        let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<LibraryRevision> {
-            Ok(LibraryRevision {
-                id: r.get(0)?,
-                action: r.get(1)?,
-                target_kind: r.get(2)?,
-                target_id: r.get(3)?,
-                field: r.get(4)?,
-                old_value: r.get(5)?,
-                new_value: r.get(6)?,
-                source: r.get(7)?,
-                created_at: r.get(8)?,
-            })
-        };
         match target_id {
             Some(tid) => {
                 let mut stmt = self.conn().prepare(
                     "SELECT id, action, target_kind, target_id, field, old_value, new_value, source, created_at
                      FROM library_revision WHERE target_id = ?1 ORDER BY id DESC LIMIT ?2",
                 )?;
-                let rows = stmt.query_map(params![tid, cap], map_row)?;
+                let rows = stmt.query_map(params![tid, cap], LibraryRevision::from_row)?;
                 rows.collect::<std::result::Result<Vec<_>, _>>()
                     .map_err(Error::from)
             }
@@ -107,7 +111,7 @@ impl Db {
                     "SELECT id, action, target_kind, target_id, field, old_value, new_value, source, created_at
                      FROM library_revision ORDER BY id DESC LIMIT ?1",
                 )?;
-                let rows = stmt.query_map(params![cap], map_row)?;
+                let rows = stmt.query_map(params![cap], LibraryRevision::from_row)?;
                 rows.collect::<std::result::Result<Vec<_>, _>>()
                     .map_err(Error::from)
             }
@@ -120,19 +124,7 @@ impl Db {
                 "SELECT id, action, target_kind, target_id, field, old_value, new_value, source, created_at
                  FROM library_revision WHERE id = ?1",
                 params![id],
-                |r| {
-                    Ok(LibraryRevision {
-                        id: r.get(0)?,
-                        action: r.get(1)?,
-                        target_kind: r.get(2)?,
-                        target_id: r.get(3)?,
-                        field: r.get(4)?,
-                        old_value: r.get(5)?,
-                        new_value: r.get(6)?,
-                        source: r.get(7)?,
-                        created_at: r.get(8)?,
-                    })
-                },
+                LibraryRevision::from_row,
             )
             .optional()?
             .ok_or_else(|| Error::NotFound(format!("revision:{id}")))
@@ -145,23 +137,59 @@ impl Db {
         }
     }
 
-    pub fn snapshot_delete_json(&self, kind: EntityKind, id: &str) -> Result<String> {
-        let Some(entity_json) = self.snapshot_entity_json(kind, id)? else {
-            return Err(Error::NotFound(format!("{}:{id}", kind.as_str())));
+    pub fn delete_entry(&self, id: &str) -> Result<()> {
+        self.with_immediate_tx(|| {
+            let preset: String = if crate::BulletRef::entity_id_of(id).is_some() {
+                "bullet".into()
+            } else {
+                self.conn()
+                    .query_row("SELECT preset FROM entry WHERE id=?1", [id], |row| {
+                        row.get(0)
+                    })
+                    .optional()?
+                    .ok_or_else(|| Error::NotFound(id.into()))?
+            };
+            self.delete_with_revision(&preset, id)
+        })
+    }
+
+    pub(crate) fn delete_with_revision(&self, preset: &str, id: &str) -> Result<()> {
+        let snap = self.snapshot_delete_json(preset, id)?;
+        self.delete_preset(preset, id)?;
+        self.record_revision(crate::revision::NewRevision {
+            action: "delete",
+            target_kind: preset,
+            target_id: id,
+            field: None,
+            old_value: Some(&snap),
+            new_value: None,
+            source: "api",
+        })?;
+
+        Ok(())
+    }
+
+    fn snapshot_delete_json(&self, preset: &str, id: &str) -> Result<String> {
+        let entity = if preset == "custom" {
+            self.read_entry(preset, id)?
+        } else {
+            let kind = EntityKind::parse(preset)
+                .ok_or_else(|| Error::InvalidParams("unknown preset".into()))?;
+            self.get_entity_opt(kind, id)?
+                .ok_or_else(|| Error::NotFound(format!("{preset}:{id}")))?
+                .to_value()?
         };
-        let entity: Value =
-            serde_json::from_str(&entity_json).map_err(|e| Error::Internal(e.to_string()))?;
-        let bullets = if kind == EntityKind::Bullet {
+        let bullets = if preset == "bullet" {
             Vec::new()
         } else {
             self.list_bullets(Some(id))?
         };
-        let links = if kind == EntityKind::Bullet || kind == EntityKind::Profile {
+        let links = if preset == "bullet" || preset == "profile" {
             Vec::new()
         } else {
             self.list_entity_links(Some(id))?
         };
-        let (fields, portfolio_description) = if kind == EntityKind::Bullet {
+        let (fields, portfolio_description) = if preset == "bullet" {
             (None, None)
         } else {
             let (fields, description): (String, Option<String>) = self.conn().query_row(
@@ -171,19 +199,12 @@ impl Db {
             )?;
             (Some(crate::store::decode(&fields)?), description)
         };
-        let skill_heading = if kind == EntityKind::Skill {
-            self.get_settings()?
-                .presentation
-                .skill_heading_overrides
-                .remove(id)
-        } else {
-            None
-        };
         let snap = DeleteSnapshot {
+            variants: self.variant_rows(Some(id))?,
             entity,
             fields,
             portfolio_description,
-            skill_heading,
+
             bullets,
             links,
         };
@@ -198,8 +219,7 @@ impl Db {
         &self,
         kind: EntityKind,
         entity: &Value,
-        // `strict` is the live API path: new skill ids must be ASCII lowercase slugs and
-        // duplicate-skill detection applies. Revert / restore paths pass `false` so historical
+        // `strict` is the live API path: new skill ids must be ASCII lowercase slugs  . Revert / restore paths pass `false` so historical
         // snapshots can always be put back.
         strict: bool,
     ) -> Result<String> {
@@ -219,39 +239,6 @@ impl Db {
 
         let mut parsed = deserialize_entity(kind, effective_val)?;
         self.validate_entity(&mut parsed)?;
-
-        if strict {
-            if let crate::Entity::Skill(ref new_skill) = parsed {
-                let name_changed = match existing {
-                    Some(crate::Entity::Skill(ref old_skill)) => {
-                        crate::validate::fold_name(&old_skill.name)
-                            != crate::validate::fold_name(&new_skill.name)
-                    }
-                    _ => true,
-                };
-                let settings = self.get_settings()?;
-                // Respect the library flag: with `detect_duplicate_skills` off, upserts never
-                // reject on duplicates (validate / pack use the same flag).
-                if name_changed && settings.rules.detect_duplicate_skills {
-                    for other in self.list_skills()? {
-                        if other.id == new_skill.id {
-                            continue;
-                        }
-                        if crate::validate::skills_conflict_with_groups(
-                            new_skill,
-                            &other,
-                            &settings.scoring.aliases,
-                            &settings.rules.duplicate_skill_groups,
-                        ) {
-                            return Err(Error::Conflict(format!(
-                                "skill '{}' ({}) duplicates or aliases existing skill '{}' ({})",
-                                new_skill.name, new_skill.id, other.name, other.id
-                            )));
-                        }
-                    }
-                }
-            }
-        }
 
         self.upsert_entity(parsed)
     }
@@ -409,58 +396,54 @@ impl Db {
             let old = rev.old_value.as_deref().ok_or_else(|| {
                 Error::InvalidParams(format!("revision {id} has no old_value to revert"))
             })?;
-            let mut old_value: Value = crate::store::decode(old)?;
-            let aliases = self
-                .conn()
-                .prepare("SELECT legacy,id FROM identity_registry WHERE legacy IS NOT NULL")?
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<rusqlite::Result<std::collections::HashMap<String, String>>>()?;
-            rewrite_ids(&mut old_value, &aliases);
-            let serialized = old_value.to_string();
-            let old = serialized.as_str();
+            // The incoming library's aliases must never rewrite the destination snapshot.
+            let full = rev.action == "replace_import" && rev.field.as_deref() == Some("full");
+            let serialized;
+            let old = if full {
+                old
+            } else {
+                let mut old_value: Value = crate::store::decode(old)?;
+                let aliases = self
+                    .conn()
+                    .prepare("SELECT legacy,id FROM identity_registry WHERE legacy IS NOT NULL")?
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<std::collections::HashMap<String, String>>>()?;
+                rewrite_ids(&mut old_value, &aliases);
+                serialized = old_value.to_string();
+                serialized.as_str()
+            };
             match rev.action.as_str() {
+                "replace_import" if full => self.revert_full_import(old)?,
                 "replace_import" => {
                     let bundle: LibraryBundle = serde_json::from_str(old)
                         .map_err(|e| Error::Internal(format!("parse bundle snapshot: {e}")))?;
-                    self.import_library_bundle_inner(
-                        &bundle,
-                        ImportMode::Replace,
-                        Some(true),
-                        false,
-                    )?;
+                    self.import_library_bundle_inner(&bundle, ImportMode::Replace, false)?;
                 }
                 "entry_update" => {
                     let snapshot: crate::builder::Record = crate::store::decode(old)?;
                     self.entry_write_inner(&serde_json::json!(snapshot), false, false)?;
                 }
                 "delete" => {
-                    let kind = EntityKind::parse(&rev.target_kind).ok_or_else(|| {
-                        Error::InvalidParams(format!("unknown kind: {}", rev.target_kind))
-                    })?;
                     let snap: DeleteSnapshot = serde_json::from_str(old)
                         .map_err(|e| Error::Internal(format!("parse delete snapshot: {e}")))?;
-                    let restored_id =
-                        self.upsert_entity_from_value_with_options(kind, &snap.entity, false)?;
+                    let restored_id = if rev.target_kind == "custom" {
+                        self.write_entry("custom", &rev.target_id, &snap.entity)?
+                    } else {
+                        let kind = EntityKind::parse(&rev.target_kind).ok_or_else(|| {
+                            Error::InvalidParams(format!("unknown kind: {}", rev.target_kind))
+                        })?;
+                        self.upsert_entity_from_value_with_options(kind, &snap.entity, false)?
+                    };
                     if let Some(fields) = snap.fields {
                         self.conn().execute(
                             "UPDATE entry SET fields=?2, portfolio_description=?3 WHERE id=?1",
                             params![restored_id, fields.to_string(), snap.portfolio_description],
                         )?;
                     }
-                    if let Some(heading) = snap.skill_heading {
-                        let mut settings = self.get_settings()?;
-                        // The user may have removed this heading since the deletion.
-                        if settings.presentation.skill_headings.contains(&heading) {
-                            settings
-                                .presentation
-                                .skill_heading_overrides
-                                .insert(restored_id, heading);
-                            self.upsert_settings(&settings)?;
-                        }
-                    }
                     for b in snap.bullets {
                         self.upsert_bullet(b)?;
                     }
+                    self.restore_variants(&snap.variants)?;
                     let mut links = snap.links;
                     Self::sort_links_canonical_first(&mut links);
                     for l in links {
@@ -490,7 +473,7 @@ impl Db {
                 target_id: &rev.target_id,
                 field: rev.field.as_deref(),
                 old_value: rev.new_value.as_deref(),
-                new_value: rev.old_value.as_deref(),
+                new_value: if full { None } else { rev.old_value.as_deref() },
                 source: "api",
             })?;
             Ok(json!({
@@ -503,15 +486,6 @@ impl Db {
     }
 }
 
-pub(crate) fn resolve_and_validate_entity_id(
-    kind: EntityKind,
-    obj: &serde_json::Map<String, Value>,
-) -> Result<String> {
-    resolve_entity_id(kind, obj, true)
-}
-
-/// Check that a skill id is an ASCII lowercase slug: `skills/…` or `tools/…` followed by
-/// `[a-z0-9._-]` segments separated by single `/`.
 pub fn check_skill_slug(id: &str) -> std::result::Result<(), String> {
     if !EntityKind::Skill.id_matches(id) {
         return Err(format!("skill id '{id}' must start with skills/ or tools/"));
@@ -699,61 +673,6 @@ fn deserialize_entity(kind: EntityKind, val: Value) -> Result<crate::Entity> {
 }
 
 // ---------------------------------------------------------------------------
-// Skill id migration: legacy mixed-case / non-ASCII ids -> ASCII lowercase slugs
-// ---------------------------------------------------------------------------
-
-/// Derive the canonical slug id for a legacy skill id. `Ok(None)` when already canonical.
-fn canonical_skill_id(id: &str) -> Result<Option<String>> {
-    if check_skill_slug(id).is_ok() {
-        return Ok(None);
-    }
-    let prefix = EntityKind::Skill
-        .id_prefixes()
-        .iter()
-        .find(|p| id.starts_with(**p))
-        .copied()
-        .ok_or_else(|| {
-            Error::InvalidParams(format!("skill id '{id}' has no skills/ or tools/ prefix"))
-        })?;
-    let folded = crate::validate::fold_name(&id[prefix.len()..]);
-    let mut slug = String::new();
-    for ch in folded.chars() {
-        let ch = if ch.is_ascii_lowercase() || ch.is_ascii_digit() || "._-/".contains(ch) {
-            ch
-        } else {
-            '-'
-        };
-        // Collapse runs of separators so "a  b" -> "a-b" and "a//b" -> "a/b".
-        if let Some(last) = slug.chars().last() {
-            if (ch == '-' || ch == '/') && (last == '-' || last == '/') {
-                if ch == '/' {
-                    slug.pop();
-                    slug.push('/');
-                }
-                continue;
-            }
-        }
-        slug.push(ch);
-    }
-    let slug: String = slug
-        .split('/')
-        .map(|seg| seg.trim_matches('-'))
-        .filter(|seg| !seg.is_empty() && *seg != "." && *seg != "..")
-        .collect::<Vec<_>>()
-        .join("/");
-    if slug.is_empty() {
-        return Err(Error::InvalidParams(format!(
-            "cannot derive an ASCII slug for skill id '{id}'; rename it manually"
-        )));
-    }
-    let new_id = format!("{prefix}{slug}");
-    check_skill_slug(&new_id).map_err(Error::InvalidParams)?;
-    Ok(Some(new_id))
-}
-
-/// Rewrite id references in a JSON document. Matches exact ids and `id:position` bullet refs,
-/// in both string values and object keys. Values under a `text` object are user prose and are
-/// left alone (only their keys, which are ids, are rewritten).
 pub(crate) fn rewrite_ids(
     value: &mut Value,
     map: &std::collections::HashMap<String, String>,
@@ -827,235 +746,5 @@ pub(crate) fn rewrite_ids(
             changed
         }
         _ => false,
-    }
-}
-
-/// Outcome of [`Db::migrate_skill_ids`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct MigrationReport {
-    /// `(old, new)` renames performed, sorted by old id.
-    pub renames: Vec<(String, String)>,
-    /// Renames that were skipped (collisions, unsluggable ids, failed backup). The affected
-    /// skills keep their legacy ids and the library stays usable.
-    pub warnings: Vec<String>,
-    /// Snapshot written before the renames, when a backup base was given.
-    pub backup_path: Option<std::path::PathBuf>,
-    /// Settings rewrites done by [`Db::repair`] (e.g. the retired `category_map.devops`
-    /// migration). Always empty for the open-time migration.
-    pub settings_changes: Vec<String>,
-}
-
-/// `<base>-<UTC yyyymmddThhmmssZ>`, suffixed `-2`, `-3`, … if that name is taken, so every
-/// migration run keeps its own snapshot and older ones are never overwritten.
-fn timestamped_backup_path(base: &std::path::Path) -> std::path::PathBuf {
-    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
-    let mut name = base
-        .file_name()
-        .map(|n| n.to_os_string())
-        .unwrap_or_default();
-    name.push(format!("-{stamp}"));
-    let first = base.with_file_name(&name);
-    let mut candidate = first.clone();
-    let mut n = 2;
-    while candidate.exists() {
-        let mut numbered = name.clone();
-        numbered.push(format!("-{n}"));
-        candidate = first.with_file_name(numbered);
-        n += 1;
-    }
-    candidate
-}
-
-impl Db {
-    /// Rewrite legacy skill ids (mixed case or non-ASCII) to ASCII lowercase slugs, updating
-    /// `entity_link`, `bullet`, selections (`included` / `presentation` / score snapshot) and
-    /// `presentation.skill_heading_overrides` in settings.
-    ///
-    /// A rename whose target id already exists, or two skills that map to the same target, is
-    /// skipped with a warning: ids are never silently merged and the library never becomes
-    /// unopenable. Idempotent; runs on every [`Db::open`].
-    pub fn migrate_skill_ids(&self) -> Result<MigrationReport> {
-        self.migrate_skill_ids_with_backup(None)
-    }
-
-    /// Like [`Self::migrate_skill_ids`]; when `backup` is set and renames are pending, first
-    /// snapshots the database to a new timestamped file next to `backup` (see
-    /// [`timestamped_backup_path`]). A failed backup skips every rename.
-    pub(crate) fn migrate_skill_ids_with_backup(
-        &self,
-        backup: Option<&std::path::Path>,
-    ) -> Result<MigrationReport> {
-        let mut report = MigrationReport::default();
-        let skills = self.list_skills()?;
-        let existing: std::collections::HashSet<&str> =
-            skills.iter().map(|s| s.id.as_str()).collect();
-        let mut targets: std::collections::BTreeMap<String, Vec<String>> =
-            std::collections::BTreeMap::new();
-        for skill in &skills {
-            match canonical_skill_id(&skill.id) {
-                Ok(Some(new_id)) => targets.entry(new_id).or_default().push(skill.id.clone()),
-                Ok(None) => {}
-                Err(e) => report
-                    .warnings
-                    .push(format!("skill id migration skipped '{}': {e}", skill.id)),
-            }
-        }
-        for (new_id, mut old_ids) in targets {
-            old_ids.sort();
-            if existing.contains(new_id.as_str()) {
-                for old in &old_ids {
-                    report.warnings.push(format!(
-                        "skill id migration skipped: '{old}' would become '{new_id}', which already exists; rename or delete one of them"
-                    ));
-                }
-            } else if old_ids.len() > 1 {
-                report.warnings.push(format!(
-                    "skill id migration skipped: {} all map to '{new_id}'; rename all but one",
-                    old_ids
-                        .iter()
-                        .map(|id| format!("'{id}'"))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ));
-            } else if let Some(old) = old_ids.pop() {
-                report.renames.push((old, new_id));
-            }
-        }
-        if report.renames.is_empty() {
-            return Ok(report);
-        }
-        report.renames.sort();
-        if let Some(base) = backup {
-            let path = timestamped_backup_path(base);
-            if let Err(e) = self.conn().execute(
-                "VACUUM INTO ?1",
-                params![path.to_string_lossy().to_string()],
-            ) {
-                report.warnings.push(format!(
-                    "skill id migration skipped: could not back up the library to {}: {e}",
-                    path.display()
-                ));
-                report.renames.clear();
-                return Ok(report);
-            }
-            report.backup_path = Some(path);
-        }
-        let renames = report.renames.clone();
-        let map: std::collections::HashMap<String, String> = renames.iter().cloned().collect();
-
-        self.with_immediate_tx(|| {
-            let conn = self.conn();
-            for (old_id, new_id) in &renames {
-                conn.execute(
-                    "UPDATE entry SET id=?1,data=json_set(data,'$.id',?1) WHERE id=?2 AND preset='skill'",
-                    params![new_id, old_id],
-                )?;
-                conn.execute(
-                    "UPDATE bullet SET id = ?1 || ':' || position, entity_id = ?1 WHERE entity_id = ?2",
-                    params![new_id, old_id],
-                )?;
-            }
-
-            let affected_links: Vec<EntityLink> = {
-                let mut stmt = conn.prepare(
-                    "SELECT from_id, to_id, rel FROM entity_link ORDER BY from_id, rel, to_id",
-                )?;
-                let rows = stmt.query_map([], |r| {
-                    Ok(EntityLink {
-                        from_id: r.get(0)?,
-                        to_id: r.get(1)?,
-                        rel: r.get(2)?,
-                    })
-                })?;
-                rows.collect::<std::result::Result<Vec<_>, _>>()?
-                    .into_iter()
-                    .filter(|l| map.contains_key(&l.from_id) || map.contains_key(&l.to_id))
-                    .collect()
-            };
-            if !affected_links.is_empty() {
-                for (old_id, _) in &renames {
-                    conn.execute(
-                        "DELETE FROM entity_link WHERE from_id = ?1 OR to_id = ?1",
-                        params![old_id],
-                    )?;
-                }
-                let rewritten: Vec<EntityLink> = affected_links
-                    .into_iter()
-                    .map(|raw| EntityLink {
-                        from_id: map.get(&raw.from_id).cloned().unwrap_or(raw.from_id),
-                        to_id: map.get(&raw.to_id).cloned().unwrap_or(raw.to_id),
-                        rel: raw.rel,
-                    })
-                    .collect();
-                for link in Self::dedup_canonical_links(rewritten) {
-                    Self::insert_link_if_pair_absent(conn, &link.from_id, &link.to_id, &link.rel)?;
-                }
-            }
-
-            let rows: Vec<(String, String, Option<String>, String)> = {
-                let mut stmt = conn.prepare(
-                    "SELECT id, included_json, score_snapshot, presentation_json FROM selection",
-                )?;
-                let rows = stmt.query_map([], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-                })?;
-                rows.collect::<std::result::Result<Vec<_>, _>>()?
-            };
-            for (sel_id, included, snapshot, presentation) in rows {
-                let rewrite = |raw: &str| -> Option<String> {
-                    let mut v: Value = serde_json::from_str(raw).ok()?;
-                    rewrite_ids(&mut v, &map).then(|| v.to_string())
-                };
-                let included = rewrite(&included);
-                let presentation = rewrite(&presentation);
-                let snapshot = snapshot.as_deref().and_then(rewrite);
-                if included.is_none() && presentation.is_none() && snapshot.is_none() {
-                    continue;
-                }
-                if let Some(j) = included {
-                    conn.execute(
-                        "UPDATE selection SET included_json = ?1 WHERE id = ?2",
-                        params![j, sel_id],
-                    )?;
-                }
-                if let Some(j) = presentation {
-                    conn.execute(
-                        "UPDATE selection SET presentation_json = ?1 WHERE id = ?2",
-                        params![j, sel_id],
-                    )?;
-                }
-                if let Some(j) = snapshot {
-                    conn.execute(
-                        "UPDATE selection SET score_snapshot = ?1 WHERE id = ?2",
-                        params![j, sel_id],
-                    )?;
-                }
-            }
-
-            // Raw JSON surgery on stored settings: no validation, so legacy values survive.
-            let raw: Option<String> = conn
-                .query_row(
-                    "SELECT value FROM meta WHERE key = 'library_settings'",
-                    [],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if let Some(raw) = raw {
-                if let Ok(mut settings) = serde_json::from_str::<Value>(&raw) {
-                    if let Some(overrides) = settings
-                        .pointer_mut("/presentation/skill_heading_overrides")
-                    {
-                        if rewrite_ids(overrides, &map) {
-                            conn.execute(
-                                "UPDATE meta SET value = ?1 WHERE key = 'library_settings'",
-                                params![settings.to_string()],
-                            )?;
-                        }
-                    }
-                }
-            }
-            Ok(())
-        })?;
-        Ok(report)
     }
 }

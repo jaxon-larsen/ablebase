@@ -1,7 +1,7 @@
 //! JSON zip library import/export — docs/cli.md / docs/schema.md
 
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -13,14 +13,16 @@ use crate::error::{Error, Result};
 use crate::models::*;
 
 const MANIFEST: &str = "ablebase-library.json";
-const FORMAT_VERSION: i64 = 2;
+pub const FORMAT_VERSION: i64 = 3;
+const MAX_MANIFEST: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Extensions {
+    #[serde(default)]
+    documents: Option<DocumentArchive>,
     // Preserve tombstones even on replace. An identity may never change kind.
     identities: Vec<(String, String, bool, Option<String>)>,
     entries: Vec<(String, String, String, String, Option<String>)>,
-    state: Vec<(String, String, String)>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -50,24 +52,50 @@ pub struct LibraryBundle {
     pub bullets: Vec<Bullet>,
     #[serde(default)]
     pub links: Vec<EntityLink>,
-    #[serde(default)]
-    pub jobs: Vec<Job>,
-    #[serde(default)]
-    pub selections: Vec<Selection>,
-    #[serde(default, deserialize_with = "deserialize_migrated_settings")]
-    pub settings: Option<LibrarySettings>,
+}
+
+// Only a full replacement swaps revision logs. Keep preceding full replacements
+// in a flat stack so repeated imports never re-escape nested JSON strings.
+#[derive(Serialize, Deserialize)]
+struct Replacement {
+    snapshot: LibraryBundle,
+    prior: Vec<(i64, LibraryBundle)>,
+}
+
+impl Replacement {
+    fn capture(mut snapshot: LibraryBundle) -> Result<String> {
+        let mut prior = Vec::new();
+        if let Some(archive) = &mut snapshot.extensions.documents {
+            for row in &mut archive.revisions {
+                if row.action == "replace_import" && row.field.as_deref() == Some("full") {
+                    let previous: Self =
+                        crate::store::decode(row.old_value.take().as_deref().ok_or_else(
+                            || Error::InvalidParams("missing replacement snapshot".into()),
+                        )?)?;
+                    prior = previous.prior;
+                    prior.push((row.id, previous.snapshot));
+                    break;
+                }
+            }
+        }
+        Ok(serde_json::to_string(&Self { snapshot, prior })?)
+    }
 }
 
 impl Db {
-    pub fn export_library_bundle(&self, include_jobs: bool) -> Result<LibraryBundle> {
+    pub fn export_library_bundle(&self, include_documents: bool) -> Result<LibraryBundle> {
         Ok(LibraryBundle {
             format_version: FORMAT_VERSION,
             extensions: Extensions{
+                documents: include_documents.then(|| self.document_archive()).transpose()?,
                 identities:self.conn().prepare("SELECT id,kind,retired,legacy FROM identity_registry ORDER BY id")?.query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?.collect::<rusqlite::Result<_>>()?,
                 entries:self.conn().prepare("SELECT id,preset,CASE WHEN preset='custom' THEN data ELSE '{}' END,fields,portfolio_description FROM entry ORDER BY id")?.query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?.collect::<rusqlite::Result<_>>()?,
-                state:self.conn().prepare("SELECT collection,key,value FROM builder_state WHERE ?1 OR collection='preset' ORDER BY collection,key")?.query_map([include_jobs],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?.collect::<rusqlite::Result<_>>()?,
             },
-            profile: self.get_profile().ok(),
+            profile: match self.get_profile() {
+                Ok(profile) => Some(profile),
+                Err(Error::NotFound(_)) => None,
+                Err(error) => return Err(error),
+            },
             experience: self.list_experience()?,
             education: self.list_education()?,
             projects: self.list_projects()?,
@@ -78,39 +106,46 @@ impl Db {
             publications: self.list_publications()?,
             bullets: self.list_bullets(None)?,
             links: self.list_entity_links(None)?,
-            jobs: if include_jobs {
-                self.list_jobs()?
-            } else {
-                vec![]
-            },
-            selections: if include_jobs {
-                self.list_selections()?
-            } else {
-                vec![]
-            },
-            settings: Some(self.get_settings()?),
         })
     }
 
-    pub fn import_library_bundle(
-        &self,
-        bundle: &LibraryBundle,
-        mode: ImportMode,
-        include_settings: Option<bool>,
-    ) -> Result<usize> {
-        self.with_immediate_tx(|| {
-            self.import_library_bundle_inner(bundle, mode, include_settings, true)
-        })
+    pub fn import_library_bundle(&self, bundle: &LibraryBundle, mode: ImportMode) -> Result<usize> {
+        self.with_immediate_tx(|| self.import_library_bundle_inner(bundle, mode, true))
+    }
+
+    pub(crate) fn revert_full_import(&self, old: &str) -> Result<()> {
+        let Replacement {
+            mut snapshot,
+            mut prior,
+        } = crate::store::decode(old)?;
+        let archive = snapshot
+            .extensions
+            .documents
+            .as_mut()
+            .ok_or_else(|| Error::InvalidParams("missing document archive".into()))?;
+        if let Some((id, previous)) = prior.pop() {
+            let row = archive
+                .revisions
+                .iter_mut()
+                .find(|row| row.id == id)
+                .ok_or_else(|| Error::InvalidParams("missing replacement revision".into()))?;
+            row.old_value = Some(serde_json::to_string(&Replacement {
+                snapshot: previous,
+                prior,
+            })?);
+        }
+        self.restore_revisions(&archive.revisions)?;
+        self.import_library_bundle_inner(&snapshot, ImportMode::Replace, false)?;
+        Ok(())
     }
 
     pub(crate) fn import_library_bundle_inner(
         &self,
         bundle: &LibraryBundle,
         mode: ImportMode,
-        include_settings: Option<bool>,
         record_replace_revision: bool,
     ) -> Result<usize> {
-        if !matches!(bundle.format_version, 1 | FORMAT_VERSION) {
+        if !matches!(bundle.format_version, 1..=FORMAT_VERSION) {
             return Err(Error::InvalidParams(format!(
                 "unsupported library format_version: {}",
                 bundle.format_version
@@ -120,7 +155,7 @@ impl Db {
         // reusing its alias when this library has already seen the same backup.
         if bundle.format_version == 1 {
             use rusqlite::OptionalExtension;
-            let mut aliases = std::collections::HashMap::new();
+
             let mut migrated: LibraryBundle =
                 crate::store::decode(&serde_json::json!(bundle).to_string())?;
             for b in &mut migrated.bullets {
@@ -129,6 +164,11 @@ impl Db {
                     .is_some_and(|(_, key)| uuid::Uuid::parse_str(key).is_ok())
                 {
                     continue;
+                }
+                if b.id != format!("{}:{}", b.entity_id, b.position) {
+                    return Err(Error::InvalidParams(
+                        "invalid positional bullet identity".into(),
+                    ));
                 }
                 let mapped = self
                     .conn()
@@ -145,62 +185,33 @@ impl Db {
                     false,
                     Some(b.id.clone()),
                 ));
-                aliases.insert(b.id.clone(), mapped.clone());
+
                 b.id = mapped;
             }
-            for selection in &mut migrated.selections {
-                let mut v = serde_json::json!(&*selection);
-                crate::revision::rewrite_ids(&mut v, &aliases);
-                *selection = crate::store::decode(&v.to_string())?;
-            }
-            migrated.format_version = FORMAT_VERSION;
-            return self.import_library_bundle_inner(
-                &migrated,
-                mode,
-                include_settings,
-                record_replace_revision,
-            );
+            migrated.format_version = 2;
+            return self.import_library_bundle_inner(&migrated, mode, record_replace_revision);
         }
-        let validated_settings = match &bundle.settings {
-            Some(s) => {
-                let mut cloned = s.clone();
-                // Backups from older versions may carry legacy values; load tolerantly.
-                cloned.normalize_for_load()?;
-                Some(cloned)
-            }
-            None => None,
-        };
-
+        let current = bundle.format_version == FORMAT_VERSION;
+        let full = current && bundle.extensions.documents.is_some();
         self.with_savepoint("ablebase_import", || {
             let pre_replace_json = if mode == ImportMode::Replace {
                 let snapshot = if record_replace_revision {
-                    let s = self.export_library_bundle(true)?;
-                    Some(serde_json::to_string(&s).map_err(|e| {
-                        Error::Internal(format!("serialize pre-replace snapshot: {e}"))
-                    })?)
+                    let mut s = self.export_library_bundle(true)?;
+                    Some(if full {
+                        Replacement::capture(s)?
+                    } else {
+                        // Evidence-only imports leave the live revision log in place.
+                        if let Some(archive) = &mut s.extensions.documents {
+                            archive.revisions.clear();
+                        }
+                        serde_json::to_string(&s)?
+                    })
                 } else {
                     None
                 };
                 self.clear_library()?;
-                match &validated_settings {
-                    Some(s) => {
-                        self.upsert_settings(s)?;
-                    }
-                    None => {
-                        self.delete_settings()?;
-                    }
-                }
                 snapshot
             } else {
-                if let Some(s) = &validated_settings {
-                    let should_apply = match include_settings {
-                        Some(flag) => flag,
-                        None => !self.has_settings()?,
-                    };
-                    if should_apply {
-                        self.upsert_settings(s)?;
-                    }
-                }
                 None
             };
 
@@ -223,9 +234,6 @@ impl Db {
                 if n == 0 {
                     return Err(Error::Conflict(format!("different identity provenance for {id}")));
                 }
-            }
-            for (collection,key,value) in &bundle.extensions.state {
-                self.set_state(collection,key,&crate::store::decode(value)?)?;
             }
             let mut n = 0usize;
             if let Some(p) = &bundle.profile {
@@ -281,21 +289,17 @@ impl Db {
                 self.insert_canonical_link(l, true)?;
                 n += 1;
             }
-            let preserve_updated_at = mode == ImportMode::Replace;
-            for e in &bundle.jobs {
-                self.write_job(e.clone(), preserve_updated_at)?;
-                n += 1;
-            }
-            for e in &bundle.selections {
-                self.write_selection(e.clone(), preserve_updated_at)?;
-                n += 1;
+            if current && mode == ImportMode::Replace {
+                if let Some(archive) = &bundle.extensions.documents {
+                    self.restore_documents(archive, record_replace_revision)?;
+                }
             }
             if let Some(pre) = pre_replace_json {
                 self.record_revision(crate::revision::NewRevision {
                     action: "replace_import",
                     target_kind: "library",
                     target_id: "library",
-                    field: None,
+                    field: full.then_some("full"),
                     old_value: Some(&pre),
                     new_value: None,
                     source: "api",
@@ -333,14 +337,17 @@ impl Db {
 
     fn clear_library(&self) -> Result<()> {
         // Order: dependents first, then entity tables from EntityKind.
+        self.conn().execute(
+            "UPDATE meta SET value='professional' WHERE key='default_template_id'",
+            [],
+        )?;
         let tables = [
-            "render",
-            "selection",
-            "job",
+            "resume",
+            "template",
+            "bullet_variant",
             "entity_link",
             "bullet",
             "entry",
-            "builder_state",
         ];
         for table in tables {
             self.conn()
@@ -370,54 +377,250 @@ impl ImportMode {
     }
 }
 
-pub fn export_zip(db: &Db, path: &Path, include_jobs: bool) -> Result<()> {
-    let bundle = db.export_library_bundle(include_jobs)?;
-    let json = serde_json::to_vec_pretty(&bundle).map_err(|e| Error::Internal(e.to_string()))?;
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| Error::Internal(format!("create export dir: {e}")))?;
-        }
-    }
-    let file = File::create(path).map_err(|e| Error::Internal(e.to_string()))?;
-    let mut zip = ZipWriter::new(file);
-    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    zip.start_file(MANIFEST, opts)
-        .map_err(|e| Error::Internal(e.to_string()))?;
-    zip.write_all(&json)
-        .map_err(|e| Error::Internal(e.to_string()))?;
-    zip.finish().map_err(|e| Error::Internal(e.to_string()))?;
-    Ok(())
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExportReceipt {
+    id: String,
+    resume_id: String,
+    revision: u64,
+    format: String,
+    path: String,
+    sha256: String,
+    created_at: String,
 }
 
-pub fn import_zip(
-    db: &Db,
-    path: &Path,
-    mode: ImportMode,
-    include_settings: Option<bool>,
-) -> Result<usize> {
-    // The archive is user-supplied input: unreadable / corrupt zips are the caller's problem.
-    let file = File::open(path)
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DocumentArchive {
+    default_template_id: String,
+    resumes: Vec<crate::document::Resume>,
+    templates: Vec<(String, String, u64, String)>,
+    variants: Vec<(String, String, String)>,
+    history: Vec<(String, u64, String, String, String)>,
+    receipts: Vec<ExportReceipt>,
+    revisions: Vec<crate::revision::LibraryRevision>,
+}
+
+impl Db {
+    fn document_archive(&self) -> Result<DocumentArchive> {
+        let conn = self.conn();
+        let ids = conn
+            .prepare("SELECT id FROM resume ORDER BY id")?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let resumes = ids
+            .iter()
+            .map(|id| self.resume(id))
+            .collect::<Result<_>>()?;
+        let default_template_id = conn.query_row(
+            "SELECT value FROM meta WHERE key='default_template_id'",
+            [],
+            |row| row.get(0),
+        )?;
+        let templates = conn
+            .prepare("SELECT id,name,revision,definition FROM template ORDER BY id")?
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let variants = self.variant_rows(None)?;
+        let history = conn.prepare(
+            "SELECT resume_id,revision,stack,label,document FROM resume_history ORDER BY resume_id,revision"
+        )?.query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+        })?.collect::<rusqlite::Result<_>>()?;
+        let receipts = conn.prepare(
+            "SELECT id,resume_id,revision,format,path,sha256,created_at FROM export_receipt ORDER BY id"
+        )?.query_map([], |row| Ok(ExportReceipt {
+            id:row.get(0)?, resume_id:row.get(1)?, revision:row.get(2)?, format:row.get(3)?,
+            path:row.get(4)?, sha256:row.get(5)?, created_at:row.get(6)?,
+        }))?.collect::<rusqlite::Result<_>>()?;
+        let revisions = conn
+            .prepare(
+                "SELECT id,action,target_kind,target_id,field,old_value,new_value,source,created_at
+             FROM library_revision ORDER BY id",
+            )?
+            .query_map([], crate::revision::LibraryRevision::from_row)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(DocumentArchive {
+            default_template_id,
+            resumes,
+            templates,
+            variants,
+            history,
+            receipts,
+            revisions,
+        })
+    }
+
+    fn restore_documents(&self, archive: &DocumentArchive, restore_revisions: bool) -> Result<()> {
+        use rusqlite::params;
+        let conn = self.conn();
+        for (id, name, revision, definition) in &archive.templates {
+            if id.trim().is_empty() || crate::builder::STARTERS.iter().any(|t| t.0 == id) {
+                return Err(Error::InvalidParams(format!(
+                    "invalid custom template id: {id}"
+                )));
+            }
+            crate::store::decode::<crate::template::Definition>(definition)?.into_outline()?;
+            conn.execute(
+                "INSERT INTO template VALUES(?1,?2,?3,?4)",
+                params![id, name, revision, definition],
+            )?;
+        }
+        self.set_default_template(&archive.default_template_id)?;
+        self.restore_variants(&archive.variants)?;
+        for resume in &archive.resumes {
+            self.insert_resume(resume)?;
+        }
+        for (id, revision, stack, label, document) in &archive.history {
+            crate::store::decode::<crate::document::Document>(document)?.validate()?;
+            conn.execute(
+                "INSERT INTO resume_history VALUES(?1,?2,?3,?4,?5)",
+                params![id, revision, stack, label, document],
+            )?;
+        }
+        for receipt in &archive.receipts {
+            conn.execute(
+                "INSERT INTO export_receipt VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                params![
+                    receipt.id,
+                    receipt.resume_id,
+                    receipt.revision,
+                    receipt.format,
+                    receipt.path,
+                    receipt.sha256,
+                    receipt.created_at
+                ],
+            )?;
+        }
+        if restore_revisions {
+            self.restore_revisions(&archive.revisions)?;
+        }
+        Ok(())
+    }
+
+    fn restore_revisions(&self, revisions: &[crate::revision::LibraryRevision]) -> Result<()> {
+        let conn = self.conn();
+        conn.execute("DELETE FROM library_revision", [])?;
+        let mut insert = conn.prepare(
+                "INSERT INTO library_revision(id,action,target_kind,target_id,field,old_value,new_value,source,created_at)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)"
+            )?;
+        for r in revisions {
+            insert.execute(rusqlite::params![
+                r.id,
+                r.action,
+                r.target_kind,
+                r.target_id,
+                r.field,
+                r.old_value,
+                r.new_value,
+                r.source,
+                r.created_at
+            ])?;
+        }
+        Ok(())
+    }
+}
+
+fn read_manifest(file: &mut File, limit: u64) -> std::io::Result<Vec<u8>> {
+    file.rewind()?;
+    let mut archive = ZipArchive::new(file)?;
+    let entry = archive.by_name(MANIFEST)?;
+    let mut bytes = Vec::new();
+    entry.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "library manifest exceeds size limit",
+        ));
+    }
+    Ok(bytes)
+}
+
+pub fn export_zip(db: &Db, path: &Path, include_documents: bool) -> Result<()> {
+    db.check_export_path(path)?;
+    let tx = db.conn().unchecked_transaction()?;
+    let bundle = db.export_library_bundle(include_documents)?;
+    tx.commit()?;
+    write_zip(&bundle, path)
+}
+
+pub(crate) fn write_zip(bundle: &LibraryBundle, path: &Path) -> Result<()> {
+    let json = serde_json::to_vec_pretty(bundle)?;
+    if json.len() as u64 > MAX_MANIFEST {
+        return Err(Error::InvalidParams(
+            "library manifest exceeds size limit".into(),
+        ));
+    }
+    crate::files::publish(path, |file| {
+        let mut zip = ZipWriter::new(&mut *file);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        zip.start_file(MANIFEST, opts)?;
+        zip.write_all(&json)?;
+        zip.finish()?;
+        if read_manifest(file, MAX_MANIFEST)? != json {
+            return Err(std::io::Error::other("backup verification failed"));
+        }
+        Ok(())
+    })
+    .map_err(|e| Error::Internal(format!("write backup: {e}")))
+}
+
+pub(crate) fn read_zip(path: &Path) -> Result<Vec<u8>> {
+    let mut file = File::open(path)
         .map_err(|e| Error::InvalidParams(format!("open library zip '{}': {e}", path.display())))?;
-    let mut zip = ZipArchive::new(file).map_err(|e| {
-        Error::InvalidParams(format!("invalid library zip '{}': {e}", path.display()))
-    })?;
-    let mut entry = zip
-        .by_name(MANIFEST)
-        .map_err(|e| Error::InvalidParams(format!("zip missing {MANIFEST}: {e}")))?;
-    let mut buf = String::new();
-    entry
-        .read_to_string(&mut buf)
-        .map_err(|e| Error::InvalidParams(format!("corrupt library zip entry {MANIFEST}: {e}")))?;
-    let bundle: LibraryBundle =
-        serde_json::from_str(&buf).map_err(|e| Error::InvalidParams(e.to_string()))?;
-    db.import_library_bundle(&bundle, mode, include_settings)
+    let bytes = read_manifest(&mut file, MAX_MANIFEST)
+        .map_err(|e| Error::InvalidParams(format!("invalid library zip: {e}")))?;
+    Ok(bytes)
+}
+
+pub fn import_zip(db: &Db, path: &Path, mode: ImportMode) -> Result<usize> {
+    let bundle: LibraryBundle = serde_json::from_slice(&read_zip(path)?)
+        .map_err(|e| Error::InvalidParams(e.to_string()))?;
+    db.import_library_bundle(&bundle, mode)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn full_replace_reverts_destination_revision_history() {
+        let destination = Db::open_in_memory().unwrap();
+        let source = Db::open_in_memory().unwrap();
+        for (db, target) in [(&destination, "original"), (&source, "incoming")] {
+            db.record_revision(crate::revision::NewRevision {
+                action: "entry_update",
+                target_kind: "entry",
+                target_id: target,
+                field: None,
+                old_value: Some("{}"),
+                new_value: None,
+                source: "api",
+            })
+            .unwrap();
+        }
+        let bundle = source.export_library_bundle(true).unwrap();
+        destination
+            .import_library_bundle(&bundle, ImportMode::Replace)
+            .unwrap();
+        assert_eq!(destination.get_revision(1).unwrap().target_id, "incoming");
+        let replace = destination.list_revisions(Some("library"), 1).unwrap()[0].id;
+        destination
+            .import_library_bundle(&bundle, ImportMode::Replace)
+            .unwrap();
+        let second = destination.list_revisions(Some("library"), 1).unwrap()[0].id;
+        destination.revert_revision(second).unwrap();
+        destination.revert_revision(replace).unwrap();
+        assert_eq!(destination.get_revision(1).unwrap().target_id, "original");
+        assert_eq!(
+            destination.list_revisions(None, 10).unwrap()[0].action,
+            "revert"
+        );
+    }
 
     #[test]
     fn roundtrip_zip() {
@@ -438,6 +641,7 @@ mod tests {
             id: "skills/languages/python".into(),
             name: "Python".into(),
             category: Some("languages".into()),
+            heading: None,
             skill_kind: "skill".into(),
             years: None,
             started: None,
@@ -483,8 +687,13 @@ mod tests {
         let path = dir.path().join("lib.zip");
         export_zip(&db, &path, false).unwrap();
 
+        let mut file = File::open(&path).unwrap();
+        assert!(read_manifest(&mut file, 32).is_err());
+        let raw = read_manifest(&mut file, MAX_MANIFEST).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(json["format_version"], 3);
         let db2 = Db::open_in_memory().unwrap();
-        let n = import_zip(&db2, &path, ImportMode::Replace, None).unwrap();
+        let n = import_zip(&db2, &path, ImportMode::Replace).unwrap();
         assert!(n >= 4);
         assert_eq!(db2.get_profile().unwrap().full_name, "Alex");
         assert_eq!(
@@ -499,100 +708,6 @@ mod tests {
             Some("Amazon Web Services")
         );
         assert_eq!(db2.list_entity_links(None).unwrap().len(), 1);
-    }
-
-    #[test]
-    fn zip_preserves_and_merges_settings() {
-        let db = Db::open_in_memory().unwrap();
-        let mut settings = LibrarySettings::preset("tech-starter").unwrap();
-        settings.render.paper_size = PaperSize::A4;
-        settings.render.accent_color = "#224466".into();
-        db.upsert_settings(&settings).unwrap();
-
-        let dir = tempdir().unwrap();
-        let path = dir.path().join("with_settings.zip");
-        export_zip(&db, &path, false).unwrap();
-
-        // Replace into fresh DB imports settings
-        let db_replace = Db::open_in_memory().unwrap();
-        import_zip(&db_replace, &path, ImportMode::Replace, None).unwrap();
-        assert_eq!(db_replace.get_settings().unwrap(), settings);
-
-        // Merge into DB with existing settings preserves existing unless include_settings=true
-        let db_merge = Db::open_in_memory().unwrap();
-        let mut existing = LibrarySettings::neutral_default();
-        existing.render.font_preset = FontPreset::Serif;
-        db_merge.upsert_settings(&existing).unwrap();
-
-        import_zip(&db_merge, &path, ImportMode::Merge, None).unwrap();
-        assert_eq!(
-            db_merge.get_settings().unwrap().render.font_preset,
-            FontPreset::Serif
-        );
-        assert_eq!(
-            db_merge.get_settings().unwrap().render.paper_size,
-            PaperSize::UsLetter
-        );
-
-        import_zip(&db_merge, &path, ImportMode::Merge, Some(true)).unwrap();
-        assert_eq!(db_merge.get_settings().unwrap(), settings);
-    }
-
-    #[test]
-    fn backup_restore_preserves_saved_job_and_draft_dates() {
-        let db = Db::open_in_memory().unwrap();
-        let job: Job = serde_json::from_value(serde_json::json!({
-            "id": "job/example",
-            "jd_text": "Data engineer",
-            "created_at": "2025-04-01T00:00:00Z"
-        }))
-        .unwrap();
-        let draft: Selection = serde_json::from_value(serde_json::json!({
-            "id": "selection/example",
-            "job_id": "job/example",
-            "label": "Reviewed draft",
-            "page_target": 1,
-            "included": {},
-            "presentation": { "file_kind": "docx" },
-            "created_at": "2025-04-02T00:00:00Z"
-        }))
-        .unwrap();
-        db.upsert_job(job).unwrap();
-        db.upsert_selection(draft).unwrap();
-        db.conn()
-            .execute_batch(
-                "UPDATE job SET updated_at = '2025-04-03T00:00:00Z';
-                 UPDATE selection SET updated_at = '2025-04-04T00:00:00Z';",
-            )
-            .unwrap();
-
-        let dir = tempdir().unwrap();
-        let path = dir.path().join("backup.zip");
-        export_zip(&db, &path, true).unwrap();
-        let restored = Db::open_in_memory().unwrap();
-        import_zip(&restored, &path, ImportMode::Replace, Some(true)).unwrap();
-
-        let job = restored.get_job("job/example").unwrap();
-        let draft = restored.get_selection("selection/example").unwrap();
-        assert_eq!(job.created_at, "2025-04-01T00:00:00Z");
-        assert_eq!(draft.created_at, "2025-04-02T00:00:00Z");
-        assert_eq!(job.updated_at, "2025-04-03T00:00:00Z");
-        assert_eq!(draft.updated_at, "2025-04-04T00:00:00Z");
-        assert_eq!(draft.presentation.file_kind, Some(ResumeFileKind::Docx));
-
-        restored.upsert_job(job).unwrap();
-        restored.upsert_selection(draft).unwrap();
-        assert_ne!(
-            restored.get_job("job/example").unwrap().updated_at,
-            "2025-04-03T00:00:00Z"
-        );
-        assert_ne!(
-            restored
-                .get_selection("selection/example")
-                .unwrap()
-                .updated_at,
-            "2025-04-04T00:00:00Z"
-        );
     }
 
     #[test]
@@ -639,7 +754,7 @@ mod tests {
         }
 
         let db = Db::open_in_memory().unwrap();
-        import_zip(&db, &zip_path, ImportMode::Replace, None).unwrap();
+        import_zip(&db, &zip_path, ImportMode::Replace).unwrap();
 
         let raw_count: i64 = db
             .conn()

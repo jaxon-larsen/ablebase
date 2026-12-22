@@ -231,6 +231,14 @@ pub fn install_cli_update_at(
         .map_err(|e| Error::Internal(format!("create staging directory: {e}")))?;
 
     let staged_files = extract_archive_flat(artifact_name, &archive_bytes, stage_dir.path())?;
+    if staged_files
+        .iter()
+        .collect::<std::collections::HashSet<_>>()
+        .len()
+        != staged_files.len()
+    {
+        return Err(Error::InvalidParams("duplicate CLI archive entry".into()));
+    }
     let has_bin = staged_files.iter().any(|name| name == bin_name);
     if !has_bin {
         return Err(Error::Internal(format!(
@@ -238,16 +246,65 @@ pub fn install_cli_update_at(
         )));
     }
 
-    cleanup_old_backups_in_dir(target_dir);
-
-    for rel_name in &staged_files {
-        let src = stage_dir.path().join(rel_name);
-        let dest = if rel_name == bin_name {
-            target_exe.to_path_buf()
-        } else {
-            target_dir.join(rel_name)
-        };
-        install_staged_file(&src, &dest, rel_name == bin_name)?;
+    let runtime = if cfg!(windows) {
+        "onnxruntime.dll"
+    } else if cfg!(target_os = "macos") {
+        "libonnxruntime.dylib"
+    } else {
+        "libonnxruntime.so"
+    };
+    if staged_files
+        .iter()
+        .any(|file| file != bin_name && file != runtime)
+    {
+        return Err(Error::InvalidParams("unexpected CLI archive entry".into()));
+    }
+    crate::upgrade::retain_reader(target_exe)?;
+    // Keep the complete previous set until every replacement succeeds.
+    let mut installed: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    let install = (|| {
+        for name in &staged_files {
+            let src = stage_dir.path().join(name);
+            let dest = if name == bin_name {
+                target_exe.to_path_buf()
+            } else {
+                target_dir.join(name)
+            };
+            if dest.is_dir() {
+                return Err(Error::Conflict(format!("directory at {}", dest.display())));
+            }
+            let previous = if dest.exists() {
+                let backup = stage_dir.path().join(format!("{name}.previous"));
+                fs::rename(&dest, &backup).map_err(|e| {
+                    Error::Internal(format!("stage previous {}: {e}", dest.display()))
+                })?;
+                Some(backup)
+            } else {
+                None
+            };
+            installed.push((dest.clone(), previous));
+            install_staged_file(&src, &dest, name == bin_name)?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = install {
+        for (dest, previous) in installed.into_iter().rev() {
+            let rollback = if let Some(backup) = previous {
+                fs::rename(backup, &dest)
+            } else if dest.exists() {
+                fs::remove_file(&dest)
+            } else {
+                Ok(())
+            };
+            if let Err(restore) = rollback {
+                let recovery = stage_dir.keep();
+                return Err(Error::Internal(format!(
+                    "{error}, rollback failed: {restore}. Recovery files: {}",
+                    recovery.display()
+                )));
+            }
+        }
+        return Err(error);
     }
 
     Ok(CliUpdateOutcome {
@@ -280,6 +337,9 @@ fn validate_flat_archive_name(rel: &Path) -> Result<Option<String>> {
         .to_str()
         .ok_or_else(|| Error::Internal("non-UTF-8 entry in CLI archive".into()))?
         .to_string();
+    if name.contains([':', '\\']) {
+        return Err(Error::InvalidParams("unsafe archive name".into()));
+    }
     Ok(Some(name))
 }
 
@@ -358,57 +418,7 @@ fn install_staged_file(src: &Path, dest: &Path, executable: bool) -> Result<()> 
     }
     let _ = executable;
 
-    #[cfg(windows)]
-    if dest.exists() {
-        let backup = dest.with_file_name(format!(
-            "{}.old",
-            dest.file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("ablebase")
-        ));
-        let _ = fs::remove_file(&backup);
-        fs::rename(dest, &backup).map_err(|e| {
-            Error::Internal(format!(
-                "move running binary {} -> {}: {e}",
-                dest.display(),
-                backup.display()
-            ))
-        })?;
-    }
-
-    fs::rename(src, dest).map_err(|e| {
-        Error::Internal(format!(
-            "install updated file {} -> {}: {e}",
-            src.display(),
-            dest.display()
-        ))
-    })?;
-    Ok(())
-}
-
-/// Remove `.old` backup leftovers from prior Windows self-updates when unlocked.
-pub fn cleanup_old_self_update_backups() {
-    if let Ok(exe) = env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            cleanup_old_backups_in_dir(dir);
-        }
-    }
-}
-
-fn cleanup_old_backups_in_dir(dir: &Path) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let is_old = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.ends_with(".old"));
-        if is_old && path.is_file() {
-            let _ = fs::remove_file(path);
-        }
-    }
+    fs::rename(src, dest).map_err(|e| Error::Internal(format!("install {}: {e}", dest.display())))
 }
 
 /// Locate a user-installed standalone `ablebase` CLI executable if present on the machine.
@@ -621,12 +631,15 @@ mod tests {
         let target_exe = dir.path().join(bin_name);
         fs::write(&target_exe, b"old-binary").unwrap();
 
+        let unrelated = dir.path().join("notes.old");
+        fs::write(&unrelated, b"keep").unwrap();
         let check = check_cli_update_at(&base, "0.2.0").unwrap();
         assert!(check.update_available);
         assert_eq!(check.latest_version, "0.2.1");
 
         let outcome = install_cli_update_at(&base, &target_exe, "0.2.0", None).unwrap();
         assert!(outcome.updated);
+        assert_eq!(fs::read(unrelated).unwrap(), b"keep");
         assert_eq!(outcome.updated_version, "0.2.1");
         assert_eq!(fs::read(&target_exe).unwrap(), new_bin);
         assert_eq!(fs::read(dir.path().join(ort_lib)).unwrap(), b"fake-ort");

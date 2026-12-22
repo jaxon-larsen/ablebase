@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "ablebase-build"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "ablebase-core",
  "ablebase-optimize",
@@ -15,7 +15,7 @@ dependencies = [
 
 [[package]]
 name = "ablebase-cli"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "ablebase-build",
  "ablebase-core",
@@ -30,7 +30,7 @@ dependencies = [
 
 [[package]]
 name = "ablebase-core"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -43,6 +43,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2 0.10.9",
  "tar",
  "tempfile",
  "thiserror 2.0.21",
@@ -54,13 +55,11 @@ dependencies = [
 
 [[package]]
 name = "ablebase-desktop"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "ablebase-build",
  "ablebase-core",
- "ablebase-render",
  "libloading 0.9.1",
- "parking_lot",
  "serde",
  "serde_json",
  "tauri",
@@ -73,17 +72,15 @@ dependencies = [
 
 [[package]]
 name = "ablebase-optimize"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "ablebase-core",
- "serde",
  "serde_json",
- "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "ablebase-render"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "ablebase-core",
  "rusqlite",

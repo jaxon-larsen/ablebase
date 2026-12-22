@@ -2,9 +2,15 @@
   import "../app.css";
   import { onMount } from "svelte";
   import { page } from "$app/stores";
-  import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+  import {
+    open as openDialog,
+    save as saveDialog,
+  } from "@tauri-apps/plugin-dialog";
   import { isTauri } from "@tauri-apps/api/core";
-  import { libraryInfo, openDb, repairLibrary, type LibraryInfo } from "$lib/api";
+  import Upgrade from "$lib/Upgrade.svelte";
+  import { atPath, openDb, type Info } from "$lib/api";
+  import { guard, changes, canLeave, decide } from "$lib/changes.svelte";
+  import { goto } from "$app/navigation";
   import {
     dismissUpdateBanner,
     initUpdateCheck,
@@ -14,87 +20,67 @@
 
   let { children } = $props();
 
-  let info = $state<LibraryInfo | null>(null);
+  let info = $state<Info>();
   let error = $state("");
+  let notice = $state("");
+  let pending = $state<Info & { converted_to?: string }>();
+  async function finish(path: string, message: string) {
+    try {
+      const opened = await openDb(path);
+      changes.dirty = false;
+      await goto("/");
+      info = opened;
+      pending = undefined;
+      notice = message;
+      error = "";
+    } catch (e) {
+      error = String(e);
+    }
+  }
   let busy = $state(false);
-  let repairStatus = $state("");
-
-  async function refreshInfo() {
-    info = await libraryInfo();
-  }
-
-  async function repair() {
-    error = "";
-    repairStatus = "";
-    busy = true;
-    try {
-      const report = await repairLibrary();
-      await refreshInfo();
-      const renamed = report.renames.length;
-      repairStatus = renamed
-        ? `Renamed ${renamed} skill ${renamed === 1 ? "id" : "ids"}${report.backup_path ? ` (backup: ${report.backup_path})` : ""}.`
-        : report.warnings.length
-          ? "Nothing could be repaired yet. Fix the items below, then check again."
-          : "Library is up to date.";
-    } catch (e) {
-      error = String(e);
-    } finally {
-      busy = false;
-    }
-  }
-
-  onMount(async () => {
-    try {
-      await refreshInfo();
-    } catch (e) {
-      error = String(e);
-    }
+  guard();
+  let dialog: HTMLDialogElement;
+  $effect(() => {
+    if (changes.prompt) dialog.showModal();
+    else dialog.close();
+  });
+  onMount(() => {
+    void connect();
     void initUpdateCheck();
   });
 
-  async function openLibrary() {
+  async function connect(select = false, create = false) {
     if (!isTauri()) {
-      error = "Open library only works in the Ablebase window.";
+      error = "Open Ablebase Desktop to use a local library.";
       return;
     }
-    error = "";
+    if (busy) return;
     busy = true;
-    try {
-      const selected = await openDialog({
-        multiple: false,
-        filters: [{ name: "SQLite library", extensions: ["db"] }],
-      });
-      if (!selected || Array.isArray(selected)) return;
-      await openDb(selected);
-      await refreshInfo();
-      // Force library route to remount against the new DB.
-      window.location.hash = "";
-      window.location.href = "/";
-    } catch (e) {
-      error = String(e);
-    } finally {
-      busy = false;
-    }
-  }
-
-  async function newLibrary() {
-    if (!isTauri()) {
-      error = "New library only works in the Ablebase window.";
-      return;
-    }
     error = "";
-    busy = true;
     try {
-      const selected = await saveDialog({
-        filters: [{ name: "SQLite library", extensions: ["db"] }],
-        defaultPath: "library.db",
-      });
-      if (!selected) return;
-      if (!confirm(`Create a new empty library at:\n${selected}\n\nContinue?`)) return;
-      await openDb(selected);
-      await refreshInfo();
-      window.location.hash = "";
-      window.location.href = "/";
+      if (!(await canLeave())) return;
+      let path: string | undefined;
+      if (select) {
+        const filters = [{ name: "SQLite library", extensions: ["db"] }];
+        const target = create
+          ? await saveDialog({ filters, defaultPath: "library.db" })
+          : await openDialog({ multiple: false, filters });
+        if (!target || Array.isArray(target)) return;
+        path = target;
+      }
+      notice = "";
+      if (!create) {
+        const inspected = await atPath(path, "library.info");
+        if (inspected.requires_upgrade) {
+          pending = inspected;
+          return;
+        }
+      }
+      const opened = await openDb(path, create);
+      pending = undefined;
+      changes.dirty = false;
+      if (select) await goto("/");
+      info = opened;
     } catch (e) {
       error = String(e);
     } finally {
@@ -103,54 +89,77 @@
   }
 </script>
 
+<dialog
+  bind:this={dialog}
+  aria-labelledby="question"
+  oncancel={() => decide(false)}
+>
+  <div class="stack">
+    <h2 id="question">{changes.prompt}</h2>
+    <div class="row">
+      <button onclick={() => decide(false)}>Cancel</button>
+      <button class="danger" onclick={() => decide(true)}>Continue</button>
+    </div>
+  </div>
+</dialog>
 <div class="shell">
   <header class="top">
-    <div class="brand">
+    <div class="brand" inert={busy}>
       <a href="/" class="name">Ablebase</a>
       <span class="tag muted">evidence → resume</span>
     </div>
-    <nav aria-label="Primary">
+    <nav aria-label="Primary" inert={busy}>
       <a href="/" class:active={$page.url.pathname === "/"}>Library</a>
-      <a href="/build" class:active={$page.url.pathname.startsWith("/build")}>Résumés</a>
-      <a href="/settings" class:active={$page.url.pathname.startsWith("/settings")}>Settings</a>
+      <a href="/build" class:active={$page.url.pathname.startsWith("/build")}>
+        Résumés
+      </a>
+      <a
+        href="/settings"
+        class:active={$page.url.pathname.startsWith("/settings")}
+      >
+        Settings
+      </a>
     </nav>
     <div class="right">
-      <button type="button" disabled={busy} onclick={openLibrary}>Open…</button>
-      <button type="button" disabled={busy} onclick={newLibrary}>New…</button>
+      <button
+        type="button"
+        disabled={busy || changes.busy}
+        onclick={() => connect(true)}
+      >
+        Open…
+      </button>
+      <button
+        type="button"
+        disabled={busy || changes.busy}
+        onclick={() => connect(true, true)}
+      >
+        New…
+      </button>
       {#if info}
-        <p class="db muted" title={info.db_path}>DB · {info.db_path.split(/[/\\]/).pop()}</p>
+        <p class="db muted" title={info.db_path}>
+          DB · {info.db_path.split(/[/\\]/).pop()}
+        </p>
       {/if}
     </div>
   </header>
 
   {#if error}
     <p class="err banner">{error}</p>
-  {:else if !info}
+  {:else if notice}
+    <p role="status" class="banner-info">{notice}</p>
+  {:else if !info && !pending}
     <p class="muted banner-info">Connecting to library…</p>
   {/if}
-  {#if info?.migration_warnings?.length}
-    <div class="banner-warn" role="alert">
-      <strong>This library needs attention</strong>
-      <p>
-        Some data could not be migrated or is being read with substitutes. Fix each item (for example,
-        rename or delete one of two colliding skills, or save Settings), then check again.
-      </p>
-      <ul>
-        {#each info.migration_warnings as warning (warning)}<li>{warning}</li>{/each}
-      </ul>
-      <button type="button" disabled={busy} onclick={repair}>Check again and repair</button>
-      {#if repairStatus}<span class="muted" role="status">{repairStatus}</span>{/if}
-    </div>
-  {:else if repairStatus}
-    <p class="muted banner-info" role="status">{repairStatus}</p>
-  {/if}
-
   {#if !updaterState.dismissed && updaterState.availableVersion}
     <div class="banner-info row-banner" role="status">
       <span>
         <strong>Ablebase v{updaterState.availableVersion}</strong> is available.
         {#if updaterState.status === "downloading"}
-          Downloading ({(updaterState.downloadedBytes / 1_000_000).toFixed(1)}{updaterState.contentLength ? ` / ${(updaterState.contentLength / 1_000_000).toFixed(1)}` : ""} MB)…
+          Downloading ({(updaterState.downloadedBytes / 1_000_000).toFixed(
+            1,
+          )}{updaterState.contentLength
+            ? ` / ${(updaterState.contentLength / 1_000_000).toFixed(1)}`
+            : ""} MB)…
         {:else if updaterState.status === "installing"}
           Installing update…
         {/if}
@@ -159,7 +168,8 @@
         <button
           type="button"
           class="primary"
-          disabled={updaterState.status === "downloading" || updaterState.status === "installing"}
+          disabled={updaterState.status === "downloading" ||
+            updaterState.status === "installing"}
           onclick={() => void installAndRestart()}
         >
           Update &amp; restart
@@ -172,11 +182,44 @@
   {/if}
 
   <main class="main">
-    {@render children()}
+    {#if pending}
+      {#key pending}<Upgrade
+          source={pending}
+          {finish}
+          cancel={() => {
+            pending = undefined;
+            error = "";
+          }}
+        />{/key}
+    {/if}
+    {#if info}
+      {#key info}<div hidden={!!pending} inert={busy || !!pending}>
+          {@render children()}
+        </div>{/key}
+    {:else if !busy && !pending}
+      <h1>Start your library</h1>
+      <p>
+        Create an empty library to start a résumé, or open an existing library.
+      </p>
+      <button class="primary" onclick={() => connect(true, true)}>
+        Create library
+      </button>
+    {/if}
   </main>
 </div>
 
 <style>
+  dialog {
+    max-width: min(90vw, 28rem);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 1.5rem;
+    background: var(--panel);
+    color: inherit;
+  }
+  dialog::backdrop {
+    background: rgb(22 29 24 / 40%);
+  }
   .shell {
     min-height: 100vh;
     display: flex;
@@ -184,13 +227,29 @@
   }
 
   @media (min-width: 741px) and (min-height: 491px) {
-    .shell:has(:global(.library)):not(:has(.banner-warn)) { height:100dvh }
-    .main:has(:global(.library)) { min-height:0 }
+    .shell:has(:global(.library)):not(:has(.banner-warn)) {
+      height: 100dvh;
+    }
+    .main:has(:global(.library)) {
+      min-height: 0;
+    }
   }
-  @media (max-width: 940px) { .brand .tag, .right .db { display:none } }
+  @media (max-width: 940px) {
+    .brand .tag,
+    .right .db {
+      display: none;
+    }
+  }
   @media (max-width: 660px) {
-    .shell .top { grid-template-columns:1fr auto; gap:.4rem; padding:.5rem }
-    nav { grid-row:2; grid-column:1/-1 }
+    .shell .top {
+      grid-template-columns: 1fr auto;
+      gap: 0.4rem;
+      padding: 0.5rem;
+    }
+    nav {
+      grid-row: 2;
+      grid-column: 1/-1;
+    }
   }
   .top {
     display: grid;
@@ -277,25 +336,6 @@
     margin: 0;
     padding: 0.65rem 1.25rem;
     border-bottom: 1px solid var(--line);
-  }
-
-  .banner-warn {
-    padding: 0.75rem 1.25rem;
-    background: #fbf3dc;
-    border-bottom: 1px solid #e8d29a;
-  }
-
-  .banner-warn p,
-  .banner-warn ul {
-    margin: 0.35rem 0;
-  }
-
-  .banner-warn ul {
-    padding-left: 1.2rem;
-  }
-
-  .banner-warn span {
-    margin-left: 0.75rem;
   }
 
   .row-banner {

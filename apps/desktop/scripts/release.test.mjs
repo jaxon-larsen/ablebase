@@ -76,7 +76,7 @@ function github({
       files.set(name, signFile(bytes, keys.privateKey, keys.keyId));
       addAsset(payload);
       addAsset(name);
-    } else if (!name.startsWith("ablebase-cli-")) {
+    } else if (!name.includes("ablebase-cli-")) {
       addAsset(name);
       files.set(name, Buffer.from("payload-" + name));
     }
@@ -161,7 +161,7 @@ test("create a missing draft exactly once and publish the expected metadata", ()
   assert.equal(manifest.platforms["windows-x86_64"].url.includes("Ablebase_1.2.3_x64-setup.exe"), true);
   verifyMinisign(Buffer.from("payload-Ablebase_1.2.3_x64-setup.exe"),
     manifest.platforms["windows-x86_64"].signature, keys.pubkey);
-  assert.equal(files.get("SHA256SUMS.txt").trim().split("\n").length, 3);
+  assert.equal(files.get("SHA256SUMS.txt").trim().split("\n").length, 6);
 });
 
 test("delayed draft visibility still creates only once", () => {

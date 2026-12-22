@@ -1,0 +1,1 @@
+Requirements: must have Python and ETL experience. Preferred: PostgreSQL, Docker, and pytest. Responsibilities: build reliable data pipelines.

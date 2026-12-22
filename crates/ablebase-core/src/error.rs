@@ -15,7 +15,7 @@ pub enum Error {
         target: usize,
         protected: Vec<String>,
     },
-    #[error("unsupported schema_version: {0}. Use schema_version 2 and the current Ablebase CLI")]
+    #[error("unsupported schema_version: {0}. Use schema_version 3 and the current Ablebase CLI")]
     UnsupportedSchema(i64),
 
     #[error("unknown command: {0}")]
@@ -98,3 +98,9 @@ impl Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+impl From<serde_json::Error> for Error {
+    fn from(e: serde_json::Error) -> Self {
+        Self::Internal(e.to_string())
+    }
+}

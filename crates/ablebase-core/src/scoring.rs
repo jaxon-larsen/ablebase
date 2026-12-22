@@ -36,24 +36,27 @@ fn rounded_prob(logit: f32) -> f32 {
     }
 }
 
-/// Score library against a job description, treating every matched skill as confirmed.
-pub fn score_job(db: &Db, job_id: &str) -> Result<ScoreResult> {
-    score_job_confirmed(db, job_id, None)
-}
-
-/// Score with an explicit confirmed skill set (see [`crate::matching::resolve_confirmed_skills`]).
-/// `None` confirms exactly the matcher's `matched` skills.
-pub fn score_job_confirmed(
+pub fn score_posting(
     db: &Db,
-    job_id: &str,
+    posting: Option<&str>,
     confirmed: Option<&[String]>,
 ) -> Result<ScoreResult> {
-    let job = db.get_job(job_id)?;
-    if job.mode == "general" || job.jd_text.trim().is_empty() {
+    score_with(db, posting, confirmed, &ScoringSettings::default())
+}
+
+fn score_with(
+    db: &Db,
+    posting: Option<&str>,
+    confirmed: Option<&[String]>,
+    scoring: &ScoringSettings,
+) -> Result<ScoreResult> {
+    let Some(text) = posting else {
         return score_general(db);
-    }
+    };
     let confirmed: Option<HashSet<String>> = confirmed.map(|c| c.iter().cloned().collect());
-    score_text(db, &job.jd_text, confirmed.as_ref())
+    let mut scores = score_text(db, text, confirmed.as_ref(), scoring)?;
+    scores.confirmed_none = confirmed.is_some_and(|ids| ids.is_empty());
+    Ok(scores)
 }
 
 fn recency_rank_key(primary: Option<&str>, secondary: Option<&str>) -> (u8, String, String) {
@@ -502,9 +505,12 @@ fn score_entity_bullets(
     }
 }
 
-fn score_text(db: &Db, jd: &str, confirmed: Option<&HashSet<String>>) -> Result<ScoreResult> {
-    let settings = db.get_settings()?;
-    let scoring = &settings.scoring;
+fn score_text(
+    db: &Db,
+    jd: &str,
+    confirmed: Option<&HashSet<String>>,
+    scoring: &ScoringSettings,
+) -> Result<ScoreResult> {
     let mut jd_match = JdMatch::compute(db, scoring, jd)?;
     // Direct skill hits = the confirmed set; lexical fit is computed on it below.
     let skill_weights = jd_match.skill_weights(confirmed);
@@ -627,6 +633,7 @@ fn score_text(db: &Db, jd: &str, confirmed: Option<&HashSet<String>>) -> Result<
         general.fit_summary = format!(
             "Low lexical fit ({lexical_fit} < {fit_threshold}); using general-mode ranking."
         );
+        general.required_skills = required_skills;
         general.low_fit_fallback = true;
         return Ok(general);
     }
@@ -1007,19 +1014,9 @@ mod tests {
             exclude_from_portfolio: None,
         })
         .unwrap();
-        db.upsert_job(Job {
-            id: "job/demo".into(),
-            title: Some("DE".into()),
-            company: None,
-            source_url: None,
-            jd_text: "Requirements: must have Python and ETL experience.".into(),
-            mode: "job".into(),
-            created_at: String::new(),
-            updated_at: String::new(),
-        })
-        .unwrap();
+        let posting = Some("Requirements: must have Python and ETL experience.");
 
-        let s = score_job(&db, "job/demo").unwrap();
+        let s = score_posting(&db, posting, None).unwrap();
         let a = s
             .bullet_scores
             .get("experience/demo:0")
@@ -1045,11 +1042,13 @@ mod tests {
     fn neutral_defaults_do_not_penalize_non_tech_or_inject_tech_missing() {
         let _env = crate::test_env::lexical_only_guard();
         let db = Db::open_in_memory().unwrap();
-        let mut settings = LibrarySettings::default();
         // Keep tailored path so we assert absolute scale (not general fallback ranks).
-        settings.scoring.lexical_fit_threshold = 0;
-        settings.scoring.sparse_blend_pct = 0;
-        db.upsert_settings(&settings).unwrap();
+        let settings = ScoringSettings {
+            lexical_fit_threshold: 0,
+            sparse_blend_pct: 0,
+            ..Default::default()
+        };
+
         db.upsert_experience(Experience {
             id: "experience/community".into(),
             title: "Community Coordinator".into(),
@@ -1078,19 +1077,9 @@ mod tests {
             exclude_from_portfolio: None,
         })
         .unwrap();
-        db.upsert_job(Job {
-            id: "job/nonprofit".into(),
-            title: Some("Program Manager".into()),
-            company: None,
-            source_url: None,
-            jd_text: "Software engineer data AI outreach coordination required.".into(),
-            mode: "job".into(),
-            created_at: String::new(),
-            updated_at: String::new(),
-        })
-        .unwrap();
+        let posting = Some("Software engineer data AI outreach coordination required.");
 
-        let s = score_job(&db, "job/nonprofit").unwrap();
+        let s = score_with(&db, posting, None, &settings).unwrap();
         let score = s
             .bullet_scores
             .get("experience/community:0")
@@ -1111,14 +1100,17 @@ mod tests {
     fn absolute_scale_keeps_aux_only_skills_below_direct_name_hits() {
         let _env = crate::test_env::lexical_only_guard();
         let db = Db::open_in_memory().unwrap();
-        let mut settings = LibrarySettings::default();
-        settings.scoring.sparse_blend_pct = 0;
-        settings.scoring.lexical_fit_threshold = 0;
-        db.upsert_settings(&settings).unwrap();
+        let settings = ScoringSettings {
+            sparse_blend_pct: 0,
+            lexical_fit_threshold: 0,
+            ..Default::default()
+        };
+
         db.upsert_skill(Skill {
             id: "skills/python".into(),
             name: "Python".into(),
             category: Some("languages".into()),
+            heading: None,
             skill_kind: "skill".into(),
             years: None,
             started: None,
@@ -1139,6 +1131,7 @@ mod tests {
             id: "skills/speaking".into(),
             name: "Public Speaking".into(),
             category: Some("other".into()),
+            heading: None,
             skill_kind: "skill".into(),
             years: None,
             started: None,
@@ -1155,18 +1148,8 @@ mod tests {
             updated_at: String::new(),
         })
         .unwrap();
-        db.upsert_job(Job {
-            id: "job/weak".into(),
-            title: None,
-            company: None,
-            source_url: None,
-            jd_text: "Requirements: excellent communication skills.".into(),
-            mode: "job".into(),
-            created_at: String::new(),
-            updated_at: String::new(),
-        })
-        .unwrap();
-        let s = score_job(&db, "job/weak").unwrap();
+        let posting = Some("Requirements: excellent communication skills.");
+        let s = score_with(&db, posting, None, &settings).unwrap();
         let speaking = s.skill_scores["skills/speaking"];
         assert!(
             speaking <= 0.15,
@@ -1183,6 +1166,7 @@ mod tests {
             id: id.into(),
             name: name.into(),
             category: Some("languages".into()),
+            heading: None,
             skill_kind: "skill".into(),
             years: None,
             started: None,
@@ -1200,28 +1184,16 @@ mod tests {
         }
     }
 
-    fn job(db: &Db, id: &str, jd: &str) {
-        db.upsert_job(Job {
-            id: id.into(),
-            title: None,
-            company: None,
-            source_url: None,
-            jd_text: jd.into(),
-            mode: "job".into(),
-            created_at: String::new(),
-            updated_at: String::new(),
-        })
-        .unwrap();
-    }
-
     #[test]
     fn ambiguous_short_skills_use_skill_flags_not_engine_rules() {
         let _env = crate::test_env::lexical_only_guard();
         let db = Db::open_in_memory().unwrap();
-        let mut settings = LibrarySettings::default();
-        settings.scoring.sparse_blend_pct = 0;
-        settings.scoring.lexical_fit_threshold = 0;
-        db.upsert_settings(&settings).unwrap();
+        let settings = ScoringSettings {
+            sparse_blend_pct: 0,
+            lexical_fit_threshold: 0,
+            ..Default::default()
+        };
+
         db.upsert_skill(flagged_skill("skills/go", "Go", true, &[]))
             .unwrap();
         db.upsert_skill(flagged_skill("skills/ai", "AI", true, &[]))
@@ -1234,12 +1206,8 @@ mod tests {
         ))
         .unwrap();
 
-        job(
-            &db,
-            "job/prose",
-            "Requirements: ready to go tomorrow; ai-ish vibes; R&D team; r stats.",
-        );
-        let s = score_job(&db, "job/prose").unwrap();
+        let posting = Some("Requirements: ready to go tomorrow; ai-ish vibes; R&D team; r stats.");
+        let s = score_with(&db, posting, None, &settings).unwrap();
         for id in ["skills/go", "skills/ai", "skills/r"] {
             assert_eq!(
                 s.skill_scores.get(id).copied().unwrap_or(0.0),
@@ -1247,7 +1215,7 @@ mod tests {
                 "{id}: {s:?}"
             );
         }
-        let proposal = crate::matching::match_job(&db, "job/prose").unwrap();
+        let proposal = crate::matching::match_posting(&db, posting).unwrap();
         assert!(proposal.matched.is_empty(), "{proposal:?}");
         let unresolved: Vec<&str> = proposal
             .unresolved
@@ -1259,12 +1227,9 @@ mod tests {
             "{proposal:?}"
         );
 
-        job(
-            &db,
-            "job/tech",
-            "Requirements: Go services, AI tooling, and R for statistical modeling.",
-        );
-        let s = score_job(&db, "job/tech").unwrap();
+        let posting =
+            Some("Requirements: Go services, AI tooling, and R for statistical modeling.");
+        let s = score_with(&db, posting, None, &settings).unwrap();
         for id in ["skills/go", "skills/ai", "skills/r"] {
             assert!(
                 s.skill_scores[id] == 0.5,
@@ -1277,20 +1242,22 @@ mod tests {
     fn confirmed_set_drives_direct_hits_and_lexical_fit() {
         let _env = crate::test_env::lexical_only_guard();
         let db = Db::open_in_memory().unwrap();
-        let mut settings = LibrarySettings::default();
-        settings.scoring.sparse_blend_pct = 0;
-        settings.scoring.lexical_fit_threshold = 2;
-        db.upsert_settings(&settings).unwrap();
+        let settings = ScoringSettings {
+            sparse_blend_pct: 0,
+            lexical_fit_threshold: 2,
+            ..Default::default()
+        };
+
         db.upsert_skill(flagged_skill("skills/go", "Go", true, &[]))
             .unwrap();
         db.upsert_skill(flagged_skill("skills/python", "Python", false, &[]))
             .unwrap();
         db.upsert_skill(flagged_skill("skills/rust", "Rust", false, &[]))
             .unwrap();
-        job(&db, "job/x", "Requirements: Python. You will go far.");
+        let posting = Some("Requirements: Python. You will go far.");
 
         // Accept-all: Python matched, Go unresolved (lowercase prose).
-        let auto = score_job(&db, "job/x").unwrap();
+        let auto = score_with(&db, posting, None, &settings).unwrap();
         assert!(
             !auto.fit_summary.contains("Low lexical fit"),
             "{}",
@@ -1302,7 +1269,7 @@ mod tests {
         );
 
         // Rejecting Python leaves no direct hits: general fallback.
-        let none = score_job_confirmed(&db, "job/x", Some(&[])).unwrap();
+        let none = score_with(&db, posting, Some(&[]), &settings).unwrap();
         assert!(
             none.fit_summary.contains("Low lexical fit"),
             "{}",
@@ -1311,7 +1278,7 @@ mod tests {
 
         // A hand-added skill absent from the JD counts as required and flips back to tailored.
         let rust: Vec<String> = vec!["skills/rust".into()];
-        let added = score_job_confirmed(&db, "job/x", Some(&rust)).unwrap();
+        let added = score_with(&db, posting, Some(&rust), &settings).unwrap();
         assert!(
             !added.fit_summary.contains("Low lexical fit"),
             "{}",
@@ -1322,7 +1289,7 @@ mod tests {
 
         // Explicitly confirming the unresolved Go counts it at its passage weight.
         let go: Vec<String> = vec!["skills/go".into(), "skills/python".into()];
-        let both = score_job_confirmed(&db, "job/x", Some(&go)).unwrap();
+        let both = score_with(&db, posting, Some(&go), &settings).unwrap();
         assert!(both.skill_scores["skills/go"] > 0.0, "{both:?}");
     }
 
@@ -1333,14 +1300,17 @@ mod tests {
     fn low_lexical_fit_falls_back_to_general_mode() {
         let _env = crate::test_env::lexical_only_guard();
         let db = Db::open_in_memory().unwrap();
-        let mut settings = LibrarySettings::default();
-        settings.scoring.lexical_fit_threshold = 1;
-        settings.scoring.sparse_blend_pct = 0;
-        db.upsert_settings(&settings).unwrap();
+        let settings = ScoringSettings {
+            lexical_fit_threshold: 1,
+            sparse_blend_pct: 0,
+            ..Default::default()
+        };
+
         db.upsert_skill(Skill {
             id: "skills/python".into(),
             name: "Python".into(),
             category: Some("languages".into()),
+            heading: None,
             skill_kind: "skill".into(),
             years: Some(3.0),
             started: Some("2020".into()),
@@ -1361,6 +1331,7 @@ mod tests {
             id: "skills/speaking".into(),
             name: "Public Speaking".into(),
             category: Some("other".into()),
+            heading: None,
             skill_kind: "skill".into(),
             years: Some(1.0),
             started: Some("2024".into()),
@@ -1377,19 +1348,9 @@ mod tests {
             updated_at: String::new(),
         })
         .unwrap();
-        db.upsert_job(Job {
-            id: "job/weak".into(),
-            title: None,
-            company: None,
-            source_url: None,
-            jd_text: "We need a great communicator for community outreach.".into(),
-            mode: "job".into(),
-            created_at: String::new(),
-            updated_at: String::new(),
-        })
-        .unwrap();
+        let posting = Some("We need a great communicator for community outreach.");
 
-        let lex = score_job(&db, "job/weak").unwrap();
+        let lex = score_with(&db, posting, None, &settings).unwrap();
         assert!(
             lex.fit_summary.contains("Low lexical fit"),
             "expected general fallback summary: {}",
@@ -1408,19 +1369,20 @@ mod tests {
     fn bare_cloud_product_aliases_count_toward_lexical_fit() {
         let _env = crate::test_env::lexical_only_guard();
         let db = Db::open_in_memory().unwrap();
-        let settings = LibrarySettings::preset("tech-starter").unwrap();
-        db.upsert_settings(&settings).unwrap();
+        let settings = ScoringSettings::default();
+
         db.upsert_skill(Skill {
             id: "skills/aws-iam".into(),
             name: "AWS IAM".into(),
             category: Some("platforms".into()),
+            heading: None,
             skill_kind: "skill".into(),
             years: None,
             started: None,
             notes: None,
             keywords: vec![],
             tags: vec![],
-            aliases: vec![],
+            aliases: vec!["IAM".into()],
             case_sensitive: false,
             needs_context: vec![],
             exclude: false,
@@ -1430,18 +1392,8 @@ mod tests {
             updated_at: String::new(),
         })
         .unwrap();
-        db.upsert_job(Job {
-            id: "job/aws".into(),
-            title: None,
-            company: None,
-            source_url: None,
-            jd_text: "Requirements: IAM, S3, and Cognito experience.".into(),
-            mode: "job".into(),
-            created_at: String::new(),
-            updated_at: String::new(),
-        })
-        .unwrap();
-        let s = score_job(&db, "job/aws").unwrap();
+        let posting = Some("Requirements: IAM, S3, and Cognito experience.");
+        let s = score_with(&db, posting, None, &settings).unwrap();
         assert!(
             !s.fit_summary.contains("Low lexical fit"),
             "IAM alias should prevent false general fallback: {}",
@@ -1517,19 +1469,9 @@ mod tests {
             })
             .unwrap();
         }
-        db.upsert_job(Job {
-            id: "job/general".into(),
-            title: Some("General".into()),
-            company: None,
-            source_url: None,
-            jd_text: String::new(),
-            mode: "general".into(),
-            created_at: String::new(),
-            updated_at: String::new(),
-        })
-        .unwrap();
+        let posting = None;
 
-        let s = score_job(&db, "job/general").unwrap();
+        let s = score_posting(&db, posting, None).unwrap();
         let exp0 = s.bullet_scores["experience/current:0"];
         let proj_a = s.bullet_scores["projects/alpha:0"];
         let proj_b = s.bullet_scores["projects/beta:0"];
@@ -1623,19 +1565,9 @@ mod tests {
             exclude_from_portfolio: None,
         })
         .unwrap();
-        db.upsert_job(Job {
-            id: "job/general".into(),
-            title: Some("General".into()),
-            company: None,
-            source_url: None,
-            jd_text: String::new(),
-            mode: "general".into(),
-            created_at: String::new(),
-            updated_at: String::new(),
-        })
-        .unwrap();
+        let posting = None;
 
-        let s = score_job(&db, "job/general").unwrap();
+        let s = score_posting(&db, posting, None).unwrap();
         let primary = s.entity_scores["experience/primary"];
         let older = s.entity_scores["experience/older"];
         assert!(primary > older && older > 0.1);
@@ -1647,8 +1579,7 @@ mod tests {
     fn direct_skill_name_matches_beat_unmentioned_notes_and_keyword_hits() {
         let _env = crate::test_env::lexical_only_guard();
         let db = Db::open_in_memory().unwrap();
-        let settings = LibrarySettings::preset("tech-starter").unwrap();
-        db.upsert_settings(&settings).unwrap();
+        let settings = ScoringSettings::default();
 
         db.upsert_experience(Experience {
             id: "experience/backend".into(),
@@ -1695,6 +1626,7 @@ mod tests {
                 id: id.into(),
                 name: name.into(),
                 category: Some(cat.into()),
+                heading: None,
                 skill_kind: "skill".into(),
                 years: None,
                 started: None,
@@ -1761,6 +1693,7 @@ mod tests {
                 id: (*id).into(),
                 name: (*name).into(),
                 category: Some((*cat).into()),
+                heading: None,
                 skill_kind: "tool".into(),
                 years: None,
                 started: None,
@@ -1785,19 +1718,9 @@ mod tests {
             .unwrap();
         }
 
-        db.upsert_job(Job {
-            id: "job/backend".into(),
-            title: Some("Software Engineer Intern".into()),
-            company: None,
-            source_url: None,
-            jd_text: "Responsibilities:\n- Build automated backend services with Go, Docker, Git, Linux.\nRequirements:\n- Experience with Python, SQL, PostgreSQL, Pytest, and AWS.".into(),
-            mode: "job".into(),
-            created_at: String::new(),
-            updated_at: String::new(),
-        })
-        .unwrap();
+        let posting=Some("Responsibilities:\n- Build automated backend services with Go, Docker, Git, Linux.\nRequirements:\n- Experience with Python, SQL, PostgreSQL, Pytest, and AWS.");
 
-        let s = score_job(&db, "job/backend").unwrap();
+        let s = score_with(&db, posting, None, &settings).unwrap();
         let min_direct = direct_skills
             .iter()
             .map(|(id, _, _)| {
@@ -1824,8 +1747,7 @@ mod tests {
     fn required_skills_outscore_preferred_and_current_role_gets_no_recency_nudge() {
         let _env = crate::test_env::lexical_only_guard();
         let db = Db::open_in_memory().unwrap();
-        let settings = LibrarySettings::preset("tech-starter").unwrap();
-        db.upsert_settings(&settings).unwrap();
+        let settings = ScoringSettings::default();
 
         for (id, end_date) in [
             ("experience/current", Some("present")),
@@ -1873,6 +1795,7 @@ mod tests {
                 id: id.into(),
                 name: name.into(),
                 category: Some(cat.into()),
+                heading: None,
                 skill_kind: "skill".into(),
                 years: None,
                 started: None,
@@ -1898,19 +1821,9 @@ mod tests {
                 .unwrap();
             }
         }
-        db.upsert_job(Job {
-            id: "job/bonus".into(),
-            title: Some("Backend".into()),
-            company: None,
-            source_url: None,
-            jd_text: "Requirements: Python, Go.\nBonus: Machine Learning.".into(),
-            mode: "job".into(),
-            created_at: String::new(),
-            updated_at: String::new(),
-        })
-        .unwrap();
+        let posting = Some("Requirements: Python, Go.\nBonus: Machine Learning.");
 
-        let s = score_job(&db, "job/bonus").unwrap();
+        let s = score_with(&db, posting, None, &settings).unwrap();
         assert!(
             s.skill_scores["skills/languages/go"] > s.skill_scores["skills/ai-ml/machine-learning"],
             "required Go must beat bonus Machine Learning: {:?}",
@@ -1928,10 +1841,11 @@ mod tests {
     fn rd_not_r_sparse_jd_no_inflation_filler_stripped_and_aws_alias_matches() {
         let _env = crate::test_env::lexical_only_guard();
         let db = Db::open_in_memory().unwrap();
-        let mut settings = LibrarySettings::preset("tech-starter").unwrap();
         // Isolate lexical behavior (R&D vs "R"); sparse blend is covered separately.
-        settings.scoring.sparse_blend_pct = 0;
-        db.upsert_settings(&settings).unwrap();
+        let settings = ScoringSettings {
+            sparse_blend_pct: 0,
+            ..Default::default()
+        };
 
         for (id, name, keywords, notes) in [
             ("skills/r", "R", vec!["statistical computing"], None),
@@ -1948,13 +1862,18 @@ mod tests {
                 id: id.into(),
                 name: name.into(),
                 category: Some("tools".into()),
+                heading: None,
                 skill_kind: "skill".into(),
                 years: Some(1.0),
                 started: Some("2024".into()),
                 notes: notes.map(str::to_string),
                 keywords: keywords.into_iter().map(str::to_string).collect(),
                 tags: vec![],
-                aliases: vec![],
+                aliases: if id == "skills/aws" {
+                    vec!["Amazon Web Services".into()]
+                } else {
+                    vec![]
+                },
                 case_sensitive: false,
                 needs_context: vec![],
                 exclude: false,
@@ -1967,22 +1886,13 @@ mod tests {
         }
 
         // Sparse JD with "R&D", "Amazon Web Services", and filler words ("data", "intern", "software").
-        db.upsert_job(Job {
-            id: "job/sparse".into(),
-            title: Some("Software Test Intern".into()),
-            company: Some("Defense Lab".into()),
-            source_url: None,
-            jd_text: "Seeking a software engineering intern for our R&D team. \
+        let posting = Some(
+            "Seeking a software engineering intern for our R&D team. \
                       Work on test environments, security sets, data verification, \
-                      and Amazon Web Services deployments. Preferred: Kubernetes."
-                .into(),
-            mode: "job".into(),
-            created_at: String::new(),
-            updated_at: String::new(),
-        })
-        .unwrap();
+                      and Amazon Web Services deployments. Preferred: Kubernetes.",
+        );
 
-        let s = score_job(&db, "job/sparse").unwrap();
+        let s = score_with(&db, posting, None, &settings).unwrap();
         assert_eq!(
             s.skill_scores.get("skills/r").copied().unwrap_or(0.0),
             0.0,
@@ -2013,8 +1923,6 @@ mod tests {
     fn general_mode_prioritizes_well_backed_core_skills_and_scores_coursework() {
         let _env = crate::test_env::lexical_only_guard();
         let db = Db::open_in_memory().unwrap();
-        let settings = LibrarySettings::preset("tech-starter").unwrap();
-        db.upsert_settings(&settings).unwrap();
 
         db.upsert_project(Project {
             id: "projects/alpha".into(),
@@ -2057,6 +1965,7 @@ mod tests {
             id: "skills/python".into(),
             name: "Python".into(),
             category: Some("languages".into()),
+            heading: None,
             skill_kind: "skill".into(),
             years: Some(3.0),
             started: Some("2023".into()),
@@ -2086,6 +1995,7 @@ mod tests {
             id: "skills/niche-2026".into(),
             name: "Quantum Computing".into(),
             category: Some("other".into()),
+            heading: None,
             skill_kind: "skill".into(),
             years: Some(0.5),
             started: Some("2026".into()),
@@ -2296,6 +2206,7 @@ mod tests {
                 id: id.into(),
                 name: name.into(),
                 category: Some("languages".into()),
+                heading: None,
                 skill_kind: "skill".into(),
                 years: Some(years),
                 started: None,
@@ -2313,37 +2224,17 @@ mod tests {
             })
             .unwrap();
         }
-        db.upsert_job(Job {
-            id: "job/one".into(),
-            title: None,
-            company: None,
-            source_url: None,
-            jd_text: "Requirements: Ruby.".into(),
-            mode: "job".into(),
-            created_at: String::new(),
-            updated_at: String::new(),
-        })
-        .unwrap();
-        db.upsert_job(Job {
-            id: "job/none".into(),
-            title: None,
-            company: None,
-            source_url: None,
-            jd_text: "Requirements: Haskell.".into(),
-            mode: "job".into(),
-            created_at: String::new(),
-            updated_at: String::new(),
-        })
-        .unwrap();
 
-        let one = score_job(&db, "job/one").unwrap();
+        let posting = Some("Requirements: Haskell.");
+
+        let one = score_posting(&db, Some("Requirements: Ruby."), None).unwrap();
         assert_eq!(one.skill_scores["skills/ruby"], 0.5, "direct hit preserved");
         assert!(one.skill_scores["skills/python"] > 0.0);
         assert!(one.skill_scores["skills/python"] < one.skill_scores["skills/ruby"]);
         assert_eq!(one.engine, "local-heuristic");
         assert!(one.embedding_model.is_none());
 
-        let none = score_job(&db, "job/none").unwrap();
+        let none = score_posting(&db, posting, None).unwrap();
         assert!(
             none.skill_scores["skills/python"] > none.skill_scores["skills/ruby"],
             "no direct hits: general ranking drives order: {:?}",
@@ -2354,6 +2245,33 @@ mod tests {
     /// Two required-tier direct hits give lexical fit 2 × WEIGHT_REQUIRED. A threshold one above
     /// that falls back to general ranking; a threshold at or below it keeps the tailored path.
     #[test]
+    fn lexical_fit_unicode_and_compounds() {
+        for text in ["Caf\u{e9}Python", "Python\u{03b1}"] {
+            assert!(!contains_term(text, "Python"));
+        }
+        for text in ["Go's", "Go\u{2019}s", "x.Go", "Go-to"] {
+            assert!(!contains_term(text, "Go"));
+        }
+        let prefs = ScoringSettings::default();
+        assert_eq!(
+            passage_priority(
+                &format!("review requirements {}", "\u{e9}".repeat(55)),
+                "context",
+                &prefs
+            ),
+            "required"
+        );
+        assert_eq!(
+            passage_priority(
+                &format!("Benefits {}", "\u{e9}".repeat(42)),
+                "context",
+                &prefs
+            ),
+            "boilerplate"
+        );
+    }
+
+    #[test]
     fn lexical_fit_threshold_boundary_is_inclusive() {
         let _env = crate::test_env::lexical_only_guard();
         let db = Db::open_in_memory().unwrap();
@@ -2361,21 +2279,24 @@ mod tests {
             .unwrap();
         db.upsert_skill(flagged_skill("skills/sql", "SQL", false, &[]))
             .unwrap();
-        job(&db, "job/fit", "Requirements: Python and SQL.");
+        let posting = Some("Requirements: Python and SQL.");
         let fit = 2 * WEIGHT_REQUIRED;
         let tailored = |s: &ScoreResult| !s.fit_summary.contains("Low lexical fit");
 
         for (threshold, want_tailored) in [(fit + 1, false), (fit, true), (fit - 1, true)] {
-            let mut settings = LibrarySettings::default();
-            settings.scoring.lexical_fit_threshold = u8::try_from(threshold).unwrap();
-            db.upsert_settings(&settings).unwrap();
-            let s = score_job(&db, "job/fit").unwrap();
+            let settings = ScoringSettings {
+                lexical_fit_threshold: u8::try_from(threshold).unwrap(),
+                ..Default::default()
+            };
+
+            let s = score_with(&db, posting, None, &settings).unwrap();
             assert_eq!(
                 tailored(&s),
                 want_tailored,
                 "threshold {threshold}: {}",
                 s.fit_summary
             );
+            assert_eq!(s.required_skills, ["skills/python", "skills/sql"]);
             if !want_tailored {
                 assert!(
                     s.fit_summary.contains(&format!("({fit} < {threshold})")),
@@ -2395,9 +2316,9 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         db.upsert_skill(flagged_skill("skills/python", "Python", false, &[]))
             .unwrap();
-        job(&db, "job/py", "Requirements: Python.");
-        let s =
-            score_job(&db, "job/py").expect("missing embeddings must not fail tailored scoring");
+        let posting = Some("Requirements: Python.");
+        let s = score_posting(&db, posting, None)
+            .expect("missing embeddings must not fail tailored scoring");
 
         assert_eq!(s.engine, "local-heuristic");
         assert!(s.embedding_model.is_none() && s.embedding_checksum.is_none());
@@ -2421,17 +2342,13 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         db.upsert_skill(flagged_skill("skills/ruby", "Ruby", false, &[]))
             .unwrap();
-        job(
-            &db,
-            "job/eeo",
-            "About Us\nGreat team.\nEqual Opportunity\nWe welcome Rubyists and Ruby.\nCompensation\nStock.",
-        );
-        let match_res = crate::matching::match_job(&db, "job/eeo").unwrap();
+        let posting=Some("About Us\nGreat team.\nEqual Opportunity\nWe welcome Rubyists and Ruby.\nCompensation\nStock.");
+        let match_res = crate::matching::match_posting(&db, posting).unwrap();
         assert!(
             match_res.matched.is_empty(),
             "skills only in weight-0 boilerplate must not match: {match_res:?}"
         );
-        let score_res = score_job(&db, "job/eeo").unwrap();
+        let score_res = score_posting(&db, posting, None).unwrap();
         assert!(score_res.low_fit_fallback);
     }
 
@@ -2483,24 +2400,19 @@ mod tests {
         )
         .unwrap();
         // Tailored JD with 0 confirmed skill hits (low_fit_fallback stays true despite BM25 terms).
-        job(
-            &db,
-            "job/bm25",
-            "Requirements: Deploy distributed telemetry pipelines with eBPF tracing.",
-        );
+        let posting =
+            Some("Requirements: Deploy distributed telemetry pipelines with eBPF tracing.");
         // First confirm eBPF isn't a skill entity, so lexical_fit == 0 -> low_fit_fallback is preserved!
-        let fallback_scores = score_job(&db, "job/bm25").unwrap();
+        let fallback_scores = score_posting(&db, posting, None).unwrap();
         assert!(fallback_scores.low_fit_fallback);
 
         // Now add one real matched skill so tailored ranking runs and compare BM25 vs direct hit.
         db.upsert_skill(flagged_skill("skills/rust", "Rust", false, &[]))
             .unwrap();
-        job(
-            &db,
-            "job/bm25-tailored",
+        let posting = Some(
             "Requirements: Rust developer deploying distributed telemetry pipelines with eBPF.",
         );
-        let tailored = score_job(&db, "job/bm25-tailored").unwrap();
+        let tailored = score_posting(&db, posting, None).unwrap();
         assert!(!tailored.low_fit_fallback);
         assert!(
             tailored.bullet_scores["experience/eng:0"] > tailored.bullet_scores["experience/eng:1"],

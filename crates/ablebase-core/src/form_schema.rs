@@ -1,5 +1,4 @@
-//! Per-kind form field descriptors for Desktop EntityForm.
-//! The UI renders from these; kind-specific upsert coerce stays at the host.
+//! Per-kind field descriptors for Desktop library forms.
 
 use serde::Serialize;
 
@@ -21,7 +20,6 @@ pub struct KindDescriptor {
     pub label: &'static str,
     pub id_prefix: &'static str,
     pub has_bullets: bool,
-    pub requires_included_bullets: bool,
     pub fields: Vec<FormField>,
 }
 
@@ -130,6 +128,7 @@ impl EntityKind {
             Self::Skill => vec![
                 FormField::main("name", "Name"),
                 FormField::detail("category", "Category"),
+                FormField::detail("heading", "Résumé heading"),
                 FormField::detail("skill_kind", "Kind"),
                 FormField::detail("years", "Years"),
                 FormField::detail("started", "Started"),
@@ -181,7 +180,6 @@ impl EntityKind {
             label: self.label(),
             id_prefix: self.mint_prefix(),
             has_bullets: self.has_bullets(),
-            requires_included_bullets: self.requires_included_bullets(),
             fields: self.form_fields(),
         }
     }

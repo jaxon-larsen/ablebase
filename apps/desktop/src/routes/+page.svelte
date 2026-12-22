@@ -2,397 +2,465 @@
   import { onMount } from "svelte";
   import {
     api,
-    ENTITY_KINDS,
-    entityTitle,
-    labelForKind,
-    type EntityKind,
+    primary,
+    split,
+    type Entry,
+    type Library,
+    type Params,
+    type Bullet,
+    type Link,
   } from "$lib/api";
-  import BulletEditor from "$lib/components/BulletEditor.svelte";
-  import EntityForm from "$lib/components/EntityForm.svelte";
-  import EntityLinks from "$lib/components/EntityLinks.svelte";
-
-  import TemplatePreview from "$lib/components/TemplatePreview.svelte";
-  import { loadTemplates, type Starter } from "$lib/templates";
-
-  let templates = $state<Starter[]>([]);
-  let search = $state("");
-  const results = $derived.by(() => {
-    const query = search.trim().toLowerCase();
-    return query ? items.filter(item =>
-      [entityTitle(kind, item), item.id, item.aliases, item.category, item.heading]
-        .join(" ").toLowerCase().includes(query)
-    ) : items;
-  });
-
-  type Bullet = {
-    id: string;
-    entity_id: string;
-    entity_kind: string;
-    position: number;
-    text: string;
-  };
-
-  let kind = $state<EntityKind>("experience");
-  let items = $state<Record<string, unknown>[]>([]);
-  let selected = $state<Record<string, unknown> | null>(null);
-  let bullets = $state<Bullet[]>([]);
-  let loading = $state(false);
-  let error = $state("");
-  let notice = $state("");
-  let creating = $state(false);
-  let hasUnsavedInput = $state(false);
-
-  const supportsBullets = $derived(
-    kind === "experience" ||
-      kind === "education" ||
-      kind === "project" ||
-      kind === "award" ||
-      kind === "certification" ||
-      kind === "class" ||
-      kind === "publication",
+  import { changes, canLeave, ask } from "$lib/changes.svelte";
+  let library = $state<Library>({ entries: [], kinds: [], links: [] });
+  let selected = $state<Entry>(),
+    kind = $state("experience"),
+    query = $state(""),
+    filter = $state("");
+  let fields = $state<Record<string, string>>({}),
+    skills = $state<string[]>([]),
+    skill = $state(""),
+    custom = $state(""),
+    description = $state("");
+  let extra = $state<Entry["fields"]>([]),
+    error = $state(""),
+    note = $state(""),
+    bullet = $state(""),
+    editing = $state<Bullet>(),
+    link = $state("");
+  let descriptor = $derived(library.kinds.find((d) => d.kind === kind));
+  let linked = $derived(
+    library.links.filter(
+      (l) => l.from_id === selected?.id || l.to_id === selected?.id,
+    ),
   );
-
-  async function loadKind(next: EntityKind, keepId?: string) {
-    if (next !== kind) search = "";
-    kind = next;
-    hasUnsavedInput = false;
-    creating = false;
-    selected = null;
-    bullets = [];
-    loading = true;
+  let matches = $derived(
+    library.entries.filter(
+      (e) =>
+        (!filter || e.preset === filter) &&
+        [
+          primary(e),
+          e.data.organization,
+          e.data.aliases,
+          e.data.keywords,
+          ...e.bullets.map((b) => b.text),
+        ]
+          .join(" ")
+          .toLowerCase()
+          .includes(query.toLowerCase()),
+    ),
+  );
+  const profileLinks = ["github", "linkedin", "website"];
+  const lists = ["keywords", "tags", "aliases", "needs_context", "coauthors"];
+  function reset(entry?: Entry, next = "experience") {
+    changes.dirty = false;
     error = "";
-    notice = "";
+    selected = entry;
+    kind = entry?.preset ?? next;
+    fields = {};
+    skills = [];
+    skill = "";
+    bullet = "";
+    editing = undefined;
+    link = "";
+    custom = entry?.preset ?? "";
+    description = entry?.description ?? "";
+    extra = $state.snapshot(entry?.fields ?? []);
+    for (const [key, val] of Object.entries(entry?.data ?? {})) {
+      if (key === "links" && typeof val === "object" && val)
+        Object.assign(fields, val);
+      else
+        fields[key] = Array.isArray(val) ? val.join(", ") : String(val ?? "");
+    }
+  }
+  async function choose(entry?: Entry, next?: string) {
+    if (await canLeave()) {
+      note = "";
+      reset(entry, next);
+    }
+  }
+  async function run(action: () => Promise<string | undefined>, message = "") {
+    if (changes.busy) return;
+    changes.busy = true;
+    error = "";
+    note = "";
     try {
-      const res = await api<{ items: Record<string, unknown>[] }>("entity.list", {
-        kind: next,
-      });
-      if (kind !== next) return;
-      items = res.items ?? [];
-      if (keepId) {
-        const found = items.find((i) => String(i.id) === keepId);
-        if (found) await selectItem(found);
-      } else if (next === "profile" && items[0]) {
-        await selectItem(items[0]);
-      } else if (items.length === 0 && next === "profile") {
-        creating = true;
-      }
+      const id = await action();
+      library = await api("entry.list");
+      reset(library.entries.find((e) => e.id === id));
+      note = message;
     } catch (e) {
-      if (kind !== next) return;
       error = String(e);
-      items = [];
     } finally {
-      if (kind === next) loading = false;
+      changes.busy = false;
     }
   }
-
-  async function selectItem(item: Record<string, unknown>) {
-    hasUnsavedInput = false;
-    creating = false;
-    selected = item;
-    bullets = [];
-    if (!supportsBullets) return;
-    const id = String(item.id ?? "");
-    if (!id) return;
-    try {
-      const res = await api<{ items: Bullet[] }>("entity.list", {
-        kind: "bullet",
-        entity_id: id,
-      });
-      if (selected?.id === id) bullets = res.items ?? [];
-    } catch (e) {
-      if (selected?.id === id) error = String(e);
-    }
-  }
-
-  function refreshLibrary() {
-    if (loading || creating) return;
-    if (hasUnsavedInput && !window.confirm("Refresh the library and discard unsaved edits?")) return;
-    return loadKind(kind, selected?.id == null ? undefined : String(selected.id));
-  }
-
-  function startCreate() {
-    if (kind === "profile" && items[0]) {
-      selectItem(items[0]);
-      return;
-    }
-    creating = true;
-    selected = null;
-    bullets = [];
-  }
-
-  async function onSaved(entity: Record<string, unknown>) {
-    creating = false;
-    notice = "";
-    await loadKind(kind, String(entity.id));
-  }
-
-  async function onDeleted(warnings?: string[]) {
-    creating = false;
-    selected = null;
-    bullets = [];
-    await loadKind(kind);
-    notice = warnings?.length ? warnings.join(" ") : "";
-  }
-
   onMount(() => {
-    void loadKind("experience");
-    void loadTemplates().then(items => templates = items.slice(0, 3)).catch(e => error = String(e));
+    void run(async () => undefined);
   });
+  function save() {
+    const data: Params = { kind: descriptor ? kind : custom, fields: extra };
+    const links = { ...(selected?.data.links as Record<string, string>) };
+    for (const { name } of descriptor?.fields ?? [{ name: "title" }]) {
+      if (!(name in fields)) continue;
+      const value = fields[name].trim();
+      if (kind === "profile" && profileLinks.includes(name)) {
+        if (value) links[name] = value;
+        else delete links[name];
+      } else if (lists.includes(name)) data[name] = split(value);
+      else if (name === "years") data[name] = value ? Number(value) : null;
+      else if (value || selected) data[name] = value;
+    }
+    if (kind === "profile") data.links = links;
+    else {
+      for (const name of ["tags", "keywords"])
+        data[name] = split(fields[name] ?? "");
+      data.exclude = fields.exclude === "true";
+      data.exclude_from_portfolio = fields.exclude_from_portfolio === "true";
+      data.sort_hint = Number(fields.sort_hint || 0);
+      data.description = description;
+      if (kind === "skill")
+        data.case_sensitive = fields.case_sensitive === "true";
+      else
+        data.skills = [...skills, skill.trim()]
+          .filter(Boolean)
+          .map((name) => ({ name }));
+    }
+    if (selected) data.entry_id = selected.id;
+    return run(
+      async () =>
+        (await api(selected ? "entry.update" : "entry.create", data)).entry_id,
+      "Entry saved",
+    );
+  }
+  async function remove(id: string, parent?: string) {
+    if (
+      (await canLeave()) &&
+      (await ask(
+        "Delete this evidence from the library? Saved résumés keep their wording.",
+      ))
+    )
+      void run(async () => {
+        await api("entry.delete", { entry_id: id });
+        return parent;
+      }, "Deleted");
+  }
+  function saveBullet() {
+    const values = {
+      text: bullet,
+      exclude: !!editing?.exclude,
+      exclude_from_portfolio: !!editing?.exclude_from_portfolio,
+    };
+    return run(async () => {
+      if (editing)
+        await api("entry.update", { entry_id: editing.id, ...values });
+      else
+        await api("entry.create", {
+          kind: "bullet",
+          parent_id: selected?.id,
+          ...values,
+        });
+      return selected?.id;
+    }, "Bullet saved");
+  }
+  async function connect(l: Link, remove = false) {
+    if (await canLeave())
+      void run(async () => {
+        await api(remove ? "entry.unlink" : "entry.link", l);
+        return selected?.id;
+      });
+  }
 </script>
 
-<section class="library">
-  <header class="head">
-    <div>
+<div class="workspace library">
+  <aside class="panel stack">
+    <div class="row">
       <h1>Library</h1>
-      <p class="muted">Manage the entries you use in your résumés.</p>
+      <button onclick={() => choose()}>New entry</button>
     </div>
-    <div class="head-actions">
-      <button type="button" disabled={loading || creating} onclick={refreshLibrary}>
-        Refresh
-      </button>
-      {#if kind !== "profile"}
-        <button class="primary" type="button" onclick={startCreate}>Add {labelForKind(kind)}</button>
-      {/if}
-      <a class="cta" href="/build">Browse templates →</a>
+    <a href="/build">Create or generate a résumé →</a>
+    <input
+      type="search"
+      aria-label="Search library"
+      placeholder="Search evidence"
+      bind:value={query}
+    />
+    <select aria-label="Filter by type" bind:value={filter}>
+      <option value="">All entries</option>{#each library.kinds as k}<option
+          value={k.kind}
+        >
+          {k.label}
+        </option>{/each}
+    </select>
+    <div class="list">
+      {#each matches as entry (entry.id)}
+        <button
+          aria-pressed={selected?.id === entry.id}
+          onclick={() => choose(entry)}
+        >
+          {primary(entry)}
+          <small class="muted">{entry.data.organization ?? entry.preset}</small>
+        </button>
+      {:else}<p class="muted" role="status">
+          {library.entries.length
+            ? "No matching evidence"
+            : "Start with a role, project or skill."}
+        </p>{/each}
     </div>
-  </header>
-
-  <div class="kinds">
-    {#each ENTITY_KINDS as k}
-      <button type="button" class:active={kind === k} onclick={() => loadKind(k)}>
-        {labelForKind(k)}
-      </button>
-    {/each}
-  </div>
-
-  {#if error}
-    <p class="err">{error}</p>
-  {/if}
-  {#if notice}
-    <p class="muted" role="status">{notice}</p>
-  {/if}
-
-  <div class="split">
-    <aside class="list">
-      {#if loading}
-        <p class="muted">Loading…</p>
-      {:else if items.length === 0}
-        <div class="empty">
-          <p class="muted">
-            {#if kind === "experience"}
-              Your library is empty for experience. Add a role to start building resumes from real
-              evidence.
-            {:else}
-              No {labelForKind(kind).toLowerCase()} yet.
-            {/if}
-          </p>
+  </aside>
+  <div class="stack">
+    {#if error}<p class="err" role="alert">{error}</p>{/if}
+    {#if note}<p role="status">{note}</p>{/if}
+    <fieldset class="panel stack" disabled={changes.busy}>
+      <form
+        class="stack"
+        oninput={() => (changes.dirty = true)}
+        onsubmit={(e) => {
+          e.preventDefault();
+          void save();
+        }}
+      >
+        <fieldset class="stack" disabled={!!bullet || !!editing}>
+          <div class="row">
+            <h2>{selected ? primary(selected) : "Add evidence"}</h2>
+            {#if selected}<button
+                type="button"
+                class="danger"
+                onclick={() => remove(selected!.id)}
+              >
+                Delete entry
+              </button>{/if}
+          </div>
+          {#if !selected}
+            <label>
+              Entry type<select
+                value={kind}
+                onchange={(e) => {
+                  const next = e.currentTarget.value;
+                  e.currentTarget.value = kind;
+                  void choose(undefined, next);
+                }}
+                oninput={(e) => e.stopPropagation()}
+              >
+                {#each library.kinds as k}<option value={k.kind}>
+                    {k.label}
+                  </option>{/each}<option value="custom">Custom</option>
+              </select>
+            </label>
+          {/if}
+          {#if !descriptor}<label>
+              Custom type<input
+                required
+                disabled={!!selected}
+                bind:value={custom}
+              />
+            </label>{/if}
+          <div class="fields">
+            {#each descriptor?.fields ?? [{ label: "Title", name: "title", multiline: false }] as f}
+              <label>
+                {f.label}{#if f.multiline}<textarea bind:value={fields[f.name]}
+                  ></textarea>{:else}<input bind:value={fields[f.name]} />{/if}
+              </label>
+            {/each}
+          </div>
           {#if kind !== "profile"}
-            <button class="primary" type="button" onclick={startCreate}>
-              Add {labelForKind(kind)}
-            </button>
-          {:else}
-            <button class="primary" type="button" onclick={startCreate}>Edit profile</button>
-          {/if}
-        </div>
-      {:else}
-        {#if kind !== "profile"}
-          <input type="search" bind:value={search} placeholder={"Search " + labelForKind(kind).toLowerCase()}
-            aria-label={"Search " + labelForKind(kind).toLowerCase()} />
-        {/if}
-        <div class="results">
-        {#each results as item (item.id)}
-          <button
-            type="button"
-            class="row"
-            class:selected={!creating && selected?.id === item.id}
-            onclick={() => selectItem(item)}
-          >
-            <span class="title">{entityTitle(kind, item)}</span>
-          </button>
-        {:else}
-          <p class="muted" role="status">No matches. Try another name.</p>
-        {/each}
-        </div>
-      {/if}
-    </aside>
-
-    <article
-      class="detail"
-      oninput={() => (hasUnsavedInput = true)}
-      onchange={() => (hasUnsavedInput = true)}
-    >
-      {#if creating}
-        <h2>New {labelForKind(kind)}</h2>
-        <EntityForm
-          {kind}
-          entity={null}
-          isNew={true}
-          onsaved={onSaved}
-          oncancel={() => (creating = false)}
-        />
-      {:else if !selected}
-        <div class="empty detail-empty">
-          {#if templates.length}
-            <div class="intro">
-              <h2>Résumé templates</h2>
-              <a href="/build">View all</a>
-            </div>
-            <div class="templates">
-              {#each templates as item}
-                <a href={"/build?starter=" + encodeURIComponent(item.id)}><TemplatePreview {item}/></a>
-              {/each}
-            </div>
-          {/if}
-          <p class="muted">
-            {#if items.length === 0}
-              Nothing selected. Use <strong>Add {labelForKind(kind)}</strong> to record your first
-              entry.
+            {#if kind === "skill"}<label>
+                <input
+                  type="checkbox"
+                  checked={fields.case_sensitive === "true"}
+                  onchange={(e) =>
+                    (fields.case_sensitive = String(e.currentTarget.checked))}
+                />Match exact case
+              </label>
+              <p class="muted">{linked.length} evidence links</p>
             {:else}
-              Select an item to edit, or add a new one.
+              <div class="row">
+                <input
+                  aria-label="Skill"
+                  list="skills"
+                  placeholder="Find or create a skill"
+                  bind:value={skill}
+                />
+                <button
+                  type="button"
+                  disabled={!skill.trim()}
+                  onclick={() => {
+                    skills.push(skill.trim());
+                    skill = "";
+                  }}
+                >
+                  Add skill
+                </button>
+              </div>
+              <datalist id="skills">
+                {#each library.entries.filter((e) => e.preset === "skill") as s}<option
+                    value={primary(s)}
+                  >
+                    {String(s.data.aliases ?? "")}
+                  </option>{/each}
+              </datalist>
+              <div class="row">
+                {#each skills as name, i}<button
+                    type="button"
+                    onclick={() => skills.splice(i, 1)}
+                  >
+                    {name} ×
+                  </button>{/each}
+              </div>
             {/if}
-          </p>
-        </div>
-      {:else}
-        <h2>{entityTitle(kind, selected)}</h2>
-        <EntityForm
-          {kind}
-          entity={selected}
-          onsaved={onSaved}
-          ondeleted={onDeleted}
-        />
-        {#if supportsBullets && selected.id}
-          <BulletEditor
-            entityId={String(selected.id)}
-            entityKind={kind}
-            bind:bullets
-          />
+            <details>
+              <summary>Visibility and additional fields</summary>
+              <div class="stack">
+                <div class="fields">
+                  <label>
+                    Keywords<input bind:value={fields.keywords} />
+                  </label><label>
+                    Tags<input bind:value={fields.tags} />
+                  </label><label>
+                    Sort order<input
+                      inputmode="numeric"
+                      bind:value={fields.sort_hint}
+                    />
+                  </label>
+                </div>
+                <label>
+                  Public description<textarea bind:value={description}
+                  ></textarea>
+                </label>
+                {#each extra as f, i}<div class="row">
+                    <input
+                      placeholder="Field"
+                      aria-label="Field name"
+                      bind:value={f.label}
+                    /><input
+                      aria-label="Field value"
+                      bind:value={f.value}
+                    /><button
+                      type="button"
+                      onclick={() => {
+                        extra.splice(i, 1);
+                        changes.dirty = true;
+                      }}
+                    >
+                      Remove
+                    </button>
+                  </div>{/each}
+                <button
+                  type="button"
+                  onclick={() => {
+                    extra.push({ label: "", value: "" });
+                    changes.dirty = true;
+                  }}
+                >
+                  Add field
+                </button>
+                {#each ["exclude", "exclude_from_portfolio"] as key}<label>
+                    <input
+                      type="checkbox"
+                      checked={fields[key] === "true"}
+                      onchange={(e) =>
+                        (fields[key] = String(e.currentTarget.checked))}
+                    />{key === "exclude"
+                      ? "Exclude from generation"
+                      : "Exclude from portfolio"}
+                  </label>{/each}
+              </div>
+            </details>
+          {/if}
+          <div class="row">
+            <button class="primary" disabled={!!bullet || !!editing}>
+              Save entry
+            </button><button
+              type="button"
+              onclick={() => choose(selected, kind)}
+            >
+              Reset
+            </button>
+          </div>
+        </fieldset>
+      </form>
+      {#if selected}
+        {#if descriptor?.has_bullets ?? true}
+          <h3>Bullets</h3>
+          {#each selected.bullets as b}
+            <div class="row">
+              <p>{b.text}</p>
+              <button
+                onclick={async () => {
+                  if (await canLeave()) {
+                    reset(selected);
+                    editing = { ...b };
+                    bullet = b.text;
+                  }
+                }}
+              >
+                Edit bullet
+              </button><button onclick={() => remove(b.id, selected?.id)}>
+                Delete bullet
+              </button>
+            </div>
+          {/each}
+          <label>
+            {editing ? "Edit wording" : "New bullet"}<textarea
+              disabled={changes.dirty && !bullet && !editing}
+              bind:value={bullet}
+              oninput={(e) =>
+                (changes.dirty = !!editing || !!e.currentTarget.value)}
+            ></textarea>
+          </label>
+          {#if editing}<label>
+              <input
+                type="checkbox"
+                bind:checked={editing.exclude}
+                onchange={() => (changes.dirty = true)}
+              />Exclude from generation
+            </label><label>
+              <input
+                type="checkbox"
+                bind:checked={editing.exclude_from_portfolio}
+                onchange={() => (changes.dirty = true)}
+              />Exclude from portfolio
+            </label>{/if}
+          <div class="row">
+            <button disabled={!bullet.trim()} onclick={saveBullet}>
+              Save bullet
+            </button><button onclick={() => choose(selected)}>Cancel</button>
+          </div>
         {/if}
-        {#if kind !== "profile" && selected.id}
-          <EntityLinks
-            entityId={String(selected.id)}
-            entityKind={kind}
-          />
-        {/if}
+        <details>
+          <summary>Linked evidence ({linked.length})</summary>
+          {#each linked as l}
+            {@const other = library.entries.find(
+              (e) =>
+                e.id === (l.from_id === selected?.id ? l.to_id : l.from_id),
+            )}
+            <div class="row">
+              <strong>{other ? primary(other) : l.to_id}</strong><button
+                onclick={() => connect(l, true)}
+              >
+                Unlink
+              </button>
+            </div>
+          {/each}
+          <div class="row">
+            <select aria-label="Link evidence" bind:value={link}>
+              <option value="">
+                Choose entry
+              </option>{#each library.entries.filter((e) => e.id !== selected?.id) as e}<option
+                  value={e.id}
+                >
+                  {primary(e)}
+                </option>{/each}
+            </select>
+            <button
+              disabled={!link}
+              onclick={() =>
+                connect({ from_id: selected!.id, to_id: link, rel: "related" })}
+            >
+              Link
+            </button>
+          </div>
+        </details>
       {/if}
-    </article>
+    </fieldset>
   </div>
-</section>
-
-<style>
-  .library { display:flex; flex-direction:column; height:100% }
-  .head p, .intro h2 { margin:0 }
-  .intro { display:flex; width:100%; align-items:center; justify-content:space-between }
-  .templates { display:grid; width:100%; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.6rem }
-  .templates a { display:flex; align-items:center; padding:.65rem; gap:.65rem; background:var(--paper); border:1px solid var(--line); border-radius:8px }
-  .templates a:hover { border-color:var(--accent); text-decoration:none }
-  @media (max-width: 1090px) { .templates a { flex-direction:column; text-align:center } }
-  .head {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-end;
-    gap: 1rem;
-    margin-bottom: 1rem;
-  }
-
-  .head-actions {
-    display: flex;
-    align-items: center;
-    gap: 0.65rem;
-    flex-wrap: wrap;
-  }
-
-  .cta {
-    font-weight: 650;
-    white-space: nowrap;
-  }
-
-  .kinds {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.35rem;
-    margin-bottom: 1rem;
-  }
-
-  .kinds button.active {
-    background: var(--ink);
-    color: var(--panel);
-    border-color: var(--ink);
-  }
-
-  .split {
-    display: grid;
-    grid-template-columns: minmax(14rem, 29%) minmax(0, 1fr);
-    gap: 1rem;
-    flex: 1;
-    min-height: 0;
-    grid-template-rows: minmax(0, 1fr);
-  }
-
-  .list,
-  .detail {
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    padding: 0.75rem;
-    box-shadow: var(--shadow);
-  }
-
-  .list {
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-  }
-  .list input { margin-bottom:.35rem }
-  .results { overflow:auto }
-
-  .detail {
-    overflow: auto;
-  }
-
-  .row {
-    overflow-wrap: anywhere;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 0.15rem;
-    text-align: left;
-    width: 100%;
-    background: transparent;
-    box-shadow: none;
-    border-color: transparent;
-    padding: 0.55rem 0.65rem;
-  }
-
-  .row:hover,
-  .row.selected {
-    background: var(--paper-2);
-    border-color: var(--line);
-  }
-
-  .title {
-    font-weight: 600;
-  }
-
-  .empty {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 0.75rem;
-    padding: 0.75rem 0.5rem;
-  }
-
-  .detail-empty {
-    padding: 1.5rem 0.75rem;
-  }
-
-  @media (max-width: 740px), (max-height: 490px) {
-    .library { height:auto }
-    .results { max-height:15rem }
-  }
-  @media (max-width: 740px) {
-    .split {
-      grid-template-columns: 1fr;
-    }
-  }
-</style>
+</div>

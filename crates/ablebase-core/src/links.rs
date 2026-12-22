@@ -1,6 +1,6 @@
 //! HTTP reachability checks for profile and evidence URLs.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -107,74 +107,6 @@ pub fn collect_library_urls(db: &Db, include_excluded: bool) -> Result<Vec<LinkR
     Ok(out.into_iter().collect())
 }
 
-pub fn collect_selection_urls(db: &Db, selection_id: &str) -> Result<Vec<LinkRef>> {
-    let sel = db.get_selection(selection_id)?;
-    let mut out = BTreeSet::new();
-    if let Ok(profile) = db.get_profile() {
-        collect_profile_urls(&profile, &mut out);
-    }
-    // Templates print links on individual entry placements only. A standalone
-    // bullet or grouped row does not print the parent entry's URLs.
-    if let Some(outline) = &sel.presentation.outline {
-        let records: HashMap<_, _> = db
-            .records()?
-            .into_iter()
-            .filter(|r| r.visible(&sel.presentation))
-            .map(|r| (r.id.clone(), r))
-            .collect();
-        for section in outline.sections.iter().filter(|s| !s.hidden) {
-            for place in &section.placements {
-                let Some(entry) = records.get(&place.source) else {
-                    continue;
-                };
-                if entry.grouped(section.arrangement_for(place), place) {
-                    continue;
-                }
-                for (field, url) in entry.display_links() {
-                    push_if_http(&mut out, &place.source, field, Some(url));
-                }
-            }
-        }
-        return Ok(out.into_iter().collect());
-    }
-    let hidden: HashSet<&str> = sel.presentation.hidden.iter().map(String::as_str).collect();
-    let mut active_entities: HashSet<String> = sel
-        .included
-        .entities
-        .iter()
-        .filter(|id| !hidden.contains(id.as_str()))
-        .cloned()
-        .collect();
-    for bref in &sel.included.bullets {
-        if hidden.contains(bref.as_str()) {
-            continue;
-        }
-        if let Some(eid) = crate::BulletRef::entity_id_of(bref) {
-            if !hidden.contains(eid) {
-                active_entities.insert(eid.to_string());
-            }
-        }
-    }
-
-    for eid in active_entities {
-        if crate::EntityKind::Project.id_matches(&eid) {
-            if let Ok(p) = db.get_project(&eid) {
-                if !p.exclude {
-                    push_if_http(&mut out, &p.id, "github", p.github.as_deref());
-                    push_if_http(&mut out, &p.id, "url", p.url.as_deref());
-                }
-            }
-        } else if crate::EntityKind::Publication.id_matches(&eid) {
-            if let Ok(p) = db.get_publication(&eid) {
-                if !p.exclude {
-                    push_if_http(&mut out, &p.id, "url", p.url.as_deref());
-                }
-            }
-        }
-    }
-    Ok(out.into_iter().collect())
-}
-
 fn build_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
@@ -210,16 +142,7 @@ fn probe_with_agent(agent: &ureq::Agent, url: &str) -> (LinkStatus, Option<u16>,
     (status, Some(final_code), None)
 }
 
-pub fn check_links(
-    db: &Db,
-    selection_id: Option<&str>,
-    include_excluded: bool,
-    strict: bool,
-) -> Result<LinkCheckReport> {
-    let refs = match selection_id {
-        Some(sid) => collect_selection_urls(db, sid)?,
-        None => collect_library_urls(db, include_excluded)?,
-    };
+pub fn check_refs(refs: Vec<LinkRef>, strict: bool) -> Result<LinkCheckReport> {
     let agent = build_agent();
     let mut cache: HashMap<String, (LinkStatus, Option<u16>, Option<String>)> = HashMap::new();
     let mut items = Vec::with_capacity(refs.len());
@@ -259,7 +182,7 @@ pub fn check_links(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{Included, Job, PresentationOverrides, Project, Selection};
+
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::thread;
@@ -296,92 +219,26 @@ mod tests {
     }
 
     #[test]
-    fn check_links_probes_selection_urls_and_handles_head_fallback() {
+    fn check_links_probes_document_urls_and_handles_head_fallback() {
         // /ok (HEAD), /head-405 (HEAD + GET), /missing (HEAD), /blocked (HEAD + GET) = 6 requests
         let base = spawn_test_server(6);
-        let db = Db::open_in_memory().unwrap();
-        db.upsert_profile(Profile {
-            id: "profile".into(),
-            full_name: "Link Tester".into(),
-            headline: None,
-            email: None,
-            phone: None,
-            location: None,
-            links: serde_json::json!({
-                "website": format!("{base}/ok"),
-                "linkedin": format!("{base}/blocked"),
-            }),
-            summary: None,
-            updated_at: String::new(),
-        })
+        let report = check_refs(
+            [
+                ("url", "head-405"),
+                ("github", "missing"),
+                ("links.linkedin", "blocked"),
+                ("site", "ok"),
+            ]
+            .into_iter()
+            .map(|(field, path)| LinkRef {
+                field: field.into(),
+                url: format!("{base}/{path}"),
+                target: "example".into(),
+            })
+            .collect(),
+            true,
+        )
         .unwrap();
-        db.upsert_project(Project {
-            id: "projects/good".into(),
-            name: "Good".into(),
-            project_type: None,
-            status: None,
-            date: None,
-            url: Some(format!("{base}/head-405")),
-            github: Some(format!("{base}/missing")),
-            notes: None,
-            keywords: vec![],
-            tags: vec![],
-            exclude: false,
-            exclude_from_portfolio: None,
-            sort_hint: 0,
-            created_at: String::new(),
-            updated_at: String::new(),
-        })
-        .unwrap();
-        db.upsert_project(Project {
-            id: "projects/unselected".into(),
-            name: "Unselected".into(),
-            project_type: None,
-            status: None,
-            date: None,
-            url: Some(format!("{base}/unused-404")),
-            github: None,
-            notes: None,
-            keywords: vec![],
-            tags: vec![],
-            exclude: false,
-            exclude_from_portfolio: None,
-            sort_hint: 0,
-            created_at: String::new(),
-            updated_at: String::new(),
-        })
-        .unwrap();
-        db.upsert_job(Job {
-            id: "job/links".into(),
-            title: None,
-            company: None,
-            source_url: None,
-            jd_text: String::new(),
-            mode: "job".into(),
-            created_at: String::new(),
-            updated_at: String::new(),
-        })
-        .unwrap();
-        db.upsert_selection(Selection {
-            id: "selection/links".into(),
-            job_id: "job/links".into(),
-            label: None,
-            page_target: 1.0,
-            included: Included {
-                section_order: vec![],
-                entities: vec!["projects/good".into()],
-                bullets: vec![],
-                skills: vec![],
-            },
-            score_snapshot: None,
-            presentation: PresentationOverrides::default(),
-            created_at: String::new(),
-            updated_at: String::new(),
-            confirmed_skills: None,
-        })
-        .unwrap();
-
-        let report = check_links(&db, Some("selection/links"), false, false).unwrap();
         assert_eq!(report.checked, 4);
         assert_eq!(report.broken, 1);
         assert_eq!(report.inconclusive, 1);

@@ -14,8 +14,6 @@ pub enum MlTier {
     #[default]
     Off,
     Lightweight,
-    Medium,
-    Heavy,
 }
 
 impl MlTier {
@@ -23,8 +21,6 @@ impl MlTier {
         match self {
             Self::Off => "off",
             Self::Lightweight => "lightweight",
-            Self::Medium => "medium",
-            Self::Heavy => "heavy",
         }
     }
 
@@ -32,10 +28,8 @@ impl MlTier {
         match raw.trim().to_ascii_lowercase().as_str() {
             "" | "off" => Ok(Self::Off),
             "lightweight" => Ok(Self::Lightweight),
-            "medium" => Ok(Self::Medium),
-            "heavy" => Ok(Self::Heavy),
             other => Err(crate::Error::InvalidParams(format!(
-                "unknown ML tier '{other}' (expected off, lightweight, medium, or heavy)"
+                "unknown ML tier '{other}' (expected off or lightweight)"
             ))),
         }
     }
@@ -47,6 +41,9 @@ pub struct HostState {
     pub last_db_path: Option<String>,
     pub ml_tier: MlTier,
     pub generation: u64,
+    pub upgraded: std::collections::BTreeMap<PathBuf, PathBuf>,
+    #[serde(flatten)]
+    pub preferences: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 impl HostState {
@@ -55,6 +52,31 @@ impl HostState {
             return Self::default();
         };
         serde_json::from_str(raw.trim_start_matches('\u{FEFF}')).unwrap_or_default()
+    }
+
+    fn read_checked(path: &Path) -> Result<Self> {
+        match fs::read_to_string(path) {
+            Ok(raw) => serde_json::from_str(raw.trim_start_matches('\u{FEFF}'))
+                .map_err(|e| Error::Internal(format!("read {}: {e}", path.display()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(Error::Internal(format!("read {}: {e}", path.display()))),
+        }
+    }
+
+    pub fn converted_to(path: &Path) -> Option<PathBuf> {
+        Self::load_from(&app_state_path())
+            .upgraded
+            .get(&absolutize_path(path))
+            .cloned()
+    }
+
+    pub(crate) fn activate(source: &Path, destination: &Path) -> Result<()> {
+        Self::update(&app_state_path(), |state| {
+            state.last_db_path = Some(destination.to_string_lossy().into_owned());
+            state
+                .upgraded
+                .insert(absolutize_path(source), destination.to_owned());
+        })
     }
 
     fn update(path: &Path, edit: impl FnOnce(&mut Self)) -> Result<()> {
@@ -71,12 +93,7 @@ impl HostState {
             .open(path.with_extension("lock"))
             .map_err(io_error)?;
         fs2::FileExt::lock_exclusive(&lock).map_err(io_error)?;
-        let mut state = match fs::read_to_string(path) {
-            Ok(raw) => serde_json::from_str(raw.trim_start_matches('\u{FEFF}'))
-                .map_err(|e| Error::Internal(format!("read {}: {e}", path.display())))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
-            Err(e) => return Err(io_error(e)),
-        };
+        let mut state = Self::read_checked(path)?;
         edit(&mut state);
         let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(io_error)?;
         temp.write_all(&serde_json::to_vec_pretty(&state)?)
@@ -147,6 +164,28 @@ impl Default for Config {
 }
 
 impl Config {
+    pub fn discover() -> Result<Self> {
+        if let Ok(raw) = env::var("ABLEBASE_DB") {
+            if !raw.trim().is_empty() {
+                return Ok(Self {
+                    db_path: expand_path(raw.trim()),
+                });
+            }
+        }
+        let state = HostState::read_checked(&app_state_path())?;
+        if let Some(path) = state.last_db_path {
+            let db_path = expand_path(path.trim());
+            if !db_path.is_file() {
+                return Err(Error::Conflict(format!(
+                    "stored library unavailable at {}. Open a library explicitly to recover",
+                    db_path.display()
+                )));
+            }
+            return Ok(Self { db_path });
+        }
+        Ok(Self::default())
+    }
+
     /// Discover host DB path: `ABLEBASE_DB` -> `state.json` (`last_db_path` if present) -> app-data default.
     pub fn load() -> Self {
         let env_db = env::var("ABLEBASE_DB").ok();

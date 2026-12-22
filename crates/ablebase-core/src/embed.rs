@@ -58,22 +58,6 @@ pub fn available_tiers() -> Vec<TierDescriptor> {
             available: true,
             description: "Quantized English cross-encoder reranker over bullets and entries.",
         },
-        TierDescriptor {
-            tier: MlTier::Medium,
-            label: "Medium (Phase B)",
-            model_id: "bge-small-en-v1.5-q + jina-reranker-v1-turbo-en-q",
-            estimated_mb: 105,
-            available: false,
-            description: "Deferred pending Phase B dogfood quality evaluation (MaxSim + MMR recall into Lightweight reranker).",
-        },
-        TierDescriptor {
-            tier: MlTier::Heavy,
-            label: "Heavy (Phase B)",
-            model_id: "nomic-embed-text-v1.5-q + bge-reranker-base-q",
-            estimated_mb: 414,
-            available: false,
-            description: "Deferred pending Phase B dogfood quality evaluation (long-context bi-encoder + bge-reranker-base).",
-        },
     ]
 }
 
@@ -418,10 +402,6 @@ fn spec_for_tier(tier: MlTier) -> Result<&'static RerankSpec, String> {
     match tier {
         MlTier::Off => Err("ML ranking tier is Off.".into()),
         MlTier::Lightweight => Ok(&LIGHTWEIGHT_SPEC),
-        MlTier::Medium | MlTier::Heavy => Err(format!(
-            "ML tier '{}' is not yet available (pending Phase B quality evaluation).",
-            tier.as_str()
-        )),
     }
 }
 
@@ -890,7 +870,7 @@ impl Preflight {
     }
 }
 
-pub(crate) fn set_tier(tier: MlTier) -> crate::Result<()> {
+pub fn set_tier(tier: MlTier) -> crate::Result<()> {
     if tier != MlTier::Off {
         spec_for_tier(tier).map_err(crate::Error::InvalidParams)?;
     }
@@ -902,7 +882,7 @@ pub(crate) fn set_tier(tier: MlTier) -> crate::Result<()> {
     Ok(())
 }
 
-pub(crate) fn delete_cached_models() -> Result<(), String> {
+pub fn delete_cached_models() -> Result<(), String> {
     if embeddings_allowed() {
         return Err("Switch ML tier to Off before deleting downloaded models.".into());
     }
@@ -970,10 +950,6 @@ mod tests {
     fn phase_a_allows_off_and_lightweight_and_rejects_phase_b_tiers() {
         assert!(spec_for_tier(MlTier::Lightweight).is_ok());
         assert!(spec_for_tier(MlTier::Off).is_err());
-        assert!(spec_for_tier(MlTier::Medium).is_err());
-        assert!(spec_for_tier(MlTier::Heavy).is_err());
-        assert!(set_tier(MlTier::Medium).is_err());
-        assert!(set_tier(MlTier::Heavy).is_err());
     }
 
     #[test]

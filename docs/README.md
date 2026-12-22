@@ -5,21 +5,24 @@ Start with the [installation and demo](../README.md) or go straight to the guide
 | Task | Guide |
 | --- | --- |
 | Create a résumé, edit entries, and export to PDF or Word | [Résumé builder](builder.md) |
+| Edit drafts, review differences and save shared evidence | [API 3 editing and review](cli.md#editing-and-review-in-api-3) |
 | Automate a draft edit and verify the result | [Bot walkthrough](bot-cli.md) |
 | Find a command, JSON parameter, or exit code | [CLI and JSON API](cli.md) |
 | Locate a library or change its defaults | [Architecture and settings](architecture.md) |
 | Understand stored data, backups, and migrations | [Storage and interchange](schema.md) |
 | Understand a match, score, or ranking fallback | [Matching and scoring](scoring.md) |
 | Understand page estimates, fit, and refill | [Packing and page budgets](packer.md) |
+| Verify cutover work or compare code size | [Development checks](architecture-cutover.md#verification-from-the-repository-root) and [baseline instructions](architecture-cutover.md#step-5-consolidation-requirements) |
 | Test, publish, or troubleshoot a release | [Release checklist](releases.md) |
+
+Run `node scripts/check-docs.mjs` from the repository root to check local inline Markdown links, headings and explicit HTML anchors. CI runs the same check.
 
 ## Decisions and plans
 
 - [Product and engineering principles](principles.md) guide design decisions across Desktop and CLI.
-- [Ablebase architecture cutover](architecture-cutover.md) proposes a single résumé workflow, a breaking API redesign, an upgrade procedure and release checks.
+- [Architecture cutover handoff](architecture-cutover.md#implementation-handoff) records Steps 1–6, checks and [remaining release items](architecture-cutover.md#remaining-for-release-step-7). The [full plan](architecture-cutover.md) covers the target workflow, client migration, upgrades and release checks.
 - [Release and CI improvement plan](release-ci-plan.md) records timing evidence, implemented workflow changes, and remaining release verification.
-- [Product proposals](upgrades.md) collect ideas to evaluate, including the first résumé experience, folder-backed storage, and ranking experiments.
-- [Review and draft-check fixes](review-check-fixes.md) record evidenced draft-check bugs and the small corrections for hidden evidence, saved skill confirmation, and page warnings.
-- [Quality audit](quality-audit.md) records validated matcher, export-order, review-contract, scoring, packing, storage, CLI, Desktop, and related findings from the current tree.
+- [Product proposals](upgrades.md) collect ideas to evaluate, including import/onboarding, folder-backed storage, and ranking experiments.
+- [Quality audit](quality-audit.md) records the pre-0.3.0 audit used to guide reliability checks during the cutover.
 
 Keep project plans in this directory and link them here. When work ships, update the relevant guide and remove the completed proposal. Keep personal data, local measurements containing private evidence, and temporary test output in the ignored `dogfood/` directory.

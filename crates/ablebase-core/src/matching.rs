@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::db::Db;
-use crate::error::{Error, Result};
-use crate::models::{Job, ScoreResult, ScoringSettings, Skill};
+use crate::error::Result;
+use crate::models::{ScoringSettings, Skill};
 
 pub(crate) const WEIGHT_REQUIRED: i32 = 4;
 pub(crate) const WEIGHT_PREFERRED: i32 = 2;
@@ -44,35 +44,27 @@ fn hits(hay: &str, term: &str) -> Vec<(usize, usize)> {
     if term.is_empty() {
         return out;
     }
-    let bytes = hay.as_bytes();
-    let term_ends_alnum = term
-        .as_bytes()
-        .last()
-        .is_some_and(u8::is_ascii_alphanumeric);
-    let short_guard = term.chars().count() <= SHORT_TERM_CHARS;
+    let term_ends_alnum = term.ends_with(char::is_alphanumeric);
+    let short = term.chars().count() <= SHORT_TERM_CHARS;
+    let boundary = |adjacent: Option<char>, outer: Option<char>| match adjacent {
+        Some(c) if c.is_alphanumeric() => false,
+        Some('&') => !outer.is_some_and(char::is_alphanumeric),
+        Some('-' | '.' | '\'' | '\u{2019}' | '\u{2010}' | '\u{2011}') if short => {
+            !outer.is_some_and(char::is_alphanumeric)
+        }
+        _ => true,
+    };
     let mut from = 0;
     while let Some(pos) = hay[from..].find(term) {
         let i = from + pos;
         from = i + hay[i..].chars().next().map_or(1, char::len_utf8);
-        let before_ok = i == 0 || {
-            let prev = bytes[i - 1];
-            !prev.is_ascii_alphanumeric()
-                && !(prev == b'&' && i >= 2 && bytes[i - 2].is_ascii_alphanumeric())
-                && !(short_guard
-                    && matches!(prev, b'-' | b'.' | b'\'')
-                    && i >= 2
-                    && bytes[i - 2].is_ascii_alphanumeric())
-        };
+        let mut left = hay[..i].chars().rev();
+        let before_ok = boundary(left.next(), left.next());
         let after = i + term.len();
-        let after_ok = after >= bytes.len() || {
-            let next = bytes[after];
-            !next.is_ascii_alphanumeric()
-                && !(term_ends_alnum && matches!(next, b'+' | b'#'))
-                && !(next == b'&' && bytes.get(after + 1).is_some_and(u8::is_ascii_alphanumeric))
-                && !(short_guard
-                    && matches!(next, b'-' | b'.')
-                    && bytes.get(after + 1).is_some_and(u8::is_ascii_alphanumeric))
-        };
+        let mut right = hay[after..].chars();
+        let next = right.next();
+        let after_ok =
+            boundary(next, right.next()) && !(term_ends_alnum && matches!(next, Some('+' | '#')));
         if before_ok && after_ok {
             out.push((i, after));
         }
@@ -111,24 +103,17 @@ pub(crate) fn is_noise(t: &str, stop: &HashSet<String>) -> bool {
     stop.contains(&low) || low.chars().count() <= 1
 }
 
-/// `scoring.aliases` plus every skill's own `aliases` (alias → canonical skill name).
-/// Library settings win when both define the same alias.
-pub(crate) fn merged_aliases(
-    scoring: &ScoringSettings,
-    skills: &[Skill],
-) -> BTreeMap<String, String> {
+/// Build the vocabulary from skill records, independently of host settings.
+pub(crate) fn merged_aliases(skills: &[Skill]) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for s in skills {
-        let canon = canonicalize(&s.name, &scoring.aliases);
+        let canon = s.name.trim().to_lowercase();
         for a in &s.aliases {
             let key = a.trim().to_lowercase();
             if !key.is_empty() && key != canon {
                 out.entry(key).or_insert_with(|| canon.clone());
             }
         }
-    }
-    for (k, v) in &scoring.aliases {
-        out.insert(k.clone(), v.clone());
     }
     out
 }
@@ -236,7 +221,8 @@ pub(crate) fn matched_terms(
 
 pub(crate) fn passage_priority(part: &str, current: &str, scoring: &ScoringSettings) -> String {
     let low = part.trim().to_lowercase();
-    let short = low.len() < 90;
+    let length = part.trim().chars().count();
+    let short = length < 90;
     if short
         && (low.contains("preferred qualifications")
             || low.contains("desired qualifications")
@@ -270,7 +256,7 @@ pub(crate) fn passage_priority(part: &str, current: &str, scoring: &ScoringSetti
     {
         return "required".into();
     }
-    if low.len() < 60 {
+    if length < 60 {
         if scoring
             .boilerplate_headings
             .iter()
@@ -687,7 +673,7 @@ pub(crate) struct JdMatch {
 impl JdMatch {
     pub(crate) fn compute(db: &Db, scoring: &ScoringSettings, jd: &str) -> Result<Self> {
         let skills = db.list_skills()?;
-        let aliases = merged_aliases(scoring, &skills);
+        let aliases = merged_aliases(&skills);
         let stop = stop_set(scoring);
         let vocab = build_vocabulary(db, &skills, &aliases, &stop)?;
         let jd = JdText::with_settings(jd, scoring);
@@ -830,9 +816,6 @@ pub struct MatchItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MatchProposal {
-    pub job_id: String,
-    /// `job` (tailored) or `general` (no JD; nothing to confirm).
-    pub mode: String,
     /// Skills the matcher accepts. Accept-all confirms exactly these.
     pub matched: Vec<MatchItem>,
     /// Skills whose spelling appears but whose flags rejected every occurrence.
@@ -859,19 +842,16 @@ fn item(m: &SkillMatcher, h: &SkillHit) -> MatchItem {
     }
 }
 
-pub fn match_job(db: &Db, job_id: &str) -> Result<MatchProposal> {
-    let job = db.get_job(job_id)?;
-    if job.mode == "general" || job.jd_text.trim().is_empty() {
+pub fn match_posting(db: &Db, posting: Option<&str>) -> Result<MatchProposal> {
+    let Some(text) = posting else {
         return Ok(MatchProposal {
-            job_id: job.id,
-            mode: "general".into(),
             matched: vec![],
             unresolved: vec![],
             unmatched_jd_terms: vec![],
         });
-    }
-    let settings = db.get_settings()?;
-    let m = JdMatch::compute(db, &settings.scoring, &job.jd_text)?;
+    };
+
+    let m = JdMatch::compute(db, &ScoringSettings::default(), text)?;
     let mut matched = Vec::new();
     let mut unresolved = Vec::new();
     for (matcher, outcome) in m.matchers.iter().zip(&m.outcomes) {
@@ -902,170 +882,22 @@ pub fn match_job(db: &Db, job_id: &str) -> Result<MatchProposal> {
     unmatched.extend(m.common_missing_hits.iter().cloned());
 
     Ok(MatchProposal {
-        job_id: job.id,
-        mode: "job".into(),
         matched: matched.into_iter().map(|(_, i)| i).collect(),
         unresolved: unresolved.into_iter().map(|(_, i)| i).collect(),
         unmatched_jd_terms: unmatched.into_iter().collect(),
     })
 }
 
-/// A job with nothing to confirm: `general` mode, or tailored with an empty job description.
-pub fn is_general_job(job: &Job) -> bool {
-    job.mode == "general" || job.jd_text.trim().is_empty()
-}
-
-/// Ranking fallback changes scores, never the set of approved skills.
-pub fn confirmed_skill_filter(
-    general_job: bool,
-    scores: &ScoreResult,
-    confirmed: Option<&[String]>,
-) -> Option<HashSet<String>> {
-    if general_job {
-        return None;
-    }
-    let confirmed = confirmed?;
-    if scores.confirmed_none {
-        return Some(HashSet::new());
-    }
-    Some(confirmed.iter().cloned().collect())
-}
-
-/// Resolve the skill set a pack/score should use.
-///
-/// * `accept_matches` → every `matched` id from [`match_job`] (plus `confirmed`, if given).
-/// * `confirmed` alone → exactly that list (may include unresolved or hand-added skills);
-///   an empty list confirms nothing.
-/// * neither → `invalid_params`: tailored builds need an explicit confirmation.
-///
-/// Returns `None` for general jobs (nothing to confirm). Unknown or excluded ids fail.
-pub fn resolve_confirmed_skills(
-    db: &Db,
-    job_id: &str,
-    accept_matches: bool,
-    confirmed: Option<&[String]>,
-) -> Result<Option<Vec<String>>> {
-    let job = db.get_job(job_id)?;
-    if is_general_job(&job) {
-        if confirmed.is_some_and(|c| !c.is_empty()) {
-            return Err(Error::InvalidParams(
-                "confirmed_skills applies to tailored jobs; this job has no job description".into(),
-            ));
-        }
-        return Ok(None);
-    }
-    if !accept_matches && confirmed.is_none() {
-        return Err(Error::InvalidParams(format!(
-            "{job_id} is a tailored job: confirm skills explicitly with accept_matches: true \
-             (--accept-matches) or confirmed_skills (--skills a,b; --skills= confirms none). \
-             Run `match` to see the proposal."
-        )));
-    }
-    for id in confirmed.unwrap_or_default() {
-        let skill = db.get_skill(id).map_err(|e| match e {
-            Error::NotFound(_) => Error::InvalidParams(format!("confirmed skill not found: {id}")),
-            other => other,
-        })?;
-        if skill.exclude {
-            return Err(Error::InvalidParams(format!(
-                "confirmed skill is excluded from resumes: {id}"
-            )));
-        }
-    }
-    let mut out: Vec<String> = Vec::new();
-    if accept_matches {
-        out.extend(match_job(db, job_id)?.matched_ids());
-    }
-    for id in confirmed.unwrap_or_default() {
-        if !out.contains(id) {
-            out.push(id.clone());
-        }
-    }
-    Ok(Some(out))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn scores_for_filter(low_fit_fallback: bool, fit_summary: &str) -> ScoreResult {
-        ScoreResult {
-            engine: "test".into(),
-            schema_version: 1,
-            bullet_scores: BTreeMap::new(),
-            entity_scores: BTreeMap::new(),
-            skill_scores: BTreeMap::new(),
-            required_skills: vec![],
-            matched_terms: vec![],
-            missing_critical_terms: vec![],
-            fit_summary: fit_summary.into(),
-            low_fit_fallback,
-            confirmed_none: false,
-            embedding_model: None,
-            embedding_checksum: None,
-            warnings: vec![],
-        }
-    }
-
-    #[test]
-    fn confirmed_skill_filter_keeps_empty_confirmation_as_empty_set() {
-        let tailored = scores_for_filter(false, "");
-        let empty: Vec<String> = vec![];
-        assert_eq!(
-            confirmed_skill_filter(false, &tailored, Some(&empty)),
-            Some(HashSet::new())
-        );
-        let one = vec!["skills/languages/rust".to_string()];
-        assert_eq!(
-            confirmed_skill_filter(false, &tailored, Some(&one)),
-            Some(HashSet::from(["skills/languages/rust".to_string()]))
-        );
-        assert_eq!(confirmed_skill_filter(false, &tailored, None), None);
-    }
-
-    #[test]
-    fn low_fit_does_not_expand_confirmation() {
-        let one = vec!["skills/languages/rust".to_string()];
-        let tailored = scores_for_filter(false, "");
-        assert_eq!(confirmed_skill_filter(true, &tailored, Some(&one)), None);
-        let fallback = scores_for_filter(true, "anything");
-        assert_eq!(
-            confirmed_skill_filter(false, &fallback, Some(&one)),
-            Some(one.iter().cloned().collect())
-        );
-        // Older snapshots: no flag, only the summary text.
-        let legacy = scores_for_filter(
-            false,
-            "Low lexical fit (1 < 3); using general-mode ranking.",
-        );
-        assert_eq!(
-            confirmed_skill_filter(false, &legacy, Some(&one)),
-            Some(one.iter().cloned().collect())
-        );
-        // Accept-matches with zero matches: empty list, low fit, no automatic additions.
-        let empty: Vec<String> = vec![];
-        assert_eq!(
-            confirmed_skill_filter(false, &fallback, Some(&empty)),
-            Some(HashSet::new())
-        );
-        // Explicit `--skills=`: still nothing, even though it always scores as low fit.
-        let mut explicit_none = scores_for_filter(true, "anything");
-        explicit_none.confirmed_none = true;
-        assert_eq!(
-            confirmed_skill_filter(false, &explicit_none, Some(&empty)),
-            Some(HashSet::new())
-        );
-        assert_eq!(
-            confirmed_skill_filter(true, &explicit_none, Some(&empty)),
-            None
-        );
-    }
 
     fn skill(name: &str) -> Skill {
         Skill {
             id: format!("skills/{}", name.to_lowercase()),
             name: name.into(),
             category: None,
+            heading: None,
             skill_kind: "skill".into(),
             years: None,
             started: None,

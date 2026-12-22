@@ -1,5 +1,7 @@
 // These platforms support redirecting the host state and model cache to the test directory.
 #![cfg(any(windows, target_os = "linux"))]
+#[path = "support/demo.rs"]
+mod demo;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -9,10 +11,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
-use ablebase_core::App;
 use serde_json::{json, Value};
 
-const JOB: &str = "job/demo-data-engineer";
+const POSTING: &str = include_str!("../../../fixtures/demo/posting.txt");
 const SNAPSHOT: &str = "models--jinaai--jina-reranker-v1-turbo-en/snapshots/test";
 
 struct Cli {
@@ -27,14 +28,8 @@ impl Cli {
     }
 
     fn seed(&self) {
-        let mut app = App::open(Some(&self.root.path().join("library.db"))).unwrap();
-        for line in include_str!("../../../fixtures/demo/seed.jsonl").lines() {
-            if !line.trim().is_empty() {
-                app.handle(serde_json::from_str(line).unwrap()).unwrap();
-            }
-        }
+        demo::seed(&self.root.path().join("library.db"));
     }
-
     fn cache(&self) -> std::path::PathBuf {
         self.root.path().join("ablebase/models/fastembed")
     }
@@ -69,7 +64,7 @@ impl Cli {
         serde_json::to_writer(
             child.stdin.take().unwrap(),
             &json!({
-                "schema_version": 2,
+                "schema_version": 3,
                 "command": command,
                 "params": params,
             }),
@@ -83,7 +78,11 @@ impl Cli {
     }
 
     fn score(&self, env: &[(&str, &str)]) -> Value {
-        success(self.start("score", json!({"job_id": JOB, "accept_matches": true}), env))
+        success(self.start(
+            "resume.score",
+            json!({"posting": POSTING, "accept_matches": true}),
+            env,
+        ))
     }
 }
 
@@ -166,7 +165,11 @@ fn default_off_is_quiet_and_overrides_have_precedence() {
     cli.seed();
     assert_eq!(cli.call("embed.status")["enabled"], false);
     assert_quiet_lexical(&cli.score(&[]));
-    let pack = success(cli.start("pack", json!({"job_id": JOB, "accept_matches": true}), &[]));
+    let pack = success(cli.start(
+        "resume.build",
+        json!({"posting": POSTING, "accept_matches": true}),
+        &[],
+    ));
     assert!(!pack.to_string().contains("Lexical-only fallback"));
     assert!(error(cli.start("embed.preflight", json!({}), &[])).contains("disabled"));
     assert!(!cli.cache().exists());
@@ -196,7 +199,7 @@ fn retry_attempts_a_fresh_download_without_discarding_a_bad_snapshot_on_failure(
     cli.seed();
     assert!(
         error(cli.start("embed.enable", json!({"tier": "medium"}), &[]))
-            .contains("not yet available")
+            .contains("unknown ML tier")
     );
     let enabled = success(cli.start("embed.enable", json!({"tier": "lightweight"}), &[]));
     assert_eq!(enabled["saved_enabled"], true);

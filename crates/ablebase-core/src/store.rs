@@ -1,5 +1,5 @@
 //! Generic entry storage. Preset-specific Rust models are projections of the same records.
-use crate::{Db, EntityKind, Error, Included, PresentationOverrides, Result};
+use crate::{Db, EntityKind, Error, Result};
 use rusqlite::{params, OptionalExtension};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
@@ -62,115 +62,31 @@ impl Db {
             drop(stmt);
             c.execute_batch(&format!("DROP TABLE {table}"))?;
         }
-        let mut ids = std::collections::HashMap::new();
+
         for b in self.list_bullets(None)? {
+            let Some(suffix) = b.id.strip_prefix(&format!("{}:", b.entity_id)) else {
+                return Err(Error::Conflict("incorrect bullet parent".into()));
+            };
+            if uuid::Uuid::parse_str(suffix).is_ok() {
+                c.execute(
+                    "INSERT INTO identity_registry(id,kind) VALUES (?1,'bullet')",
+                    [b.id],
+                )?;
+                continue;
+            }
+            if suffix != b.position.to_string() {
+                return Err(Error::Conflict("incorrect positional bullet id".into()));
+            }
             let id = format!("{}:{}", b.entity_id, new_id());
             c.execute("UPDATE bullet SET id=?1 WHERE id=?2", params![id, b.id])?;
             c.execute(
                 "INSERT INTO identity_registry(id,kind,legacy) VALUES (?1,'bullet',?2)",
                 params![id, b.id],
             )?;
-            ids.insert(b.id, id.clone());
-            ids.insert(format!("{}:{}", b.entity_id, b.position), id);
-        }
-        let mut stmt=c.prepare("SELECT id,included_json,presentation_json,score_snapshot,confirmed_skills_json FROM selection")?;
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            let id: String = row.get(0)?;
-            let mut included: Value = decode(&row.get::<_, String>(1)?)?;
-            let mut presentation: Value = decode(&row.get::<_, String>(2)?)?;
-            let mut scores: Option<Value> = row
-                .get::<_, Option<String>>(3)?
-                .map(|s| decode(&s))
-                .transpose()?;
-            if let Some(s) = row.get::<_, Option<String>>(4)? {
-                decode::<Vec<String>>(&s)?;
-            }
-            crate::revision::rewrite_ids(&mut included, &ids);
-            crate::revision::rewrite_ids(&mut presentation, &ids);
-            if let Some(s) = scores.as_mut() {
-                crate::revision::rewrite_ids(s, &ids);
-            }
-            let mut picks: Included = decode(&included.to_string())?;
-            let mut prefs: PresentationOverrides = decode(&presentation.to_string())?;
-            let exists_in_registry = |key: &str| -> Result<bool> {
-                Ok(c.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM identity_registry WHERE id=?1)",
-                    [key],
-                    |r| r.get::<_, bool>(0),
-                )?)
-            };
-            let keep_valid = |list: &mut Vec<String>| -> Result<()> {
-                let mut retained = Vec::with_capacity(list.len());
-                for key in list.drain(..) {
-                    if exists_in_registry(&key)? {
-                        retained.push(key);
-                    }
-                }
-                *list = retained;
-                Ok(())
-            };
-            keep_valid(&mut picks.entities)?;
-            keep_valid(&mut picks.skills)?;
-            keep_valid(&mut picks.bullets)?;
-            keep_valid(&mut prefs.pinned_bullets)?;
-            keep_valid(&mut prefs.pinned_entities)?;
-            keep_valid(&mut prefs.hidden)?;
-            keep_valid(&mut prefs.bullet_order)?;
-            keep_valid(&mut prefs.entity_order)?;
-            c.execute(
-                "UPDATE selection SET included_json=?1,presentation_json=?2,score_snapshot=?3 WHERE id=?4",
-                params![
-                    serde_json::to_string(&picks)?,
-                    serde_json::to_string(&prefs)?,
-                    scores.map(|v| v.to_string()),
-                    id
-                ],
-            )?;
         }
         if c.query_row("SELECT EXISTS(SELECT 1 FROM entity_link l LEFT JOIN entry a ON l.from_id=a.id LEFT JOIN entry b ON l.to_id=b.id WHERE a.id IS NULL OR b.id IS NULL)",[],|r|r.get::<_,bool>(0))?{
             return Err(Error::Conflict("unresolved link during entry migration".into()))
         }
-        // Keep historical revision JSON intact. Restore translates its identifiers via the registry.
-        if let Some(s) = c
-            .query_row(
-                "SELECT value FROM meta WHERE key='library_settings'",
-                [],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?
-        {
-            decode::<Value>(&s)?;
-        }
-        Ok(())
-    }
-    pub fn state(&self, collection: &str, key: &str) -> Result<Option<Value>> {
-        self.conn()
-            .query_row(
-                "SELECT value FROM builder_state WHERE collection=?1 AND key=?2",
-                params![collection, key],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?
-            .map(|s| decode(&s))
-            .transpose()
-    }
-    pub fn set_state(&self, collection: &str, key: &str, value: &Value) -> Result<()> {
-        self.conn().execute("INSERT INTO builder_state VALUES(?1,?2,?3) ON CONFLICT(collection,key) DO UPDATE SET value=excluded.value",params![collection,key,value.to_string()])?;
-        Ok(())
-    }
-    pub fn states(&self, collection: &str) -> Result<Vec<Value>> {
-        let mut stmt = self
-            .conn()
-            .prepare("SELECT value FROM builder_state WHERE collection=?1 ORDER BY key")?;
-        let rows = stmt.query_map([collection], |r| r.get::<_, String>(0))?;
-        rows.map(|r| decode(&r?)).collect()
-    }
-    pub fn remove_state(&self, collection: &str, key: &str) -> Result<()> {
-        self.conn().execute(
-            "DELETE FROM builder_state WHERE collection=?1 AND key=?2",
-            params![collection, key],
-        )?;
         Ok(())
     }
     pub(crate) fn write_entry(

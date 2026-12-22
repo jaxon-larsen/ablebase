@@ -1,370 +1,389 @@
-//! Unified JSON/CLI/Desktop protocol dispatch for host commands + core `App`.
-
+//! The only public command parser. No writable open precedes decoding.
+use ablebase_core::{
+    config::MlTier, embed, models::ResumeFileKind, Error, Request, Response, SCHEMA_VERSION,
+};
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-use ablebase_core::command::{Command, PackParams, RenderParams, SiteExportParams, SiteResumeSpec};
-use ablebase_core::models::ResumeFileKind;
-use ablebase_core::{App, Error, Request, Response, Result, SCHEMA_VERSION};
-use ablebase_optimize::PackOptions;
-use serde_json::{json, Value};
-
-use crate::{build_resume, BuildRequest, JobSource};
-
-/// Parse and run any protocol command (core + pack/render/site.export).
-pub fn handle_request(app: &mut App, req: Request) -> Result<Value> {
-    if req.schema_version != SCHEMA_VERSION {
-        return Err(Error::UnsupportedSchema(req.schema_version));
-    }
-    if let Some(value) = req.params.get("dry_run") {
-        if value
-            .as_bool()
-            .ok_or_else(|| Error::InvalidParams("dry_run must be boolean".into()))?
-        {
-            return crate::preview::preview(app, req);
-        }
-    }
-    let name = req.command.as_str();
-    if matches!(
-        name,
-        "entry.list"
-            | "entry.create"
-            | "entry.update"
-            | "bullet.create"
-            | "preset.list"
-            | "preset.save"
-            | "preset.delete"
-            | "resume.get"
-            | "resume.list"
-            | "resume.update"
-            | "resume.refit"
-            | "resume.duplicate"
-            | "section.add"
-            | "section.remove"
-            | "section.update"
-            | "placement.add"
-            | "placement.remove"
-            | "history.undo"
-            | "history.redo"
-            | "history.exports"
-            | "review.get"
-    ) {
-        return app
-            .db
-            .with_immediate_tx(|| crate::editor::handle(&app.db, name, &req.params));
-    }
-    let mut cmd = Command::parse(name, &req.params)?;
-    if let Command::Pack(ref mut params) = cmd {
-        resolve_pack_defaults(app, params, name == "resume.build")?;
-    }
-    execute(app, cmd)
+#[derive(serde::Deserialize)]
+#[serde(tag = "command", deny_unknown_fields)]
+enum ApiCommand {
+    #[serde(rename = "library.info")]
+    Info {},
+    #[serde(rename = "library.upgrade")]
+    Upgrade(ablebase_core::upgrade::Upgrade),
+    #[serde(rename = "library.restore")]
+    Restore(ablebase_core::upgrade::Restore),
+    #[serde(rename = "library.retain_reader")]
+    RetainReader { reader: PathBuf },
+    #[serde(rename = "library.create")]
+    Create {},
+    #[serde(rename = "library.backup")]
+    Backup { path: PathBuf },
+    #[serde(rename = "entry.create")]
+    EntryCreate(crate::evidence::Write),
+    #[serde(rename = "entry.update")]
+    EntryUpdate(crate::evidence::Write),
+    #[serde(rename = "entry.get")]
+    EntryGet { entry_id: String },
+    #[serde(rename = "entry.list")]
+    EntryList { kind: Option<String> },
+    #[serde(rename = "entry.delete")]
+    EntryDelete { entry_id: String },
+    #[serde(rename = "entry.link")]
+    Link(ablebase_core::EntityLink),
+    #[serde(rename = "entry.unlink")]
+    Unlink(ablebase_core::EntityLink),
+    #[serde(rename = "resume.save_evidence")]
+    SaveEvidence(crate::evidence::Save),
+    #[serde(rename = "resume.match")]
+    Match(crate::generate::Match),
+    #[serde(rename = "resume.score")]
+    Score(crate::generate::Score),
+    #[serde(rename = "resume.build")]
+    Build(crate::generate::Build),
+    #[serde(rename = "library.settings")]
+    Settings { default_template_id: Option<String> },
+    #[serde(rename = "template.list")]
+    Templates {},
+    #[serde(rename = "template.get")]
+    Template { template_id: String },
+    #[serde(rename = "template.save")]
+    SaveTemplate { resume_id: String, name: String },
+    #[serde(rename = "template.delete")]
+    DeleteTemplate {
+        template_id: String,
+        expected_revision: u64,
+    },
+    #[serde(rename = "template.sections")]
+    Sections {},
+    #[serde(rename = "resume.create")]
+    CreateResume(crate::manual::Create),
+    #[serde(rename = "resume.refill")]
+    Refill(crate::adjust::Adjust),
+    #[serde(rename = "resume.refit")]
+    Refit(crate::adjust::Adjust),
+    #[serde(rename = "resume.evidence")]
+    Evidence {
+        resume_id: String,
+        section_id: Option<String>,
+    },
+    #[serde(rename = "resume.edit")]
+    Edit(crate::manual::Batch),
+    #[serde(rename = "resume.review")]
+    Review {
+        resume_id: String,
+        #[serde(default)]
+        check_links: bool,
+    },
+    #[serde(rename = "resume.acknowledge")]
+    Acknowledge {
+        resume_id: String,
+        expected_revision: u64,
+        issue_ids: Vec<String>,
+    },
+    #[serde(rename = "resume.preview")]
+    Preview {
+        resume_id: String,
+        #[serde(default)]
+        check_links: bool,
+    },
+    #[serde(rename = "resume.export")]
+    Export {
+        #[serde(default)]
+        check_links: bool,
+        resume_id: String,
+        format: ResumeFileKind,
+        path: PathBuf,
+    },
+    #[serde(rename = "resume.undo")]
+    Undo {
+        resume_id: String,
+        expected_revision: u64,
+    },
+    #[serde(rename = "resume.redo")]
+    Redo {
+        resume_id: String,
+        expected_revision: u64,
+    },
+    #[serde(rename = "resume.list")]
+    List {},
+    #[serde(rename = "resume.exports")]
+    Exports { resume_id: String },
+    #[serde(rename = "resume.delete")]
+    Delete {
+        resume_id: String,
+        expected_revision: u64,
+    },
+    #[serde(rename = "resume.duplicate")]
+    Duplicate { resume_id: String, label: String },
+    #[serde(rename = "resume.get")]
+    Get { resume_id: String },
+    #[serde(rename = "library.open")]
+    Open {},
+    #[serde(rename = "library.revisions")]
+    Revisions {
+        target_id: Option<String>,
+        limit: Option<usize>,
+    },
+    #[serde(rename = "library.revert")]
+    Revert { id: i64 },
+    #[serde(rename = "portfolio.export")]
+    Portfolio { path: PathBuf },
+    #[serde(rename = "embed.status")]
+    Status {},
+    #[serde(rename = "embed.enable")]
+    Enable { tier: Option<String> },
+    #[serde(rename = "embed.disable")]
+    Disable {},
+    #[serde(rename = "embed.delete")]
+    DeleteModel {},
+    #[serde(rename = "embed.preflight")]
+    Prepare { tier: Option<String> },
+    #[serde(other)]
+    Unknown,
 }
 
-// Resolve implicit selection IDs as well as named ones before picking a starter
-// or page target. Re-measuring a saved draft must not reset its layout.
-fn resolve_pack_defaults(app: &App, params: &mut PackParams, builder: bool) -> Result<()> {
-    if params.fresh && params.refill {
-        return Err(Error::InvalidParams("choose either fresh or refill".into()));
-    }
-    let job = if let Some(job) = &params.job {
-        Some(job.id.clone())
-    } else if params.general {
-        Some(
-            params
-                .job_id
-                .clone()
-                .unwrap_or_else(|| "job/general".into()),
-        )
-    } else {
-        params
-            .job_id
-            .as_deref()
-            .map(|id| app.db.resolve_job_id(id))
-            .transpose()?
-    };
-    let id = params
-        .selection_id
-        .clone()
-        .or_else(|| job.as_ref().map(|id| format!("selection/{id}")));
-    let saved = match id.as_deref().map(|id| app.db.get_selection(id)).transpose() {
-        Err(Error::NotFound(_)) => None,
-        other => other?,
-    };
-    if let Some(sel) = &saved {
-        let use_saved_job =
-            params.job_id.is_none() && params.job.is_none() && params.selection_id.is_some();
-        if use_saved_job {
-            params.job_id = Some(sel.job_id.clone());
-            params.general = false;
+/// Decode the entire public request before discovery, SQLite initialization or repairs.
+pub fn dispatch_json(input: &[u8], db_path: Option<&Path>) -> (Response, i32) {
+    let mut id = None;
+    let result = (|| {
+        let invalid = |e: serde_json::Error| Error::InvalidParams(e.to_string());
+        let value: Value = serde_json::from_slice(input).map_err(invalid)?;
+        id = value.get("id").and_then(Value::as_str).map(str::to_owned);
+        let request: Request = serde_json::from_slice(input).map_err(invalid)?;
+        if request.schema_version != SCHEMA_VERSION {
+            return Err(Error::UnsupportedSchema(request.schema_version));
         }
-        if !params.fresh || params.starter.is_none() {
-            params.page_target.get_or_insert(sel.page_target);
-        }
-        if !params.fresh
-            && !params.accept_matches
-            && params.confirmed_skills.is_none()
-            && params.selection_id.is_some()
-            && (use_saved_job || job.as_deref() == Some(sel.job_id.as_str()))
-        {
-            params.confirmed_skills = sel.confirmed_skills.clone();
-        }
-    } else if builder && params.starter.is_none() {
-        params.starter = Some("professional".into());
-    }
-    if params.page_target.is_none() {
-        if let Some(key) = params.starter.as_deref() {
-            params.page_target =
-                Some(ablebase_core::builder::resolve_starter(&app.db, key)?.1 as f32);
-        }
-    }
-    Ok(())
-}
-
-/// Envelope + exit code for CLI `ablebase json` and clap wrappers.
-pub fn dispatch(app: &mut App, req: Request) -> (Response, i32) {
-    let id = req.id.clone();
-    Response::from_result(id, handle_request(app, req))
-}
-
-pub fn execute(app: &mut App, cmd: Command) -> Result<Value> {
-    match cmd {
-        Command::SelectionGet(params) => {
-            let sel = app.db.get_selection(&params.id)?;
-            let map = ablebase_render::selection_document_map(&app.db, &sel)?;
-            let known: std::collections::HashSet<_> = app
-                .db
-                .list_bullets(None)?
-                .into_iter()
-                .map(|b| b.id)
-                .collect();
-            let prefs = &sel.presentation;
-            let placed = prefs
-                .outline
-                .iter()
-                .flat_map(|o| &o.sections)
-                .flat_map(|s| &s.placements)
-                .flat_map(|x| std::iter::once(&x.source).chain(&x.bullets));
-            let unresolved: std::collections::BTreeSet<_> = sel
-                .included
-                .bullets
-                .iter()
-                .chain(&prefs.bullet_order)
-                .chain(&prefs.pinned_bullets)
-                .chain(&prefs.hidden)
-                .chain(prefs.text.keys())
-                .chain(placed)
-                .filter(|id| id.contains(':') && !known.contains(*id))
-                .collect();
-            let mut result = serde_json::to_value(&sel)?;
-            result["document_map"] = json!(map);
-            result["unresolved_bullets"] = json!(unresolved);
-            result["printed"] = json!(sel.printed());
-            Ok(result)
-        }
-        Command::Pack(p) => pack(app, p),
-        Command::Render(p) => render(app, p),
-        Command::SiteExport(p) => site_export(app, p),
-        other => app.execute(other),
-    }
-}
-
-pub fn pack(app: &mut App, params: PackParams) -> Result<Value> {
-    if params.job.is_some() && params.job_id.is_some() {
-        return Err(Error::InvalidParams(
-            "pass either job or job_id, not both".into(),
-        ));
-    }
-    let job = match params.job {
-        Some(job) => {
-            if params.general && job.mode != "general" {
-                return Err(Error::InvalidParams(
-                    "general: true conflicts with non-general inline job".into(),
-                ));
-            }
-            JobSource::Upsert(job)
-        }
-        None => JobSource::Existing {
-            job_id: params.job_id,
-            general: params.general,
-        },
-    };
-    let page_target = match params.page_target {
-        Some(f) => f,
-        None => app.db.get_settings()?.pack.page_target,
-    };
-    let options = PackOptions {
-        fresh: params.fresh,
-        fill_strategy: params.fill_strategy,
-        exclude_tags: params.exclude_tags,
-        max_projects: params.max_projects,
-        refill: params.refill,
-        strict_fit: params.fit_policy == ablebase_core::command::FitPolicy::Strict,
-        starter: params.starter,
-        general_skills: params.general_skills,
-        density: params.density,
-        label: params.label,
-        file_kind: params.file_kind,
-        enforce_rules: params.enforce_rules,
-        accept_matches: params.accept_matches,
-        confirmed_skills: params.confirmed_skills,
-    };
-    let report = build_resume(
-        &app.db,
-        BuildRequest {
-            job,
-            page_target,
-            selection_id: params.selection_id,
-            options,
-            strict_page_target: params.strict_page_target,
-        },
-    )?;
-    Ok(serde_json::to_value(report)?)
-}
-
-pub fn render(app: &mut App, params: RenderParams) -> Result<Value> {
-    let mut result = render_file(app, &params)?;
-    if params.check_links {
-        let links =
-            ablebase_core::links::check_links(&app.db, Some(&params.selection_id), false, false)?;
-        let mut warnings = vec![];
-        if links.broken > 0 || links.inconclusive > 0 {
-            warnings.push(format!(
-                "Link check found {} broken and {} inconclusive links. Review links.items before sending.",
-                links.broken, links.inconclusive
-            ));
-        }
-        result["warnings"] = json!(warnings);
-        result["links"] = json!(links);
-    } else {
-        let urls = ablebase_core::links::collect_selection_urls(&app.db, &params.selection_id)?;
-        if !urls.is_empty() {
-            result["warnings"] = json!([format!(
-                "Links not checked ({}). Run validate --check-links before sending.",
-                urls.len()
-            )]);
-        }
-    }
-    Ok(result)
-}
-
-fn render_file(app: &mut App, params: &RenderParams) -> Result<Value> {
-    let out_dir = params
-        .out_dir
-        .as_deref()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("output"));
-    if params.format == ResumeFileKind::Docx {
-        let d = ablebase_render::render_docx_selection(&app.db, &params.selection_id, &out_dir)?;
-        return Ok(json!({
-            "render_id": d.render_id,
-            "docx_path": d.docx_path,
-            "docx_bytes": d.docx_bytes,
-            "docx_sha256": d.docx_sha256,
-            "document_map": d.document_map,
-        }));
-    }
-    let r = ablebase_render::render_selection_with_options(
-        &app.db,
-        &params.selection_id,
-        &out_dir,
-        params.no_trim,
-    )?;
-    ablebase_render::record_export(
-        &app.db,
-        &params.selection_id,
-        &r.pdf_path,
-        &r.pdf_sha256,
-        "pdf",
-    )?;
-    Ok(json!({
-        "render_id": r.render_id,
-        "pdf_path": r.pdf_path,
-        "page_count": r.page_count,
-        "overflow_pages": r.overflow_pages,
-        "fill_ratio": r.fill_ratio,
-        "trimmed": r.trimmed,
-        "pdf_bytes": r.pdf_bytes,
-        "pdf_sha256": r.pdf_sha256,
-        "document_map": r.document_map,
-        "document_map_path": r.document_map_path,
-    }))
-}
-
-pub fn site_export(app: &mut App, params: SiteExportParams) -> Result<Value> {
-    let out = Path::new(&params.out);
-    let is_json_file = out
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("json"));
-    let json_path = if is_json_file {
-        out.to_path_buf()
-    } else {
-        out.join("src").join("data").join("ablebase.json")
-    };
-    let repo_base = if is_json_file {
-        None
-    } else {
-        Some(out.to_path_buf())
-    };
-
-    let export = ablebase_core::site_export::write_site_export(
-        &app.db,
-        &json_path,
-        params.include_excluded,
-    )?;
-
-    let mut exported_pdfs = Vec::new();
-    for SiteResumeSpec {
-        selection_id: sel_id,
-        path: raw_dest,
-    } in &params.resumes
-    {
-        let dest_raw = Path::new(raw_dest);
-        let dest = if dest_raw.is_relative() {
-            if let Some(base) = &repo_base {
-                base.join(dest_raw)
-            } else {
-                dest_raw.to_path_buf()
-            }
-        } else {
-            dest_raw.to_path_buf()
+        // Tag only the top-level command. Nested enum failures are parameter errors.
+        let mut params = match request.params {
+            Value::Object(fields) => fields,
+            Value::Null if value.get("params").is_none() => serde_json::Map::new(),
+            _ => return Err(Error::InvalidParams("params must be an object".into())),
         };
-        let is_docx = dest
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("docx"));
-        if is_docx {
-            let (bytes, _) = ablebase_render::render_to_docx_file(&app.db, sel_id, &dest)?;
-            let sha256 = ablebase_render::sha256_hex(
-                &std::fs::read(&dest).map_err(|e| Error::Render(e.to_string()))?,
-            );
-            exported_pdfs.push(json!({
-                "selection_id": sel_id,
-                "format": "docx",
-                "path": dest.display().to_string(),
-                "docx_path": dest.display().to_string(),
-                "docx_bytes": bytes,
-                "sha256": sha256,
-            }));
-        } else {
-            let page_count = ablebase_render::render_to_pdf_file(&app.db, sel_id, &dest)?;
-            let sha256 = ablebase_render::sha256_hex(
-                &std::fs::read(&dest).map_err(|e| Error::Render(e.to_string()))?,
-            );
-            exported_pdfs.push(json!({
-                "selection_id": sel_id,
-                "format": "pdf",
-                "path": dest.display().to_string(),
-                "pdf_path": dest.display().to_string(),
-                "page_count": page_count,
-                "sha256": sha256,
-            }));
+        if params
+            .insert("command".into(), Value::String(request.command.clone()))
+            .is_some()
+        {
+            return Err(Error::InvalidParams("unexpected params.command".into()));
         }
-    }
-
-    Ok(json!({
-        "json_path": json_path.display().to_string(),
-        "entity_count": export.entities.len(),
-        "has_profile": export.profile.is_some(),
-        "pdfs": exported_pdfs,
-    }))
+        let command: ApiCommand = serde_json::from_value(Value::Object(params)).map_err(invalid)?;
+        let path = match db_path {
+            Some(p) => p.to_owned(),
+            None if matches!(
+                command,
+                ApiCommand::Unknown
+                    | ApiCommand::RetainReader { .. }
+                    | ApiCommand::Status {}
+                    | ApiCommand::Prepare { .. }
+                    | ApiCommand::Enable { .. }
+                    | ApiCommand::Disable {}
+                    | ApiCommand::DeleteModel {}
+            ) =>
+            {
+                PathBuf::new()
+            }
+            None => ablebase_core::Config::discover()?.db_path,
+        };
+        use ablebase_core::Db;
+        match command {
+            ApiCommand::Unknown => Err(Error::UnknownCommand(request.command)),
+            ApiCommand::Open {} => {
+                let db = Db::read_current(&path)?;
+                db.default_template_id()?;
+                db.resume_list()?;
+                db.records()?;
+                Ok(json!({"db_path":path,"schema_version":db.schema_version()?}))
+            }
+            ApiCommand::Revisions { target_id, limit } => Ok(
+                json!({"items":Db::read_current(&path)?.list_revisions(target_id.as_deref(),limit.unwrap_or(50))?}),
+            ),
+            ApiCommand::Revert { id } => Db::open_documents(&path)?.revert_revision(id),
+            ApiCommand::Portfolio { path: destination } => {
+                if !destination
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+                {
+                    return Err(Error::InvalidParams("expected a .json destination".into()));
+                }
+                let export = ablebase_core::site_export::write_site_export(
+                    &Db::read_current(&path)?,
+                    &destination,
+                    false,
+                )?;
+                Ok(
+                    json!({"path":destination,"entity_count":export.entities.len(),"has_profile":export.profile.is_some()}),
+                )
+            }
+            ApiCommand::Status {} => Ok(json!(embed::status())),
+            ApiCommand::Prepare { tier } => {
+                embed::Preflight::new(tier.as_deref().map(MlTier::parse).transpose()?)?.run()
+            }
+            ApiCommand::Enable { tier } => {
+                embed::set_tier(MlTier::parse(tier.as_deref().unwrap_or("lightweight"))?)?;
+                Ok(json!(embed::status()))
+            }
+            ApiCommand::Disable {} => {
+                embed::set_tier(MlTier::Off)?;
+                Ok(json!(embed::status()))
+            }
+            ApiCommand::DeleteModel {} => {
+                embed::delete_cached_models().map_err(Error::InvalidParams)?;
+                Ok(json!(embed::status()))
+            }
+            ApiCommand::RetainReader { reader } => Ok(
+                json!({"reader":ablebase_core::upgrade::retain_reader(&reader)?.ok_or_else(||Error::InvalidParams("select the released v0.2.2 CLI".into()))?}),
+            ),
+            ApiCommand::Restore(request) => request.run(&path),
+            ApiCommand::Upgrade(request) => request.run(&path, db_path.is_some()),
+            ApiCommand::Info {} => {
+                let version = Db::inspect(&path)?;
+                Ok(
+                    json!({"db_path":path,"schema_version":version,"converted_to":ablebase_core::HostState::converted_to(&path),"requires_upgrade":version != ablebase_core::db::CURRENT_SCHEMA}),
+                )
+            }
+            ApiCommand::Create {} => {
+                let db = Db::create(&path)?;
+                Ok(json!({"db_path":path,"schema_version":db.schema_version()?}))
+            }
+            ApiCommand::Backup { path: destination } => {
+                if destination
+                    .extension()
+                    .is_none_or(|e| !e.eq_ignore_ascii_case("zip"))
+                {
+                    return Err(Error::InvalidParams("expected a .zip destination".into()));
+                }
+                let db = Db::read_current(&path)?;
+                ablebase_core::interchange::export_zip(&db, &destination, true)?;
+                Ok(json!({"path":destination}))
+            }
+            ApiCommand::EntryCreate(req) => req.run(&path, true),
+            ApiCommand::EntryUpdate(req) => req.run(&path, false),
+            ApiCommand::EntryGet { entry_id } => {
+                crate::evidence::get(&Db::read_current(&path)?, &entry_id)
+            }
+            ApiCommand::EntryList { kind } => {
+                let db = Db::read_current(&path)?;
+                if kind.as_deref() == Some("bullet") {
+                    Ok(json!({"entries":db.list_bullets(None)?}))
+                } else {
+                    Ok(
+                        json!({"kinds":ablebase_core::form_schema::library_kind_descriptors(),"links":db.list_entity_links(None)?,"entries":db.records()?.into_iter().filter(|r|kind.as_ref().is_none_or(|k|k==&r.preset)).collect::<Vec<_>>()}),
+                    )
+                }
+            }
+            ApiCommand::EntryDelete { entry_id } => crate::evidence::delete(&path, &entry_id),
+            ApiCommand::Link(link) => crate::evidence::link(&path, link, false),
+            ApiCommand::Unlink(link) => crate::evidence::link(&path, link, true),
+            ApiCommand::SaveEvidence(req) => req.run(&path),
+            ApiCommand::Match(spec) => spec.run(&path),
+            ApiCommand::Score(spec) => spec.run(&path),
+            ApiCommand::Build(spec) => spec.run(&path),
+            ApiCommand::Settings {
+                default_template_id,
+            } => {
+                let db = if default_template_id.is_some() {
+                    Db::open_documents(&path)?
+                } else {
+                    Db::read_current(&path)?
+                };
+                if let Some(id) = default_template_id {
+                    db.with_immediate_tx(|| db.set_default_template(&id))?;
+                }
+                Ok(json!({"default_template_id":db.default_template_id()?}))
+            }
+            ApiCommand::Templates {} => {
+                Ok(json!({"templates":Db::read_current(&path)?.templates()?}))
+            }
+            ApiCommand::Template { template_id } => Ok(serde_json::to_value(
+                Db::read_current(&path)?.template(&template_id)?,
+            )?),
+            ApiCommand::SaveTemplate { resume_id, name } => {
+                let db = Db::open_documents(&path)?;
+                Ok(serde_json::to_value(db.with_immediate_tx(|| {
+                    db.save_template(&resume_id, &name)
+                })?)?)
+            }
+            ApiCommand::DeleteTemplate {
+                template_id,
+                expected_revision,
+            } => {
+                let db = Db::open_documents(&path)?;
+                db.with_immediate_tx(|| db.delete_template(&template_id, expected_revision))?;
+                Ok(json!({"deleted":template_id}))
+            }
+            ApiCommand::Sections {} => {
+                Ok(json!({"sections":ablebase_core::builder::section_choices()}))
+            }
+            ApiCommand::CreateResume(spec) => spec.create(&path),
+            ApiCommand::Refill(req) => req.run(&path, true),
+            ApiCommand::Refit(req) => req.run(&path, false),
+            ApiCommand::Evidence {
+                resume_id,
+                section_id,
+            } => crate::adjust::evidence(&path, &resume_id, section_id.as_deref()),
+            ApiCommand::Edit(batch) => batch.apply(&path),
+            ApiCommand::Review {
+                resume_id,
+                check_links,
+            } => crate::review::review(&path, &resume_id, check_links),
+            ApiCommand::Acknowledge {
+                resume_id,
+                expected_revision,
+                issue_ids,
+            } => crate::review::acknowledge(&path, &resume_id, expected_revision, issue_ids),
+            ApiCommand::Preview {
+                resume_id,
+                check_links,
+            } => crate::manual::preview(&path, &resume_id, check_links),
+            ApiCommand::Export {
+                check_links,
+                resume_id,
+                format,
+                path: destination,
+            } => crate::manual::export(&path, &resume_id, format, &destination, check_links),
+            ApiCommand::Undo {
+                resume_id,
+                expected_revision,
+            } => Ok(serde_json::to_value(
+                Db::open_documents(&path)?.navigate_history(
+                    &resume_id,
+                    expected_revision,
+                    false,
+                )?,
+            )?),
+            ApiCommand::Redo {
+                resume_id,
+                expected_revision,
+            } => Ok(serde_json::to_value(
+                Db::open_documents(&path)?.navigate_history(&resume_id, expected_revision, true)?,
+            )?),
+            ApiCommand::List {} => Ok(json!({"resumes":Db::read_current(&path)?.resume_list()?})),
+            ApiCommand::Exports { resume_id } => {
+                Ok(json!({"exports":Db::read_current(&path)?.resume_exports(&resume_id)?}))
+            }
+            ApiCommand::Delete {
+                resume_id,
+                expected_revision,
+            } => {
+                Db::open_documents(&path)?.delete_resume(&resume_id, expected_revision)?;
+                Ok(json!({"deleted":resume_id}))
+            }
+            ApiCommand::Duplicate { resume_id, label } => {
+                let db = Db::open_documents(&path)?;
+                let mut doc = db.resume(&resume_id)?.document;
+                doc.acknowledgments.clear();
+                Ok(serde_json::to_value(db.create_resume(label, doc)?)?)
+            }
+            ApiCommand::Get { resume_id } => {
+                if resume_id.trim().is_empty() {
+                    return Err(Error::InvalidParams("missing resume_id".into()));
+                }
+                Ok(serde_json::to_value(
+                    Db::read_current(&path)?.resume(&resume_id)?,
+                )?)
+            }
+        }
+    })();
+    Response::from_result(id, result)
 }

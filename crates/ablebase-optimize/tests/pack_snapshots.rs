@@ -9,12 +9,14 @@
 
 use std::collections::HashSet;
 
-use ablebase_core::models::{Bullet, EntityLink, Experience, Job, LibrarySettings, Project, Skill};
-use ablebase_core::scoring::score_job;
+use ablebase_core::models::{Bullet, EntityLink, Experience, Project, Skill};
+use ablebase_core::{
+    matching::match_posting, scoring::score_posting, validate::RuleContext, Included,
+};
 // Hold the desired scoring override for the whole test body.
 use ablebase_core::test_env::{fail_embeddings_guard, hybrid_embeddings_guard, lexical_only_guard};
 use ablebase_core::Db;
-use ablebase_optimize::{pack_job, PackOutput};
+use ablebase_optimize::select_document;
 
 const JD_DENSE: &str = include_str!("fixtures/jd_dense.txt");
 const JD_SPARSE: &str = include_str!("fixtures/jd_sparse.txt");
@@ -38,6 +40,7 @@ fn skill(id: &str, name: &str, category: &str, keywords: &[&str]) -> Skill {
         id: id.into(),
         name: name.into(),
         category: Some(category.into()),
+        heading: None,
         skill_kind: "skill".into(),
         years: Some(2.0),
         started: Some("2023".into()),
@@ -98,11 +101,6 @@ fn link(from: &str, to: &str) -> EntityLink {
 /// Synthetic in-memory library: 4 skills, 1 experience, 2 projects (one flagged `exclude`).
 fn fixture_db() -> Db {
     let db = Db::open_in_memory().unwrap();
-
-    let mut settings = LibrarySettings::preset("tech-starter").unwrap();
-    settings.presentation.min_skills = MIN_SKILLS;
-    settings.presentation.max_skills = Some(MAX_SKILLS);
-    db.upsert_settings(&settings).unwrap();
 
     db.upsert_skill(skill(SK_PYTHON, "Python", "languages", &["scripting"]))
         .unwrap();
@@ -191,20 +189,33 @@ fn fixture_db() -> Db {
     db
 }
 
-fn add_job(db: &Db, id: &str, jd: &str) {
-    db.upsert_job(Job {
-        id: id.into(),
-        title: Some("Fixture".into()),
-        company: None,
-        source_url: None,
-        jd_text: jd.into(),
-        mode: "job".into(),
-        created_at: String::new(),
-        updated_at: String::new(),
-    })
-    .unwrap();
+struct PackOutput {
+    included: Included,
+    warnings: Vec<String>,
 }
-
+fn select(
+    db: &Db,
+    posting: Option<&str>,
+    confirmed: Option<Vec<String>>,
+) -> ablebase_core::Result<PackOutput> {
+    let confirmed = match (confirmed, posting) {
+        (None, Some(_)) => Some(match_posting(db, posting)?.matched_ids()),
+        (ids, _) => ids,
+    };
+    let scores = score_posting(db, posting, confirmed.as_deref())?;
+    let warnings = scores.warnings.clone();
+    let rules = RuleContext::load(db)?;
+    let (mut outline, _) = ablebase_core::builder::starter("comprehensive")?;
+    let included = select_document(
+        &db.records()?,
+        &mut outline,
+        scores,
+        confirmed.as_deref(),
+        &rules,
+        None,
+    )?;
+    Ok(PackOutput { included, warnings })
+}
 fn assert_skill_range(out: &PackOutput) {
     let n = out.included.skills.len();
     assert!(
@@ -222,9 +233,9 @@ fn ids(v: &[String]) -> HashSet<&str> {
 fn dense_jd_includes_named_skills_and_good_project() {
     let _env = lexical_only_guard();
     let db = fixture_db();
-    add_job(&db, "job/dense", JD_DENSE);
+    let posting = Some(JD_DENSE);
 
-    let scores = score_job(&db, "job/dense").unwrap();
+    let scores = score_posting(&db, posting, None).unwrap();
     assert!(
         scores.embedding_model.is_none(),
         "lexical mode must not report an embedding model"
@@ -251,7 +262,7 @@ fn dense_jd_includes_named_skills_and_good_project() {
         );
     }
 
-    let out = pack_job(&db, "job/dense", 1.0, None).unwrap();
+    let out = select(&db, posting, None).unwrap();
     let skills = ids(&out.included.skills);
     let entities = ids(&out.included.entities);
 
@@ -280,16 +291,15 @@ fn dense_jd_includes_named_skills_and_good_project() {
         "excluded project bullets must not be packed: {:?}",
         out.included.bullets
     );
-    assert!(out.used_units <= out.budget_units + 0.01);
 }
 
 #[test]
 fn sparse_jd_keeps_skill_range_and_exclusions() {
     let _env = lexical_only_guard();
     let db = fixture_db();
-    add_job(&db, "job/sparse", JD_SPARSE);
+    let posting = Some(JD_SPARSE);
 
-    let scores = score_job(&db, "job/sparse").unwrap();
+    let scores = score_posting(&db, posting, None).unwrap();
     assert!(
         scores.embedding_model.is_none(),
         "lexical mode: no embedding model"
@@ -300,7 +310,7 @@ fn sparse_jd_keeps_skill_range_and_exclusions() {
         "excluded project must not be scored"
     );
 
-    let out = pack_job(&db, "job/sparse", 1.0, None).unwrap();
+    let out = select(&db, posting, None).unwrap();
     let skills = ids(&out.included.skills);
     let entities = ids(&out.included.entities);
 
@@ -316,16 +326,15 @@ fn sparse_jd_keeps_skill_range_and_exclusions() {
         !entities.contains(PROJ_CARD_SET),
         "excluded Sample Alpha Project must not be packed: {entities:?}"
     );
-    assert!(out.used_units <= out.budget_units + 0.01);
 }
 
 #[test]
 fn pack_is_deterministic_in_lexical_mode() {
     let _env = lexical_only_guard();
     let db = fixture_db();
-    add_job(&db, "job/dense", JD_DENSE);
-    let a = pack_job(&db, "job/dense", 1.0, Some("selection/a")).unwrap();
-    let b = pack_job(&db, "job/dense", 1.0, Some("selection/b")).unwrap();
+    let posting = Some(JD_DENSE);
+    let a = select(&db, posting, None).unwrap();
+    let b = select(&db, posting, None).unwrap();
     assert_eq!(a.included.skills, b.included.skills);
     assert_eq!(a.included.entities, b.included.entities);
     assert_eq!(a.included.bullets, b.included.bullets);
@@ -335,9 +344,9 @@ fn pack_is_deterministic_in_lexical_mode() {
 fn preferred_jd_ranks_bonus_skills_without_required_list() {
     let _env = lexical_only_guard();
     let db = fixture_db();
-    add_job(&db, "job/preferred", JD_PREFERRED);
+    let posting = Some(JD_PREFERRED);
 
-    let scores = score_job(&db, "job/preferred").unwrap();
+    let scores = score_posting(&db, posting, None).unwrap();
     assert!(
         scores.required_skills.is_empty(),
         "{:?}",
@@ -350,7 +359,7 @@ fn preferred_jd_ranks_bonus_skills_without_required_list() {
         scores.skill_scores
     );
 
-    let out = pack_job(&db, "job/preferred", 1.0, None).unwrap();
+    let out = select(&db, posting, None).unwrap();
     assert_skill_range(&out);
     assert!(
         ids(&out.included.skills).contains(SK_JS),
@@ -363,9 +372,9 @@ fn preferred_jd_ranks_bonus_skills_without_required_list() {
 fn long_requirements_line_still_marks_named_skills_required() {
     let _env = lexical_only_guard();
     let db = fixture_db();
-    add_job(&db, "job/req-line", JD_REQUIREMENTS_LINE);
+    let posting = Some(JD_REQUIREMENTS_LINE);
 
-    let scores = score_job(&db, "job/req-line").unwrap();
+    let scores = score_posting(&db, posting, None).unwrap();
     for sid in [SK_PYTHON, SK_PYTEST] {
         assert!(
             scores.required_skills.iter().any(|s| s == sid),
@@ -374,7 +383,7 @@ fn long_requirements_line_still_marks_named_skills_required() {
         );
     }
 
-    let out = pack_job(&db, "job/req-line", 1.0, None).unwrap();
+    let out = select(&db, posting, None).unwrap();
     assert_skill_range(&out);
     let skills = ids(&out.included.skills);
     assert!(skills.contains(SK_PYTHON), "{skills:?}");
@@ -385,31 +394,26 @@ fn long_requirements_line_still_marks_named_skills_required() {
 fn general_ops_jd_stays_within_skill_bounds_without_fake_requireds() {
     let _env = lexical_only_guard();
     let db = fixture_db();
-    add_job(&db, "job/ops", JD_GENERAL_OPS);
+    let posting = Some(JD_GENERAL_OPS);
 
-    let scores = score_job(&db, "job/ops").unwrap();
+    let scores = score_posting(&db, posting, None).unwrap();
     assert!(
         scores.required_skills.is_empty(),
         "soft ops JD must not invent required skills: {:?}",
         scores.required_skills
     );
 
-    let out = pack_job(&db, "job/ops", 1.0, None).unwrap();
+    let out = select(&db, posting, None).unwrap();
     assert!(
         out.included.skills.is_empty(),
         "accepting no matches must not expand the selection"
     );
-    assert!(out.used_units <= out.budget_units + 0.01);
 }
 
 #[test]
-fn one_page_general_includes_at_least_two_projects() {
+fn general_includes_at_least_two_projects() {
     let _env = lexical_only_guard();
     let db = Db::open_in_memory().unwrap();
-    let mut settings = LibrarySettings::preset("tech-starter").unwrap();
-    settings.presentation.min_skills = 2;
-    settings.presentation.max_skills = Some(4);
-    db.upsert_settings(&settings).unwrap();
 
     db.upsert_skill(skill(SK_PYTHON, "Python", "languages", &[]))
         .unwrap();
@@ -450,19 +454,9 @@ fn one_page_general_includes_at_least_two_projects() {
             .unwrap();
     }
 
-    db.upsert_job(Job {
-        id: "job/general".into(),
-        title: Some("General".into()),
-        company: None,
-        source_url: None,
-        jd_text: String::new(),
-        mode: "general".into(),
-        created_at: String::new(),
-        updated_at: String::new(),
-    })
-    .unwrap();
+    let posting = None;
 
-    let out = pack_job(&db, "job/general", 1.0, None).unwrap();
+    let out = select(&db, posting, None).unwrap();
     let projects: Vec<_> = out
         .included
         .entities
@@ -471,7 +465,7 @@ fn one_page_general_includes_at_least_two_projects() {
         .collect();
     assert!(
         projects.len() >= 2,
-        "1-page general must include â‰¥2 projects, got {:?}; bullets {:?}",
+        "General ranking must include â‰¥2 projects, got {:?}; bullets {:?}",
         projects,
         out.included.bullets
     );
@@ -483,9 +477,9 @@ fn one_page_general_includes_at_least_two_projects() {
 fn dense_jd_hybrid_embeddings_report_model_and_checksum() {
     let _env = hybrid_embeddings_guard();
     let db = fixture_db();
-    add_job(&db, "job/dense-hybrid", JD_DENSE);
+    let posting = Some(JD_DENSE);
 
-    let scores = score_job(&db, "job/dense-hybrid").unwrap_or_else(|e| {
+    let scores = score_posting(&db, posting, None).unwrap_or_else(|e| {
         panic!("hybrid golden requires working embeddings (ORT + model): {e}");
     });
     assert!(
@@ -516,7 +510,7 @@ fn dense_jd_hybrid_embeddings_report_model_and_checksum() {
         );
     }
 
-    let out = pack_job(&db, "job/dense-hybrid", 1.0, None).unwrap();
+    let out = select(&db, posting, None).unwrap();
     assert_skill_range(&out);
 }
 
@@ -526,10 +520,9 @@ fn embedding_failure_warning_reaches_pack_output() {
     let _env = hybrid_embeddings_guard();
     let _fail = fail_embeddings_guard("onnxruntime not found");
     let db = fixture_db();
-    add_job(&db, "job/dense-fallback", JD_DENSE);
+    let posting = Some(JD_DENSE);
 
-    let out = pack_job(&db, "job/dense-fallback", 1.0, None)
-        .expect("missing embeddings must not fail pack");
+    let out = select(&db, posting, None).expect("missing embeddings must not fail pack");
     assert!(
         out.warnings.first().is_some_and(|w| {
             w.contains("Lexical-only fallback") && w.contains("onnxruntime not found")
@@ -545,78 +538,11 @@ fn tailored_confirm_does_not_top_up_unconfirmed_skills_above_confirmed_set() {
     let _env = lexical_only_guard();
     let db = fixture_db();
 
-    // Raise min_skills above the 2 skills matched by JD_DENSE (Python, Pytest) and give an
-    // unconfirmed skill (AWS) a keyword hit so both auxiliary scoring and min_skills top-up
-    // would pull it in unless restricted to confirmed skills.
-    let mut settings = db.get_settings().unwrap();
-    settings.presentation.min_skills = 4;
-    settings.presentation.max_skills = Some(10);
-    db.upsert_settings(&settings).unwrap();
-
-    let mut aws = db.get_skill(SK_AWS).unwrap();
-    aws.keywords = vec!["platform".into()];
-    db.upsert_skill(aws).unwrap();
-
-    add_job(&db, "job/dense-strict", JD_DENSE);
-    let out = ablebase_optimize::pack_job_with_options(
-        &db,
-        "job/dense-strict",
-        1.0,
-        None,
-        ablebase_optimize::PackOptions {
-            accept_matches: true,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-
-    let skills = ids(&out.included.skills);
-    assert_eq!(skills, HashSet::from([SK_PYTHON, SK_PYTEST]));
-    assert!(
-        out.warnings
-            .iter()
-            .any(|w| w.contains("Skills included: 2. Your minimum is 4.")
-                && w.contains("Confirm more skills")),
-        "expected transparent min_skills warning without injecting unconfirmed skills: {:?}",
-        out.warnings
+    let accepted = select(&db, Some(JD_DENSE), None).unwrap();
+    assert_eq!(
+        ids(&accepted.included.skills),
+        HashSet::from([SK_PYTHON, SK_PYTEST])
     );
-}
-
-#[test]
-fn tailored_empty_confirmation_prints_no_unconfirmed_skills() {
-    let _env = lexical_only_guard();
-    let db = fixture_db();
-
-    // `--skills=` confirms nothing: the confirmed set is empty (not "confirmation off"), so
-    // neither matched skills nor the min_skills top-up may add anything that isn't pinned.
-    let mut settings = db.get_settings().unwrap();
-    settings.presentation.min_skills = 4;
-    settings.presentation.max_skills = Some(10);
-    db.upsert_settings(&settings).unwrap();
-
-    add_job(&db, "job/dense-none", JD_DENSE);
-    let out = ablebase_optimize::pack_job_with_options(
-        &db,
-        "job/dense-none",
-        1.0,
-        None,
-        ablebase_optimize::PackOptions {
-            confirmed_skills: Some(vec![]),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-
-    assert!(
-        out.included.skills.is_empty(),
-        "empty confirmation must not print unpinned skills: {:?}",
-        out.included.skills
-    );
-    assert!(
-        !out.warnings
-            .iter()
-            .any(|w| ablebase_core::builder::is_skill_warning(w)),
-        "an explicit empty confirmation should not prompt for more skills: {:?}",
-        out.warnings
-    );
+    let empty = select(&db, Some(JD_DENSE), Some(vec![])).unwrap();
+    assert!(empty.included.skills.is_empty());
 }

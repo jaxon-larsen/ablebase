@@ -14,15 +14,15 @@ Download the installer for your platform from [GitHub Releases](https://github.c
 | macOS | `.dmg` |
 | Linux | `.AppImage` or `.deb` |
 
-On first run, **Ablebase** creates a library under platform app data (`%APPDATA%\ablebase\library.db` on Windows). Use **Open…** / **New…** in the header to switch databases, and link skills to supporting evidence in the Library view.
+Ablebase 0.3.0 uses SQLite schema 10, API 3 and backup format 3. Existing libraries from earlier releases are converted side-by-side into a new file while keeping the original, v0.2.2 executable and runtime intact. See the [release notes](.github/release-notes.md) for upgrade and rollback steps.
 
-Open **Résumés** to browse templates or return to a saved draft. Choose a page target and format, then optionally paste a job description to review matching skills. In the [résumé builder](docs/builder.md), add evidence from the library or click a heading, entry, date or bullet in the preview to edit it. Apply any pending changes and use **Save as…** to export a PDF or editable Word document.
-
-In **Settings**, configure resume defaults, ML resume-generation tools, and validation rules, save portfolio JSON with **Export library…**, back up and restore the full library, or revert recent library edits.
+Open **Résumés** to create a draft or generate from the library. You can paste a posting and review skills before building. Edit the [saved draft](docs/builder.md) and export to PDF or Word. Settings includes template defaults, local ranking, backup, restore and portfolio export.
 
 For command-line use, extract the `ablebase-cli-*` archive for your platform. Keep the executable and ONNX Runtime library together. Use `ablebase --version` and `ablebase update --check` to inspect the installation. See the [CLI reference](docs/cli.md).
 
 ## Develop
+
+Use the [version 3 commands for evidence, drafting, generation and review](docs/cli.md#quick-start-api-3). Use `--db <path>` or `ABLEBASE_DB` to select a library.
 
 Use a Rust toolchain compatible with [the workspace](Cargo.toml), Node.js 22, and the native Tauri build dependencies for your platform. Run these commands from the repository root.
 
@@ -36,28 +36,17 @@ npm --prefix apps/desktop start
 
 ### Build a demo PDF in PowerShell
 
-Run this from the repository root after building the CLI. It creates an isolated library with fictional evidence. Each run gets a new directory under `dogfood/`.
+Use the development CLI and the fictional [demo fixture](fixtures/demo/seed.jsonl). The seed script creates the library and substitutes returned parent IDs for `$parent`.
 
 ```powershell
-$cli = (Resolve-Path 'target/debug/ablebase.exe').Path
-$demo = New-Item -ItemType Directory -Path "dogfood/demo-$(New-Guid)" -Force
-$db = Join-Path $demo.FullName 'demo.db'
-$pdf = Join-Path $demo.FullName 'resume.pdf'
-foreach ($request in Get-Content 'fixtures/demo/seed.jsonl' -Encoding utf8) {
-    if (!$request.Trim()) { continue }
-    $request | & $cli --db $db json | Out-Null
-    if ($LASTEXITCODE) { throw 'Demo import failed' }
-}
-& $cli --db $db match --job job/demo-data-engineer
-if ($LASTEXITCODE) { throw 'Skill matching failed' }
-& $cli --db $db resume build --job job/demo-data-engineer --accept-matches --starter technical --pages 1 --fit-policy strict --selection selection/demo
-if ($LASTEXITCODE) { throw 'Build failed' }
-& $cli --db $db render --selection selection/demo --no-trim --out $pdf
-if ($LASTEXITCODE) { throw 'Export failed' }
-Write-Output $pdf
+$cli = (Resolve-Path target/debug/ablebase.exe).Path
+$dir = New-Item -ItemType Directory -Path ("dogfood/demo-" + [guid]::NewGuid())
+$db = Join-Path $dir.FullName "demo.db"
+node scripts/demo.mjs $cli $db
+$draft = & $cli --db $db resume build --posting-file fixtures/demo/posting.txt --accept-matches | ConvertFrom-Json
+if (-not $draft.ok) { throw $draft.error.message }
+& $cli --db $db resume export --resume-id $draft.result.resume_id --format pdf --path (Join-Path $dir.FullName "demo.pdf")
 ```
-
-The demo accepts the proposed skills and renders offline. Use [strict link validation](docs/bot-cli.md) on real drafts before sharing. The fictional links in this fixture are examples.
 
 ### Tests and checks
 
@@ -71,7 +60,7 @@ npm --prefix apps/desktop run build
 
 Linux CI requires Poppler `pdftotext` for PDF text checks. Local tests skip those checks only when the binary is absent.
 
-Ranking starts in `off` (lexical + BM25) mode. Select **Lightweight** under **Settings → Ranking** (`ML resume-generation tools`) to download and prepare the local cross-encoder reranker (~40 MB). Builds use the local cache. See [CLI ML tier preparation](docs/cli.md#host-ml-ranking-tiers) for automation. On Windows, builds cache `onnxruntime.dll` under `%LOCALAPPDATA%\ablebase-build-cache\onnxruntime\<ver>\`. Use `ORT_DYLIB_PATH` to supply an existing runtime.
+Ranking starts in `off` (lexical + BM25) mode. Select **Lightweight** under **Settings → Local ranking** to download and prepare the local cross-encoder reranker (~40 MB). Builds use the local cache. See [CLI ML tier preparation](docs/cli.md#host-ml-ranking-tiers) for automation. On Windows, builds cache `onnxruntime.dll` under `%LOCALAPPDATA%\ablebase-build-cache\onnxruntime\<ver>\`. Use `ORT_DYLIB_PATH` to supply an existing runtime.
 
 ## Documentation and plans
 

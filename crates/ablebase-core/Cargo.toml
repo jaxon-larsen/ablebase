@@ -20,6 +20,7 @@ zip = { workspace = true }
 flate2 = "1"
 tar = "0.4"
 semver = "1"
+sha2 = "0.10"
 ureq = { workspace = true }
 fastembed = { workspace = true }
 hf-hub = { version = "0.5", default-features = false, features = ["ureq", "native-tls"] }

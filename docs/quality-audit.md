@@ -1,6 +1,6 @@
 # Quality audit
 
-These are validated bugs, contract problems, and evidenced improvements from a current-tree review. Reproductions used the fictional demo fixture in `fixtures/demo/seed.jsonl` plus small synthetic libraries. Desktop findings 33, 34, 36, and 50–65 are from source inspection; the native window was not exercised. Product ideas that still need evaluation stay in [upgrades.md](upgrades.md). Earlier draft-check corrections are in [review and draft-check fixes](review-check-fixes.md).
+> Historical pre-0.3.0 audit. These validated bugs, contract problems, and evidenced improvements came from the v0.2.2 tree and informed the [architecture cutover](architecture-cutover.md). Reproductions used the fictional demo fixture in `fixtures/demo/seed.jsonl` plus small synthetic libraries. Desktop findings 33, 34, 36, and 50–65 are from source inspection; the native window was not exercised. Product ideas that still need evaluation stay in [upgrades.md](upgrades.md).
 
 Similar local resume and skill-store tools treat three things as first-class: evidence-backed skills, parser-readable export order, and an explicit distinction between job-fit coverage and file readability. Sources used for that comparison: [JSON Resume ATS guidance](https://jsonresume.org/guides/applicant-tracking-systems), [Reactive Resume ATS checker](https://docs.rxresu.me/guides/using-the-ats-checker), and the evidence-ledger approach described by [lucidRESUME](https://github.com/scottgal/lucidRESUME). Ablebase already keeps skills tied to library records and confirmation. The findings below are the places where current behavior misses those bars or the documented contract.
 
@@ -54,7 +54,7 @@ Similar local resume and skill-store tools treat three things as first-class: ev
 
 6. **`review.get` still returns the build-time `report.included` after a later hide.** After hiding `skills/languages/python` on the technical demo draft, `selection.included.skills` and `printed.skills` dropped Python, `omitted_required_skills` reported `hidden`, and `validate` heading counts dropped `Languages`. `report.included.skills` still listed Python. Desktop Review now uses `printed.skills`. A client that reads the stored report can still treat the hidden skill as included.
 
-7. **`review.get` returns omitted required skill IDs in `missing`, and the guides do not describe that field.** After the same hide, `missing` was `["skills/languages/python"]`. Desktop does not read `missing`. The name also collides with the earlier unavailable-evidence meaning recorded in [review and draft-check fixes](review-check-fixes.md).
+7. **`review.get` returns omitted required skill IDs in `missing`, and the guides do not describe that field.** After the same hide, `missing` was `["skills/languages/python"]`. Desktop does not read `missing`. The name also collides with the earlier unavailable-evidence meaning from pre-0.3.0 draft-check fixes.
 
 ## Evidenced improvements
 
@@ -303,7 +303,7 @@ Similar local resume and skill-store tools treat three things as first-class: ev
 - `unmatched_jd_terms` listing `etl` on the demo job is the documented behavior: library vocabulary that no skill claims.
 - The demo warning that four confirmed skills are below the minimum of ten is the configured skill-count rule.
 - Default JSON `library.export` omitting jobs and drafts is documented. Desktop backup passes `include_jobs: true`. Replacing a library from that default ZIP did clear jobs and drafts; [schema.md](schema.md) already says `replace` clears and repopulates, and that the default export omits jobs and drafts.
-- The Windows smoke path still stops at **Review skills** on the build page. That remaining check is already listed in [review and draft-check fixes](review-check-fixes.md).
+- The Windows smoke path still stops at **Review skills** on the build page in v0.2.2.
 - JSON `render` with a `.docx` `out_dir` and omitted `format` failed because the default format is PDF. [cli.md](cli.md) documents extension inference for the CLI `--out` path.
 - The technical starter omits a summary section. That omission matches the starter definition.
 - A skill-id collision between `skills/Python` and `skills/python` left both IDs in place. Opening the library and `library repair` both warned that the rename was skipped. That matches [architecture.md](architecture.md).

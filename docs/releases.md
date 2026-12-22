@@ -22,7 +22,7 @@ cargo build --locked -p ablebase-desktop -p ablebase-cli
 npm --prefix apps/desktop run smoke:windows
 ```
 
-The [smoke test](../apps/desktop/scripts/smoke-windows.mjs) starts its own Vite server and debug desktop process. It seeds `fixtures/demo/seed.jsonl` under a fresh `dogfood/desktop-smoke-*` directory and checks the active database before editing. It exercises template selection, skill searches, Library overflow at two sizes, PDF title and date edits, multiline bullets, page overflow recovery, draft isolation, Apply, Discard, export availability and Undo. It closes its processes and removes the temporary profile on success. On failure, inspect the reported directory for the demo database and screenshot. Fix the cause before running the test again.
+The [smoke test](../apps/desktop/scripts/smoke-windows.mjs) starts its own Vite server and debug desktop process. It seeds `fixtures/demo/seed.jsonl` under a fresh `dogfood/desktop-smoke-*` directory and checks the active database before editing. It exercises search and sizing, manual, general and tailored drafts, posting changes, unsaved navigation, edits, undo and redo, explicit shared changes, overlapping library requests, failed exports, section limits and PDF and Word hashes through the native bridge. Check native save dialogs separately. It closes its processes and removes the temporary profile on success. On failure, inspect the reported directory for the demo database and screenshot. Fix the cause before running the test again.
 
 ## Monitor and verify
 
