@@ -1,4 +1,4 @@
-## What's new in 0.3.0 (schema 10 / API 3 / backup 3)
+## What's new in 0.3.1 (schema 10 / API 3 / backup 3)
 
 This release switches Desktop and CLI to one document model and API 3. Your saved résumés keep their own wording after library edits, and every built-in template starts with unset section limits.
 

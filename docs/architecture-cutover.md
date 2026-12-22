@@ -63,7 +63,7 @@ Aggregate counts from a private rehearsal copy under ignored `dogfood/` comparin
 
 ### Remaining for release (Step 7)
 
-Version manifests are bumped to `0.3.0` (`v0.3.0`). Commit and tag after outside review completes. Linux CI (including Poppler PDF extraction and workflow lint), macOS/Linux recovery jobs, manual native file dialogs, and matched optimized-release timing comparisons remain release checks. Leave personal libraries untouched until ready to run the upgrade flow.
+Release version is `0.3.1` (`v0.3.1`; `v0.3.0` stopped as an unpublished draft after a zip-extraction issue in the release workflow). Linux CI (including Poppler PDF extraction and workflow lint), macOS/Linux recovery jobs, manual native file dialogs, and matched optimized-release timing comparisons remain release checks. Leave personal libraries untouched until ready to run the upgrade flow.
 
 ## In scope
 

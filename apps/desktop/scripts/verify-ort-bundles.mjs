@@ -39,13 +39,37 @@ assert.ok(files.length, "No desktop bundles found");
 const resources = resolve("apps", "desktop", "src-tauri", "resources", mapped.lib);
 assert.ok(existsSync(resources), "Staged resource missing: " + resources);
 
+function msiFileTable(msiPath) {
+  const script = [
+    "$installer = New-Object -ComObject WindowsInstaller.Installer",
+    "$db = $installer.OpenDatabase($env:ABLEBASE_MSI_PATH, 0)",
+    "$view = $db.OpenView('SELECT File, FileName, FileSize FROM File')",
+    "$view.Execute()",
+    "while ($row = $view.Fetch()) { \"$($row.StringData(1))`t$($row.StringData(2))`t$($row.IntegerData(3))\" }",
+  ].join("; ");
+  return execFileSync("powershell", ["-NoProfile", "-Command", script], {
+    encoding: "utf8",
+    env: { ...process.env, ABLEBASE_MSI_PATH: msiPath },
+  });
+}
+
 if (process.platform === "win32") {
   const setup = files.find(path => path.endsWith("-setup.exe"));
   const msi = files.find(path => path.endsWith(".msi"));
   assert.ok(setup, "NSIS installer missing");
   assert.ok(msi, "MSI installer missing");
   assertListed(setup, listing("7z", ["l", setup]));
-  assertListed(msi, listing("7z", ["l", msi]));
+  const msiTable = msiFileTable(msi);
+  const expectedSize = statSync(resources).size;
+  const entry = msiTable
+    .split(/\r?\n/)
+    .map(line => line.split("\t"))
+    .find(([, name]) => name && name.split("|").pop().toLowerCase() === mapped.lib.toLowerCase());
+  assert.ok(entry, msi + " File table is missing " + mapped.lib + "\n" + msiTable);
+  const [cabKey, , fileSize] = entry;
+  assert.equal(Number(fileSize), expectedSize, msi + " size mismatch for " + mapped.lib);
+  const msiContents = listing("7z", ["l", msi]);
+  assert.ok(msiContents.includes(cabKey), msi + " CAB is missing key " + cabKey + " for " + mapped.lib + "\n" + msiContents);
 } else if (process.platform === "linux") {
   const deb = files.find(path => path.endsWith(".deb"));
   const appimage = files.find(path => path.endsWith(".AppImage"));
