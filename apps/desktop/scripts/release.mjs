@@ -210,8 +210,9 @@ export function release(command, tag, run = gh, options = {}) {
       request("upload", latest, checksums, "--clobber");
       const uploaded = lookup();
       assert.ok(uploaded?.assets.some(asset => asset.name === "latest.json"), "Uploaded manifest missing");
-      request("download", "-p", "latest.json", "-D", dir);
-      const draftManifest = JSON.parse(readFileSync(join(dir, "latest.json"), "utf8"));
+      const draftDir = join(dir, "draft");
+      request("download", "-p", "latest.json", "-D", draftDir);
+      const draftManifest = JSON.parse(readFileSync(join(draftDir, "latest.json"), "utf8"));
       assert.equal(draftManifest.version, version, "Draft manifest version mismatch");
       try {
         request("edit", "--draft=false");
