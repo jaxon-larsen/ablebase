@@ -25,6 +25,7 @@ pub(crate) struct CompiledDoc {
     pub fill_ratio: Option<f32>,
     pub pdf: Vec<u8>,
     pub svg: Option<String>,
+    pub edit_regions: Vec<Vec<EditRegion>>,
 }
 
 struct DynamicMainResolver {
@@ -144,6 +145,44 @@ fn compute_fill_ratio(doc: &PagedDocument, target_pages: usize, margin_y_pt: f64
     Some(((total * 1000.0).round() / 1000.0) as f32)
 }
 
+/// Page-relative coordinates stay aligned at any preview zoom. Only the
+/// resolver's internal links are actionable, never URLs from the library.
+#[derive(serde::Serialize)]
+pub struct EditRegion {
+    id: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+fn page_regions(page: &Frame) -> Vec<EditRegion> {
+    fn visit(frame: &Frame, page: &Frame, left: f64, top: f64, out: &mut Vec<EditRegion>) {
+        for (pos, item) in frame.items() {
+            let x = left + pos.x.to_pt();
+            let y = top + pos.y.to_pt();
+            match item {
+                FrameItem::Group(group) => visit(&group.frame, page, x, y, out),
+                FrameItem::Link(Destination::Url(url), size) => {
+                    if let Some(id) = url.strip_prefix("block:") {
+                        out.push(EditRegion {
+                            id: id.to_owned(),
+                            x: x / page.width().to_pt(),
+                            y: y / page.height().to_pt(),
+                            width: size.x.to_pt() / page.width().to_pt(),
+                            height: size.y.to_pt() / page.height().to_pt(),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut regions = vec![];
+    visit(page, page, 0., 0., &mut regions);
+    regions
+}
+
 // Keep preview click targets out of the submitted PDF while preserving external
 // links and the exact page layout used by the SVG and fitting calculations.
 fn remove_edit_links(frame: &mut Frame) {
@@ -157,11 +196,19 @@ fn remove_edit_links(frame: &mut Frame) {
     });
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Output {
+    Measure,
+    Pdf,
+    Preview,
+    Thumbnail,
+}
+
 pub(crate) fn compile_doc(
     source: &str,
     target_pages: usize,
     margin_y_pt: f64,
-    emit_outputs: bool,
+    output: Output,
 ) -> Result<CompiledDoc> {
     let cached = cached_typst();
     let _guard = cached
@@ -185,7 +232,7 @@ pub(crate) fn compile_doc(
         .map_err(|errs| Error::Render(format!("typst compile failed: {errs:?}")))?;
     let page_count = doc.pages().len();
     let fill_ratio = compute_fill_ratio(&doc, target_pages, margin_y_pt);
-    let (pdf, svg) = if emit_outputs {
+    let pdf = if output == Output::Pdf {
         let pages = doc
             .pages()
             .iter()
@@ -196,25 +243,33 @@ pub(crate) fn compile_doc(
             })
             .collect();
         let printable = PagedDocument::new(pages, doc.info().clone());
-        let pdf = typst_pdf::pdf(&printable, &Default::default())
-            .map_err(|e| Error::Render(format!("pdf export failed: {e:?}")))?;
-        let svg = if !doc.pages().is_empty() {
-            let pages_svg: Vec<String> = doc
-                .pages()
+        typst_pdf::pdf(&printable, &Default::default())
+            .map_err(|e| Error::Render(format!("pdf export failed: {e:?}")))?
+    } else {
+        Vec::new()
+    };
+    let svg = match output {
+        Output::Thumbnail => doc
+            .pages()
+            .first()
+            .map(|p| typst_svg::svg(p, &Default::default())),
+        Output::Preview if page_count > 0 => Some(
+            doc.pages()
                 .iter()
                 .map(|p| typst_svg::svg(p, &Default::default()))
-                .collect();
-            Some(pages_svg.join("\n<!-- PAGE_BREAK -->\n"))
-        } else {
-            None
-        };
-        (pdf, svg)
-    } else {
-        (Vec::new(), None)
+                .collect::<Vec<_>>()
+                .join("\n<!-- PAGE_BREAK -->\n"),
+        ),
+        _ => None,
     };
     Ok(CompiledDoc {
         page_count,
         fill_ratio,
+        edit_regions: if output == Output::Preview {
+            doc.pages().iter().map(|p| page_regions(&p.frame)).collect()
+        } else {
+            vec![]
+        },
         pdf,
         svg,
     })
@@ -269,8 +324,13 @@ pub(crate) fn emit_paragraphs(paragraphs: &[Paragraph], s: &Style) -> String {
     } else {
         "Liberation Sans"
     };
+    use ablebase_core::builder::PaperSize;
+    let paper = match s.paper_size {
+        PaperSize::UsLetter => "us-letter",
+        PaperSize::A4 => "a4",
+    };
     let mut out = format!(
-        r##"#set page(paper: "us-letter",margin: {}pt)
+        r##"#set page(paper: "{paper}",margin: {}pt)
 #set text(font: "{font}",size: {}pt,fill: rgb("#111111"),lang: "en")
 #set par(leading: {}pt, spacing: {}pt)
 #set list(marker: [{}], indent: {}pt,body-indent: 0.45em,tight: false,spacing: 0.72em)

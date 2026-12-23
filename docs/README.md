@@ -12,7 +12,7 @@ Start with the [installation and demo](../README.md) or go straight to the guide
 | Understand stored data, backups, and migrations | [Storage and interchange](schema.md) |
 | Understand a match, score, or ranking fallback | [Matching and scoring](scoring.md) |
 | Understand page estimates, fit, and refill | [Packing and page budgets](packer.md) |
-| Verify cutover work or compare code size | [Development checks](architecture-cutover.md#verification-from-the-repository-root) and [baseline instructions](architecture-cutover.md#step-5-consolidation-requirements) |
+| Review current architecture or run release checks | [Architecture and settings](architecture.md) and [release checklist](releases.md) |
 | Test, publish, or troubleshoot a release | [Release checklist](releases.md) |
 
 Run `node scripts/check-docs.mjs` from the repository root to check local inline Markdown links, headings and explicit HTML anchors. CI runs the same check.
@@ -20,8 +20,9 @@ Run `node scripts/check-docs.mjs` from the repository root to check local inline
 ## Decisions and plans
 
 - [Product and engineering principles](principles.md) guide design decisions across Desktop and CLI.
-- [Architecture cutover handoff](architecture-cutover.md#implementation-handoff) records Steps 1–6, checks and [remaining release items](architecture-cutover.md#remaining-for-release-step-7). The [full plan](architecture-cutover.md) covers the target workflow, client migration, upgrades and release checks.
+- [Architecture cutover record](architecture-cutover.md) documents the completed 0.3 cutover decisions, historical measurements, and API command table checked by `scripts/check-docs.mjs`. For current behavior and future work, use the guides above and [builder review](builder-review.md).
 - [Release and CI improvement plan](release-ci-plan.md) records timing evidence, implemented workflow changes, and remaining release verification.
+- [Builder assessment and next steps](builder-review.md) compares the cutover with the original design goals and outlines remaining work.
 - [Product proposals](upgrades.md) collect ideas to evaluate, including import/onboarding, folder-backed storage, and ranking experiments.
 - [Quality audit](quality-audit.md) records the pre-0.3.0 audit used to guide reliability checks during the cutover.
 

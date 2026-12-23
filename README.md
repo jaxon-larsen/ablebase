@@ -14,7 +14,7 @@ Download the installer for your platform from [GitHub Releases](https://github.c
 | macOS | `.dmg` |
 | Linux | `.AppImage` or `.deb` |
 
-Ablebase 0.3.0 uses SQLite schema 10, API 3 and backup format 3. Existing libraries from earlier releases are converted side-by-side into a new file while keeping the original, v0.2.2 executable and runtime intact. See the [release notes](.github/release-notes.md) for upgrade and rollback steps.
+Ablebase uses SQLite schema 10, API 3 and backup format 3. Opening an older library copies your evidence into a new file and leaves the original untouched. See the [release notes](.github/release-notes.md) for upgrade details.
 
 Open **Résumés** to create a draft or generate from the library. You can paste a posting and review skills before building. Edit the [saved draft](docs/builder.md) and export to PDF or Word. Settings includes template defaults, local ranking, backup, restore and portfolio export.
 

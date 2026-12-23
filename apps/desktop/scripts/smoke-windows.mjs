@@ -158,6 +158,42 @@ async function exercise(page) {
 
   let start = performance.now();
   await drafts();
+  const capture = async (name) => {
+    if (process.env.ABLEBASE_SMOKE_CAPTURE)
+      await page.screenshot({
+        path: join(scratch, name + ".png"),
+        fullPage: true,
+      });
+  };
+  await page.waitForFunction(
+    () => document.querySelector(".gallery img")?.naturalWidth > 0,
+  );
+  await click("Use Technical template");
+  assert.equal(
+    await page
+      .getByRole("combobox", { name: "Template", exact: true })
+      .inputValue(),
+    "technical",
+  );
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 760 });
+    await page.waitForFunction(() => {
+      const gallery = document.querySelector(".gallery");
+      const card = gallery
+        .querySelector('[aria-pressed="true"]')
+        .getBoundingClientRect();
+      const box = gallery.getBoundingClientRect();
+      return card.left >= box.left - 1 && card.right <= box.right + 1;
+    });
+    await capture("templates-" + width);
+    assert.ok(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+      "Template gallery overflows horizontally",
+    );
+  }
+  await click("Use Professional template");
   await field("Résumé name").fill("First manual draft");
   await click("Create draft");
   await click("Contact details");
@@ -174,6 +210,22 @@ async function exercise(page) {
   await click("Save changes");
   await ready();
   const manual = await exportBoth();
+  // Exercise the desktop-only command without launching an external application.
+  await assert.rejects(
+    page.evaluate(() =>
+      window.__TAURI_INTERNALS__.invoke("open_word_export", {
+        receiptId: "unknown",
+      }),
+    ),
+    /Export this Word file again/,
+  );
+  await capture("proof");
+  await find(".proof")
+    .getByRole("button", { name: /Edit .*Built an ETL pipeline/ })
+    .first()
+    .click();
+  assert.equal(await field("Text").inputValue(), "Built an ETL pipeline.");
+  await click("Discard");
   console.log(
     "Manual and both exports (ms)",
     Math.round(performance.now() - start),
@@ -198,15 +250,51 @@ async function exercise(page) {
   await page.getByRole("dialog").getByText("Continue").click();
   await click("Generate from library");
   const posting = field("Posting (optional)");
-  await posting.fill("Python required");
+  await posting.fill("Python and R required");
   await click("Review matches");
-  await page.getByText(/skills selected/).waitFor();
+  await page.getByText("1 skill selected").waitFor();
+  await page.getByText("Needs your call").waitFor();
+  const ambiguous = find(".choice")
+    .filter({ hasText: "missing context" })
+    .locator("input");
+  assert.equal(await ambiguous.isChecked(), false);
+  await ambiguous.check();
+  await page.getByText("2 skills selected").waitFor();
+  await page.getByText("Add skills from your library").click();
+  await field("Show general résumé suggestions first").check();
+  await field("Find skills").fill("Test automation");
+  await find(".options.list input").click();
+  await page.getByText("Added by you").waitFor();
+  await page.getByText("3 skills selected").waitFor();
+  await capture("match-review");
+  await click("Clear selection");
+  await page.getByText("0 skills selected").waitFor();
+  assert.ok(await button("Build résumé").isEnabled());
   await posting.fill(
     readFileSync(join(root, "fixtures/demo/posting.txt"), "utf8"),
   );
   assert.ok(await button("Build résumé").isDisabled());
   await click("Review matches");
   await click("Build résumé");
+  await ready();
+  await click("Design and page target");
+  const paper = page.getByRole("combobox", { name: "Paper size", exact: true });
+  assert.equal(await paper.inputValue(), "us-letter");
+  assert.ok(await field("Show GPA").isChecked());
+  await field("Design name").fill("A4 application");
+  await paper.selectOption("a4");
+  await field("Show GPA").uncheck();
+  await field("Show project type").check();
+  await field("Body text size (pt)").fill("10");
+  await click("Save design");
+  await ready();
+  await click("Design and page target");
+  assert.equal(await field("Design name").inputValue(), "A4 application");
+  assert.equal(await paper.inputValue(), "a4");
+  assert.equal(await field("Body text size (pt)").inputValue(), "10");
+  assert.equal(await field("Show GPA").isChecked(), false);
+  assert.ok(await field("Show project type").isChecked());
+  await click("Cancel");
   await ready();
   const tailored = await exportBoth();
   assert.notEqual(manual, tailored);
@@ -295,6 +383,10 @@ async function exercise(page) {
   assert.equal(await find(".db").getAttribute("title"), db);
   await find('nav a[href="/settings"]').click();
   await page.getByText("Local ranking", { exact: true }).waitFor();
+  const updates = find("section").filter({ has: button("Check for updates") });
+  await updates.getByText(/^Ablebase \d+\./).waitFor();
+  await click("Check for updates");
+  await updates.getByRole("status").filter({ hasText: /\S/ }).waitFor();
   await page.waitForFunction(
     () => !document.querySelector("fieldset:disabled"),
   );

@@ -1,4 +1,4 @@
-//! Evidence-only cutover. Old libraries are never migrated in place.
+//! Evidence-only side-by-side conversion. Old libraries are never modified in place.
 use crate::{Db, Entity, EntityKind, Error, Result, Skill};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Deserialize;
@@ -14,7 +14,7 @@ fn invalid(reason: impl Into<String>) -> Error {
     Error::InvalidParams(reason.into())
 }
 fn io(e: std::io::Error) -> Error {
-    Error::Internal(format!("recovery file: {e}"))
+    Error::Internal(format!("upgrade file: {e}"))
 }
 
 fn checksum(path: &Path) -> Result<String> {
@@ -63,7 +63,7 @@ fn copy_database(input: &Connection, dest: &Path) -> Result<()> {
     if !matches!(step, rusqlite::backup::StepResult::Done) {
         return Err(Error::Conflict("source busy during backup".into()));
     }
-    // A self-contained file, including every committed WAL frame.
+    // Self-contained file with every committed WAL frame folded in.
     output.pragma_update(None, "journal_mode", "DELETE")?;
     drop(output);
     fs::OpenOptions::new()
@@ -311,21 +311,31 @@ pub(crate) fn convert(snapshot: &Path) -> Result<(Db, Value)> {
         }
         verify(&out)
     })?;
-    let report = json!({"source_schema":version,"drafts":count(&raw,"selection")?,"postings":count(&raw,"job")?,"presets":presets,
- "revisions":if version=="5"{0}else{count(&raw,"library_revision")?},"settings":settings,"fractional_page_targets":fractional,"aliases":aliases,
- "entries":count(source,"entry")?,"bullets":count(source,"bullet")?,"links":count(source,"entity_link")?,"id_map":mapping,
- "reset":["drafts","postings","confirmations","presets","settings","history","receipts"],"default_template_id":"professional"});
+    let report = json!({
+        "source_schema": version,
+        "drafts": count(&raw, "selection")?,
+        "postings": count(&raw, "job")?,
+        "presets": presets,
+        "revisions": if version == "5" { 0 } else { count(&raw, "library_revision")? },
+        "settings": settings,
+        "fractional_page_targets": fractional,
+        "aliases": aliases,
+        "entries": count(source, "entry")?,
+        "bullets": count(source, "bullet")?,
+        "links": count(source, "entity_link")?,
+        "id_map": mapping,
+        "reset": ["drafts", "postings", "confirmations", "presets", "settings", "history", "receipts"],
+        "default_template_id": "professional",
+    });
     Ok((out, report))
 }
 
-mod reader;
 mod restore;
-pub use reader::retain_reader;
 pub use restore::Restore;
 
 fn private_dir(parent: &Path) -> Result<tempfile::TempDir> {
     let mut builder = tempfile::Builder::new();
-    builder.prefix(".ablebase-recovery-");
+    builder.prefix(".ablebase-upgrade-");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -367,13 +377,13 @@ fn accepted(confirm: bool, id: Option<&str>, actual: &str) -> Result<()> {
 fn check_space(available: u64, needed: u64) -> Result<()> {
     if available < needed {
         return Err(Error::Conflict(format!(
-            "insufficient disk space for recovery and staging ({needed} bytes required)"
+            "insufficient disk space for upgrade ({needed} bytes required)"
         )));
     }
     Ok(())
 }
 
-fn published(path: &Path, hash: &str, source_hash: &str) -> Result<Connection> {
+fn verify_published(path: &Path, hash: &str, source_hash: &str) -> Result<Connection> {
     let guard = reserve(path)?;
     let db = Db::read_current(path)?;
     let marker: String = db.conn().query_row(
@@ -384,7 +394,7 @@ fn published(path: &Path, hash: &str, source_hash: &str) -> Result<Connection> {
     let mode: String = guard.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
     if mode != "delete" || marker != source_hash || checksum(path)? != hash {
         return Err(Error::Conflict(
-            "published library changed. Use a fresh destination".into(),
+            "upgraded library failed verification. Use a fresh destination".into(),
         ));
     }
     verify(&db)?;
@@ -397,8 +407,6 @@ fn published(path: &Path, hash: &str, source_hash: &str) -> Result<Connection> {
 #[serde(deny_unknown_fields)]
 pub struct Upgrade {
     destination: Option<PathBuf>,
-    recovery_dir: Option<PathBuf>,
-    reader: Option<PathBuf>,
     preview_id: Option<String>,
     #[serde(default)]
     confirm: bool,
@@ -413,9 +421,6 @@ impl Upgrade {
         if let Some(dest) = crate::HostState::converted_to(&source) {
             Db::read_current(&dest)?.resume_list()?;
             return Ok(json!({"status":"already_activated","source":source,"destination":dest}));
-        }
-        if self.recovery_dir.is_some() && (self.destination.is_none() || self.reader.is_some()) {
-            return Err(invalid("resume requires destination and recovery_dir only"));
         }
         let destination = absolute(&self.destination.unwrap_or_else(|| {
             source.with_file_name(format!(
@@ -433,16 +438,7 @@ impl Upgrade {
         let parent = destination
             .parent()
             .ok_or_else(|| invalid("missing parent"))?;
-        let resume = self.recovery_dir.as_deref().map(absolute).transpose()?;
-        if resume.is_none() {
-            unused(&destination)?
-        }
-        let reader = match &resume {
-            Some(dir) => dir
-                .join("reader")
-                .join(reader::retained().file_name().unwrap()),
-            None => absolute(&self.reader.unwrap_or_else(reader::retained))?,
-        };
+        unused(&destination)?;
         let _source_guard = self.confirm.then(|| reserve(&source)).transpose()?;
         let size = fs::metadata(&source).map_err(io)?.len();
         check_space(fs2::available_space(parent).map_err(io)?, size)?;
@@ -450,15 +446,12 @@ impl Upgrade {
         let file = work.path().join("source.db");
         snapshot(&source, &file)?;
         let source_hash = checksum(&file)?;
-        let token = fingerprint(&json!([source, destination, reader, resume, source_hash]));
+        let token = fingerprint(&json!([source, destination, source_hash]));
         accepted(self.confirm, self.preview_id.as_deref(), &token)?;
         let (db, mut report) = convert(&file)?;
         report["source"] = json!(source);
         report["source_sha256"] = json!(source_hash);
         report["destination"] = json!(destination);
-        report["reader"] = json!(reader);
-        report["reader_available"] = json!(reader.is_file());
-        report["reader_files"] = reader::manifest();
         let ranking = crate::embed::status();
         if ranking.enabled && !ranking.cached {
             report["warning"] = json!("Ranking model unavailable. Using lexical matching.")
@@ -468,96 +461,29 @@ impl Upgrade {
         report["ABLEBASE_DB"] = json!(std::env::var_os("ABLEBASE_DB"));
         report["preview_id"] = json!(token);
         report["status"] = json!("preview");
-        let previous = if let Some(dir) = &resume {
-            let manifest: Value =
-                serde_json::from_slice(&fs::read(dir.join("manifest.json")).map_err(io)?)?;
-            if manifest["source"] != report["source"]
-                || manifest["destination"] != report["destination"]
-                || manifest["source_sha256"] != source_hash
-                || checksum(&dir.join("source.db"))? != source_hash
-                || manifest["reader_files"] != reader::manifest()
-            {
-                return Err(Error::Conflict(
-                    "source or recovery kit changed. Use a fresh destination".into(),
-                ));
-            }
-            let hash = manifest["destination_sha256"]
-                .as_str()
-                .ok_or_else(|| invalid("missing destination checksum"))?;
-            let guard = published(&destination, hash, &source_hash)?;
-            report["recovery_dir"] = json!(dir);
-            report["id_map"] = manifest["id_map"].clone();
-            report["destination_sha256"] = json!(hash);
-            Some(guard)
-        } else {
-            None
-        };
         if !self.confirm {
-            if previous.is_none() {
-                report.as_object_mut().unwrap().remove("id_map");
-            }
+            report.as_object_mut().unwrap().remove("id_map");
             return Ok(report);
         }
-        let reader_size = fs::metadata(&reader)
-            .map_err(|_| invalid("select the previous v0.2.2 CLI and its adjacent runtime"))?
-            .len();
         check_space(
             fs2::available_space(parent).map_err(io)?,
-            fs::metadata(&file)
-                .map_err(io)?
-                .len()
-                .saturating_mul(2)
-                .saturating_add(reader_size),
+            fs::metadata(&file).map_err(io)?.len().saturating_mul(2),
         )?;
-        let retained = reader::exercise(&reader, &file, work.path())?;
-        if checksum(&file)? != source_hash {
-            return Err(invalid("snapshot changed during verification"));
-        }
-        let _destination_guard = if let Some(guard) = previous {
-            guard
-        } else {
-            db.conn().execute(
-                "INSERT INTO meta VALUES ('conversion_source',?1)",
-                [&source_hash],
-            )?;
-            let stage = tempfile::NamedTempFile::new_in(parent).map_err(io)?;
-            copy_database(db.conn(), stage.path())?;
-            let hash = checksum(stage.path())?;
-            drop(published(stage.path(), &hash, &source_hash)?);
-            report["reader"] = json!(retained);
-            report["recovery_dir"] = json!(work.path());
-            report["destination_sha256"] = json!(hash);
-            report["status"] = json!("verified");
-            for (name,bytes) in [
-      ("manifest.json",serde_json::to_vec_pretty(&report)?),
-      ("RECOVERY.md",b"Close Ablebase and all writers. Keep both libraries and this folder private. Verify SHA-256 checksums against manifest.json. Copy source.db to a fresh writable location. Run the included reader with --db pointing to that COPY and selection list. Never open the protected snapshot directly. New edits do not synchronize. To finish interrupted activation, preview library.upgrade on the unchanged original with destination and recovery_dir from the manifest, then confirm that preview.".to_vec())
-    ]{
-       let path=work.path().join(name);
-       fs::write(&path,bytes).map_err(io)?;
-       fs::OpenOptions::new().write(true).open(path).map_err(io)?.sync_all().map_err(io)?;
-    }
-            unused(&destination)?;
-            let dir = work.keep();
-            stage.persist_noclobber(&destination).map_err(|e| {
-                Error::Conflict(format!(
-                    "publish failed: {e}. Recovery kit at {}",
-                    dir.display()
-                ))
-            })?;
-            published(&destination, &hash, &source_hash).map_err(|e| {
-                Error::Conflict(format!(
-                    "verification failed: {e}. Recovery kit at {}",
-                    dir.display()
-                ))
-            })?
-        };
-        crate::HostState::activate(&source, &destination).map_err(|e| {
-            Error::Conflict(format!(
-                "activation pending at {} with recovery_dir {}: {e}",
-                destination.display(),
-                report["recovery_dir"]
-            ))
-        })?;
+        db.conn().execute(
+            "INSERT INTO meta VALUES ('conversion_source',?1)",
+            [&source_hash],
+        )?;
+        let stage = tempfile::NamedTempFile::new_in(parent).map_err(io)?;
+        copy_database(db.conn(), stage.path())?;
+        let hash = checksum(stage.path())?;
+        drop(verify_published(stage.path(), &hash, &source_hash)?);
+        unused(&destination)?;
+        stage
+            .persist_noclobber(&destination)
+            .map_err(|e| Error::Conflict(format!("publish failed: {e}")))?;
+        let _destination_guard = verify_published(&destination, &hash, &source_hash)?;
+        crate::HostState::activate(&source, &destination)?;
+        report["destination_sha256"] = json!(hash);
         report["status"] = json!("activated");
         Ok(report)
     }
@@ -566,6 +492,7 @@ impl Upgrade {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn conversion_switch_is_recoverable() {
         for journal in ["DELETE", "WAL"] {
@@ -632,13 +559,90 @@ mod tests {
         let missing = root.path().join("missing.db");
         let err = Upgrade {
             destination: Some(root.path().join("out.db")),
-            recovery_dir: None,
-            reader: None,
             preview_id: None,
             confirm: false,
         }
         .run(&missing, true);
         assert!(err.is_err());
         assert!(!root.path().join("out.db").exists());
+    }
+
+    #[test]
+    fn upgrade_copies_evidence_and_preserves_original() {
+        struct EnvGuard {
+            prev: Vec<(&'static str, Option<std::ffi::OsString>)>,
+        }
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                for (k, v) in self.prev.drain(..) {
+                    match v {
+                        Some(val) => std::env::set_var(k, val),
+                        None => std::env::remove_var(k),
+                    }
+                }
+            }
+        }
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let _env = EnvGuard {
+            prev: ["LOCALAPPDATA", "XDG_DATA_HOME"]
+                .into_iter()
+                .map(|k| (k, std::env::var_os(k)))
+                .collect(),
+        };
+        std::env::set_var("LOCALAPPDATA", root.path());
+        std::env::set_var("XDG_DATA_HOME", root.path());
+
+        let source = root.path().join("legacy.db");
+        let dest = root.path().join("legacy-v10.db");
+        let conn = Connection::open(&source).unwrap();
+        conn.execute_batch(include_str!("../migrations/001_init.sql"))
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO skill(id,name,created_at,updated_at) VALUES('skills/rust','Rust','','');
+             INSERT INTO job(id,created_at,updated_at) VALUES('job/demo','','');
+             INSERT INTO selection(id,job_id,included_json,presentation_json,created_at,updated_at)
+             VALUES('draft','job/demo','{}','{}','','');",
+        )
+        .unwrap();
+        drop(conn);
+        let before = fs::read(&source).unwrap();
+        let preview = Upgrade {
+            destination: None,
+            preview_id: None,
+            confirm: false,
+        }
+        .run(&source, true)
+        .unwrap();
+        assert_eq!(preview["status"], "preview");
+        assert_eq!(preview["destination"], json!(dest));
+        assert!(!dest.exists());
+        let id = preview["preview_id"].as_str().unwrap().to_string();
+        let activated = Upgrade {
+            destination: Some(dest.clone()),
+            preview_id: Some(id.clone()),
+            confirm: true,
+        }
+        .run(&source, true)
+        .unwrap();
+        assert_eq!(activated["status"], "activated");
+        assert_eq!(fs::read(&source).unwrap(), before);
+        assert_eq!(
+            Db::read_current(&dest)
+                .unwrap()
+                .get_skill("skills/rust")
+                .unwrap()
+                .name,
+            "Rust"
+        );
+        let again = Upgrade {
+            destination: Some(dest),
+            preview_id: Some(id),
+            confirm: true,
+        }
+        .run(&source, true)
+        .unwrap();
+        assert_eq!(again["status"], "already_activated");
     }
 }

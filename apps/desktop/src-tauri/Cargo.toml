@@ -26,6 +26,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
+open = { version = "5.4.5", features = ["shellexecute-on-windows"] }
+sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 libloading = "0.9"

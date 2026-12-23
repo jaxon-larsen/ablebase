@@ -4,7 +4,7 @@ Desktop, flags and JSON call the same [dispatcher](../crates/ablebase-build/src/
 
 ## Quick start (API 3)
 
-API 3 rejects requests from v0.2.2 and earlier. Use `library.info` to inspect an older library (schemas 5–9) read-only, and `library.upgrade` to convert evidence side-by-side into a new schema 10 database while keeping the original and a verified v0.2.2 reader with runtime intact.
+API 3 rejects requests from v0.2.2 and earlier. Use `library.info` to inspect an older library (schemas 5–9) read-only, and `library.upgrade` to copy validated evidence side-by-side into a new schema 10 database while keeping the original intact.
 
 Send one request per invocation of `ablebase --db <path> json`. These requests create a fresh library, inspect its version and save a full backup. Use an unused database path for creation.
 
@@ -63,11 +63,13 @@ Run one JSON request at a time through `ablebase --db <path> json`. Use a synthe
 
 The last example deliberately confirms no skills. To select specific matches, supply their `skill_id` values instead. To accept all unambiguous proposals, use `accept_matches: true` alone. A posting requires exactly one confirmation method for score and build. Omit both the posting and confirmation for general ranking. A posting can be a string, an object with `text`, or an object with `path` pointing to UTF-8 text or a JSON file with `text` or `jd_text`.
 
+The `resume.match` response includes a `skills` map keyed by eligible library skill ID. Each value has `name`, `aliases`, `category`, `linked`, `possible_duplicates` (other IDs) and `general_score`. Shared normalized names or aliases are advisory. General scores allow sorting additional choices without expanding the confirmed set.
+
 Match and score are read-only. Build returns a new `resume_id`, revision 1 and a `report` with ranking, selection, warnings and omitted required skills. PDF builds measure the actual template and report page count, fill ratio and trimmed source IDs. Zero pages means unlimited. Strict fit requires a positive whole PDF target and saves nothing on overflow. Set `format` to `docx` to leave pagination to Word. Use `resume.preview` or `resume.export` with the returned ID to inspect or write the saved copy.
 
 ### Templates and limits in API 3
 
-Use `template.list` and `template.sections` with empty params to discover templates and section choices. Use `template.get` with `template_id` for one design. Both create and build accept an ordered `sections` override. An empty array removes all sections. A title can be changed independently of the source kinds.
+Use `template.list` and `template.sections` with empty params to discover templates and section choices. Use `template.get` with `template_id` for one design. Use `template.preview` with the same ID (CLI `template preview --template-id professional`) for a first-page `svg` and sample `document_map` rendered with fictional text. Both create and build accept an ordered `sections` override. An empty array removes all sections. A title can be changed independently of the source kinds. Set `linked_only: true` on a section accepting skills to require a link to evidence for automatic selection. It defaults to false.
 
 ```jsonl
 {"schema_version":3,"command":"resume.build","params":{"page_target":0,"sections":[{"title":"Leadership","sources":["experience"],"tags":["lead"],"max_entries":2,"per_entry":3},{"title":"Other work","sources":["experience"],"max_bullets":4},{"title":"Skills","sources":["skill"],"skill_target":4,"max_entries":6,"max_skills_per_heading":3},{"title":"Coursework","sources":["class"],"min_course_number":300}]}}
@@ -98,6 +100,10 @@ For a new generated draft, replace the placeholders below with the returned IDs.
 | `duplicate_placement`, `remove_placement`, `move_placement` | Supply `placement_id`. Duplicates have independent child IDs. Moves take an `index` and optionally a destination `section_id` or `parent_id`. A sourced bullet can move under another placement of its original employer or entry. To attribute wording elsewhere, explicitly add a local bullet and remove the old placement. |
 | `add_evidence`, `set_selection` | Read `resume.evidence` with `resume_id` and optional `section_id` for candidates, reasons, variants and `selected_ids`. Add one `source_id` to a section or set its `source_ids` array. Explicit choices keep their placement IDs and wording and are protected during refit. An empty array clears that section's evidence selection. Choose a specific parent placement with `parent_id` for a repeated role. |
 | `use_library`, `select_variant` | Copy a current `field` into one placement, including `links.url` or a profile field on `profile`. Select alternative bullet wording with `placement_id` and `variant_id`. Null selects primary wording. |
+
+**Preview.** Each page in `resume.preview` has a corresponding array in `edit_regions`. Rectangles carry the document map `id` and page-relative `x`, `y`, `width` and `height` from the top left, as fractions of the page. A wrapped line can have multiple rectangles.
+
+**Draft design.** For `set_style`, take `document.style` from `resume.get` and send the complete object with your changes. `paper_size` accepts `us-letter` (default) or `a4`. `show_gpa` defaults to true and `show_project_type` to false. Both control display of the saved fields across preview, PDF and Word. `name` labels the design. Sizes, margins, spacing and indent use points. Save a template to reuse the design. Each draft keeps its own fields and visibility choices.
 
 **Review.** Preview, review and export return `warnings`, `warning_count` and separate `differences`. A deliberate wording change stays out of the warning count. Acknowledge only issues offering `acknowledge` in `allowed_actions`. One stale, foreign or ineligible ID rejects the entire batch. A new comparison reopens the issue. Overflow, missing required skills and failed link checks cannot be dismissed. Set `check_links: true` to request HTTP checks on visible links. Export uses saved wording even if a source has disappeared.
 
@@ -157,7 +163,7 @@ Replace the entire v2 envelope. There is no compatibility mode. Store the return
 | `review.get`, `validate`, link checks | `resume review`, optionally `--check-links`, then `resume acknowledge` | Inspect `warnings` and `differences`. Send eligible `issue_ids` with the current revision. |
 | `history.undo/redo/exports`, `render` | `resume undo/redo/exports`, `resume export --resume-id ID --format pdf --path draft.pdf` | Undo and redo advance the revision. Verify the receipt's `revision` and `sha256` against the published file. |
 | `site.export` and attachments | `portfolio export --path portfolio.json` and separate `resume export` calls | Returns `path`, `entity_count` and `has_profile`. |
-| Library import, restore, repair and upgrade | `library backup --path archive.zip`, `library upgrade --destination new.db [--reader path]`, `library restore --path archive.zip --mode merge\|replace`, `library retain-reader --reader path` | Preview first, then repeat with `--preview-id ID --confirm`. Replacement saves a verified backup before overwriting. Side-by-side conversion keeps the original and a verified v0.2.2 reader with runtime intact. |
+| Library import, restore and upgrade | `library backup --path archive.zip`, `library upgrade [--destination new.db]`, `library restore --path archive.zip --mode merge\|replace` | Preview first, then repeat with `--preview-id ID --confirm`. Replacement saves a verified backup before overwriting. Side-by-side upgrade leaves the original untouched. |
 
 ### Library settings and site export
 

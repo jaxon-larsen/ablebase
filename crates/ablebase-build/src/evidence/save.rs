@@ -98,6 +98,7 @@ impl Save {
             let dest = match (kind, key.as_str()) {
                 ("project" | "class" | "award" | "certification", "title") => "name",
                 ("education", "title") => "institution",
+                ("education", "gpa") | ("project", "project_type") => key,
                 ("bullet", "text") => "text",
                 ("skill", "name") => "name",
                 (

@@ -400,7 +400,7 @@ pub(crate) fn preview_resume(
     check_links: bool,
 ) -> Result<Value> {
     let view = ResolvedDocument::resolve(&resume.document)?;
-    let pdf = view.pdf()?;
+    let preview = view.preview()?;
     let mut result = serde_json::to_value(&view)?;
     result["printed"] = view.printed();
     result["omitted_required_skills"] =
@@ -411,15 +411,16 @@ pub(crate) fn preview_resume(
         sources,
         resume,
         &view,
-        pdf.page_count,
+        preview.page_count,
         check_links,
         &mut result,
     )?;
     result["label"] = json!(resume.label);
     result["document"] = json!(resume.document);
-    result["svg"] = json!(pdf.svg);
-    result["page_count"] = json!(pdf.page_count);
-    result["overflow_pages"] = json!(pdf.overflow_pages);
+    result["svg"] = json!(preview.svg);
+    result["edit_regions"] = json!(preview.edit_regions);
+    result["page_count"] = json!(preview.page_count);
+    result["overflow_pages"] = json!(preview.overflow_pages);
     Ok(result)
 }
 

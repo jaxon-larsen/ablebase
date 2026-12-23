@@ -1,4 +1,4 @@
-// Check local inline Markdown links in the working tree, including new guides.
+// Check local inline Markdown links and API command contract parity.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -47,3 +47,41 @@ for (const { file, lines } of docs.values()) {
   }
 }
 console.log(`Checked ${count} local links in ${docs.size} Markdown files`);
+
+function compareCommands(label, actual, expected) {
+  const missing = [...expected].filter(c => !actual.has(c)).sort();
+  const unexpected = [...actual].filter(c => !expected.has(c)).sort();
+  if (missing.length || unexpected.length) {
+    if (missing.length) console.error(`${label} missing commands: ${missing.join(', ')}`);
+    if (unexpected.length) console.error(`${label} unexpected commands: ${unexpected.join(', ')}`);
+    process.exitCode = 1;
+  }
+}
+
+const dispatchSrc = readFileSync('crates/ablebase-build/src/dispatch.rs', 'utf8');
+const dispatchEnum = dispatchSrc.match(/enum ApiCommand \{([\s\S]*?)\n\}/)?.[1] ?? '';
+const dispatcherCommands = new Set(
+  [...dispatchEnum.matchAll(/#\[serde\(rename = "([^"]+)"\)\]/g)].map(m => m[1]),
+);
+if (dispatcherCommands.size === 0) {
+  console.error('Could not parse ApiCommand variants from crates/ablebase-build/src/dispatch.rs');
+  process.exitCode = 1;
+}
+
+const cliSrc = readFileSync('crates/ablebase-cli/src/main.rs', 'utf8');
+const helpBlock = cliSrc.match(/long_about = r#"Example:[^\n]*\n\n([^"]+)"#/)?.[1] ?? '';
+const helpCommands = new Set(helpBlock.trim().split(/\s+/).filter(Boolean));
+compareCommands('CLI json help', helpCommands, dispatcherCommands);
+
+const contractSrc = readFileSync('docs/architecture-cutover.md', 'utf8');
+const contractSection = contractSrc.match(/### CLI and JSON contract[\s\S]*?(\| Command group \|[\s\S]*?)\r?\n\r?\n/)?.[1] ?? '';
+const docCommands = new Set();
+for (const line of contractSection.split(/\r?\n/).slice(2)) {
+  const cols = line.split('|').map(s => s.trim());
+  if (cols.length < 3) continue;
+  const group = cols[1].replaceAll('`', '');
+  const ops = [...cols[2].matchAll(/`([^`]+)`/g)].map(m => m[1]);
+  for (const op of ops) docCommands.add(`${group}.${op}`);
+}
+compareCommands('docs/architecture-cutover.md command table', docCommands, dispatcherCommands);
+console.log(`Checked ${dispatcherCommands.size} API commands across dispatcher, CLI help, and contract table`);

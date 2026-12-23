@@ -53,8 +53,12 @@ pub(crate) fn evidence(path: &Path, id: &str, section: Option<&str>) -> Result<V
             Some("excluded_source")
         } else if targets.is_empty() {
             Some("no_matching_section")
-        } else if !targets.iter().any(|s| s.course_allowed(&record.id, &rules)) {
-            Some("min_course_number")
+        } else if !targets.iter().any(|s| s.allowed(&record, &rules)) {
+            Some(if record.preset == "skill" {
+                "unlinked_skill"
+            } else {
+                "min_course_number"
+            })
         } else if record.preset == "skill"
             && doc
                 .confirmed_skills
@@ -67,7 +71,7 @@ pub(crate) fn evidence(path: &Path, id: &str, section: Option<&str>) -> Result<V
         };
         let ids: Vec<_> = targets
             .iter()
-            .filter(|s| s.course_allowed(&record.id, &rules))
+            .filter(|s| s.allowed(&record, &rules))
             .map(|s| &s.id)
             .collect();
         candidates.push(json!({"source_id":record.id,"kind":record.preset,"title":record.primary(),"eligible":reason.is_none(),"reason":reason,"section_ids":ids}));
@@ -240,7 +244,7 @@ impl Adjust {
                 }
                 result
             } else {
-                ablebase_optimize::apply_section_limits(doc);
+                ablebase_optimize::apply_section_limits(doc, &RuleContext::load(&db)?);
                 let mut ranked = Included::default();
                 for p in doc.visible() {
                     if let Some(id) = &p.source_id {

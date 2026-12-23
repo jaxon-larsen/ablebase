@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { open, save } from "@tauri-apps/plugin-dialog";
+  import { onMount } from "svelte";
+  import { save } from "@tauri-apps/plugin-dialog";
   import { atPath, type Info, type Conversion } from "$lib/api";
-  import { ask, changes } from "$lib/changes.svelte";
+  import { changes } from "$lib/changes.svelte";
 
   let {
     source,
@@ -12,40 +13,38 @@
     finish: (path: string, message: string) => Promise<void>;
     cancel: () => void;
   } = $props();
-  let destination = $state(""),
-    reader = $state(""),
-    recovery = $state(""),
-    error = $state("");
+
+  let destination = $state("");
+  let error = $state("");
+  let loading = $state(false);
   let preview = $state<Conversion>();
-  async function choose(kind: "destination" | "reader" | "recovery") {
-    const path =
-      kind === "destination"
-        ? await save({
-            defaultPath: "converted.db",
-            filters: [{ name: "SQLite", extensions: ["db"] }],
-          })
-        : await open({ directory: kind === "recovery", multiple: false });
+
+  const aliasItems = (list: unknown[] = []) =>
+    list.map((item) => {
+      if (item && typeof item === "object") {
+        const row = item as Record<string, unknown>;
+        return `${String(row.alias ?? "")} → ${String(row.target ?? row.skill_id ?? "")}`;
+      }
+      return String(item);
+    });
+
+  async function chooseDestination() {
+    const path = await save({
+      defaultPath: destination || undefined,
+      filters: [{ name: "SQLite library", extensions: ["db"] }],
+    });
     if (typeof path !== "string") return;
-    preview = undefined;
-    if (kind === "destination") destination = path;
-    if (kind === "reader") reader = path;
-    if (kind === "recovery") recovery = path;
+    destination = path;
+    await run(false);
   }
+
   async function run(apply = false) {
-    if (
-      apply &&
-      !(await ask(
-        "Keep the original and use the converted library as the active library?",
-      ))
-    )
-      return;
+    loading = !apply;
     changes.busy = true;
     error = "";
     try {
       const result = await atPath(source.db_path, "library.upgrade", {
         destination: destination || undefined,
-        reader: recovery ? undefined : reader || undefined,
-        recovery_dir: recovery || undefined,
         ...(apply ? { confirm: true, preview_id: preview?.preview_id } : {}),
       });
       if (result.status === "preview") {
@@ -55,126 +54,216 @@
         changes.busy = false;
         await finish(
           result.destination,
-          "Original kept at " +
-            source.db_path +
-            ". " +
-            (result.recovery_dir
-              ? "Recovery files at " + result.recovery_dir + ". "
-              : "") +
-            "Repoint explicit paths, including ABLEBASE_DB, before opening again.",
+          `Upgraded to ${result.destination}. Original kept at ${source.db_path}.`,
         );
       }
     } catch (e) {
       preview = undefined;
       error = String(e);
     } finally {
+      loading = false;
       changes.busy = false;
     }
   }
+
+  onMount(() => {
+    if (!source.converted_to) void run(false);
+  });
 </script>
 
-<fieldset class="panel stack" disabled={changes.busy}>
+<div class="panel upgrade-card stack">
   <h1>Upgrade library</h1>
-  <p>Schema {source.schema_version} · {source.db_path}</p>
+
   {#if source.converted_to}
     <p>
-      This library was converted to {source.converted_to}. Update any explicit
-      paths to open the new file.
+      This library was already upgraded. Update any scripts or shortcuts that
+      still point to the old file.
     </p>
-    <button class="primary" onclick={() => finish(source.converted_to!, "")}>
-      Open converted library
-    </button>
+    <p class="path muted" title={source.converted_to}>{source.converted_to}</p>
+    <div class="actions">
+      <button type="button" onclick={cancel}>Cancel</button>
+      <button
+        type="button"
+        class="primary"
+        onclick={() => finish(source.converted_to!, "")}
+      >
+        Open upgraded library
+      </button>
+    </div>
   {:else}
     <p>
-      Close other clients first. Your evidence goes into a new file. Drafts,
-      postings, confirmations, presets, settings and histories stay in the
-      original. The new library starts with Professional.
+      Ablebase will copy your entries, bullets, links, and matching skill
+      aliases into a new file. Your original file stays untouched with its old
+      drafts and history.
     </p>
-    <label>
-      Destination<input
-        placeholder="Suggest an unused path on preview"
-        bind:value={destination}
-        oninput={() => (preview = undefined)}
-      />
-    </label>
-    <div class="row">
-      <button onclick={() => choose("destination")}>Choose new file…</button>
-    </div>
-    {#if !recovery}
-      <label>
-        Previous CLI<input
-          placeholder="Use retained v0.2.2 if available"
-          bind:value={reader}
-          oninput={() => (preview = undefined)}
-        />
-      </label>
-      <div class="row">
-        <button onclick={() => choose("reader")}>Select reader…</button><small>
-          Keep the verified v0.2.2 runtime beside it.
-        </small>
+
+    <fieldset class="stack" disabled={changes.busy}>
+      {#if preview}
+        <div class="summary" role="status">
+          <div>
+            <strong>Copied</strong>
+            <span class="muted">
+              {preview.entries} entries · {preview.bullets} bullets · {preview.links}
+              links{#if preview.aliases.transferred.length}
+                · {preview.aliases.transferred.length} aliases
+              {/if}
+            </span>
+          </div>
+          <div>
+            <strong>Left in original</strong>
+            <span class="muted">
+              {preview.drafts} drafts · {preview.postings} postings · {preview.presets}
+              presets · {preview.revisions} history items
+            </span>
+          </div>
+        </div>
+
+        <div class="dest-row">
+          <div>
+            <strong>New file</strong>
+            <p class="path muted" title={destination}>{destination}</p>
+          </div>
+          <button type="button" onclick={chooseDestination}>Change…</button>
+        </div>
+
+        {#if preview.warning}
+          <p class="warn">{preview.warning}</p>
+        {/if}
+        {#if preview.ABLEBASE_DB}
+          <p class="warn">
+            <code>ABLEBASE_DB</code> is set to <code>{preview.ABLEBASE_DB}</code>
+            and will keep selecting that path until updated.
+          </p>
+        {/if}
+
+        {#if preview.aliases.transferred.length || preview.aliases.duplicates.length || preview.aliases.conflicts.length || preview.aliases.unmatched.length}
+          <details>
+            <summary>
+              Aliases ({preview.aliases.transferred.length} copied,
+              {preview.aliases.unmatched.length} unmatched{#if preview.aliases.conflicts.length},
+                {preview.aliases.conflicts.length} conflicts
+              {/if})
+            </summary>
+            <div class="stack alias-groups">
+              {#if preview.aliases.transferred.length}
+                <div>
+                  <strong>Copied</strong>
+                  <ul>
+                    {#each aliasItems(preview.aliases.transferred) as row}
+                      <li>{row}</li>
+                    {/each}
+                  </ul>
+                </div>
+              {/if}
+              {#if preview.aliases.conflicts.length}
+                <div>
+                  <strong>Conflicts (skipped)</strong>
+                  <ul>
+                    {#each aliasItems(preview.aliases.conflicts) as row}
+                      <li>{row}</li>
+                    {/each}
+                  </ul>
+                </div>
+              {/if}
+              {#if preview.aliases.unmatched.length}
+                <div>
+                  <strong>Unmatched (skipped)</strong>
+                  <ul>
+                    {#each aliasItems(preview.aliases.unmatched) as row}
+                      <li>{row}</li>
+                    {/each}
+                  </ul>
+                </div>
+              {/if}
+              {#if preview.aliases.duplicates.length}
+                <div>
+                  <strong>Already present</strong>
+                  <ul>
+                    {#each aliasItems(preview.aliases.duplicates) as row}
+                      <li>{row}</li>
+                    {/each}
+                  </ul>
+                </div>
+              {/if}
+            </div>
+          </details>
+        {/if}
+      {:else if loading}
+        <p class="muted" role="status">Checking library…</p>
+      {/if}
+
+      {#if error}
+        <p role="alert" class="err">{error}</p>
+      {/if}
+
+      <div class="actions">
+        <button type="button" onclick={cancel}>Cancel</button>
+        {#if preview}
+          <button type="button" class="primary" onclick={() => run(true)}>
+            Upgrade
+          </button>
+        {:else if !loading}
+          <button type="button" class="primary" onclick={() => run(false)}>
+            Retry
+          </button>
+        {/if}
       </div>
-    {/if}
-    <details open={!!recovery}>
-      <summary>Finish an interrupted activation</summary>
-      <p>
-        Enter the published destination above and choose the recovery folder
-        containing manifest.json.
-      </p>
-      <label>
-        Recovery folder<input
-          bind:value={recovery}
-          oninput={() => (preview = undefined)}
-        />
-      </label>
-      <button onclick={() => choose("recovery")}>Choose folder…</button>
-    </details>
-    {#if preview}
-      <p role="status">
-        {preview.entries} entries, {preview.bullets} bullets and {preview.links} links
-        will carry over.
-      </p>
-      <p>
-        Left behind · {preview.drafts} drafts, {preview.postings} postings, {preview.presets}
-        presets and {preview.revisions} revisions.
-      </p>
-      <p>
-        Aliases · {preview.aliases.transferred.length} transferred, {preview
-          .aliases.duplicates.length} duplicates, {preview.aliases.conflicts
-          .length} conflicts and {preview.aliases.unmatched.length} unmatched.
-      </p>
-      {#if preview.warning}<p>{preview.warning}</p>{/if}
-      {#if preview.ABLEBASE_DB}<p>
-          ABLEBASE_DB will still select {preview.ABLEBASE_DB}.
-        </p>{/if}
-      <details>
-        <summary>Aliases, previous settings and verification details</summary>
-        <pre>{JSON.stringify(preview, null, 2)}</pre>
-      </details>
-      {#if !preview.reader_available}<p class="err">
-          Choose the previous CLI to continue.
-        </p>{/if}
-    {/if}
-    <div class="row">
-      <button class="primary" onclick={() => run()}>Preview upgrade</button>
-      {#if preview?.reader_available}<button onclick={() => run(true)}>
-          {recovery ? "Finish activation" : "Convert and activate"}
-        </button>{/if}
-    </div>
+    </fieldset>
   {/if}
-  {#if error}<p role="alert" class="err">{error}</p>{/if}
-  <div><button onclick={cancel}>Cancel</button></div>
-</fieldset>
+</div>
 
 <style>
-  fieldset {
-    min-width: 0;
-    max-width: 48rem;
-    margin: auto;
+  .upgrade-card {
+    max-width: 36rem;
+    margin: 2rem auto;
+    padding: 1.5rem;
+    box-shadow: 0 2px 10px rgba(28, 36, 33, 0.05);
+  }
+  .path {
+    font-size: 0.88rem;
     overflow-wrap: anywhere;
   }
-  pre {
-    white-space: pre-wrap;
-    max-height: 18rem;
-    overflow: auto;
+  .summary {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+    gap: 0.75rem;
+    padding: 0.85rem 1rem;
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+  }
+  .summary div,
+  .dest-row div {
+    display: grid;
+    gap: 0.15rem;
+    min-width: 0;
+  }
+  .summary strong,
+  .dest-row strong {
+    font-size: 0.9rem;
+  }
+  .summary span {
+    font-size: 0.88rem;
+  }
+  .dest-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.65rem 0.85rem;
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+  }
+  .alias-groups ul {
+    margin: 0.25rem 0 0;
+    padding-left: 1.2rem;
+    font-size: 0.9rem;
+  }
+  .actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.6rem;
+    padding-top: 0.25rem;
   }
 </style>

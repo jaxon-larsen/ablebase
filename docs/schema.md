@@ -4,7 +4,7 @@ A library is a SQLite file. Edit it through the [CLI and JSON API](cli.md). Dire
 
 ## Schema 10 and upgrades
 
-Ablebase 0.3.0 creates SQLite schema 10 libraries, accepts [JSON API 3](cli.md#quick-start-api-3) and writes backup format 3 ZIPs. Desktop reports an older database and opens the side-by-side upgrade flow while keeping Open and New available. The CLI inspects schemas 5–9 read-only (`library.info`) and converts evidence into a new file (`library.upgrade`) after reserving SQLite write exclusion and verifying a recovery snapshot with the pinned v0.2.2 reader. Profile and placement links are stored as label-to-target maps. Export receipts identify the saved revision and hash the published bytes.
+Ablebase creates SQLite schema 10 libraries, accepts [JSON API 3](cli.md#quick-start-api-3) and writes backup format 3 ZIPs. Desktop reports an older database and opens a one-click side-by-side upgrade confirmation while keeping Open and New available. The CLI inspects schemas 5–9 read-only (`library.info`) and copies validated evidence into a new file (`library.upgrade`) after reserving SQLite write exclusion and snapshotting committed WAL data, leaving the original untouched. Profile and placement links are stored as label-to-target maps. Export receipts identify the saved revision and hash the published bytes.
 
 ## Tables
 

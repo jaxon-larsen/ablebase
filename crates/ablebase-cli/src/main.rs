@@ -26,7 +26,7 @@ enum Commands {
     #[command(
         long_about = r#"Example: {"schema_version":3,"command":"library.info","params":{}}
 
-library.info library.create library.upgrade library.retain_reader library.restore library.backup entry.create entry.update entry.get entry.list entry.delete entry.link entry.unlink resume.save_evidence resume.match resume.score resume.build library.settings template.list template.get template.save template.delete template.sections resume.create resume.refill resume.refit resume.evidence resume.edit resume.review resume.acknowledge resume.preview resume.export resume.undo resume.redo resume.list resume.exports resume.delete resume.duplicate resume.get library.open library.revisions library.revert portfolio.export embed.status embed.enable embed.disable embed.delete embed.preflight"#
+library.info library.create library.upgrade library.restore library.backup entry.create entry.update entry.get entry.list entry.delete entry.link entry.unlink resume.save_evidence resume.match resume.score resume.build library.settings template.list template.get template.preview template.save template.delete template.sections resume.create resume.refill resume.refit resume.evidence resume.edit resume.review resume.acknowledge resume.preview resume.export resume.undo resume.redo resume.list resume.exports resume.delete resume.duplicate resume.get library.open library.revisions library.revert portfolio.export embed.status embed.enable embed.disable embed.delete embed.preflight"#
     )]
     Json,
     /// Check for or install a CLI release
@@ -38,11 +38,11 @@ library.info library.create library.upgrade library.retain_reader library.restor
         #[arg(long)]
         json: bool,
     },
-    /// create, info, open, upgrade, retain-reader, restore, settings, backup, revisions, revert
+    /// create, info, open, upgrade, restore, settings, backup, revisions, revert
     Library(Operation),
     /// create, update, get, list, delete, link, unlink
     Entry(Operation),
-    /// list, get, sections, save, delete
+    /// list, get, preview, sections, save, delete
     Template(Operation),
     /// create, match, score, build, list, get, duplicate, delete, evidence, edit, save-evidence, undo, redo, refill, refit, preview, review, acknowledge, export, exports
     Resume(Operation),
@@ -88,10 +88,6 @@ struct Operation {
     path: Option<PathBuf>,
     #[arg(long)]
     destination: Option<PathBuf>,
-    #[arg(long)]
-    reader: Option<PathBuf>,
-    #[arg(long)]
-    recovery_dir: Option<PathBuf>,
     #[arg(long)]
     preview_id: Option<String>,
     #[arg(long)]
@@ -157,8 +153,6 @@ impl Operation {
             text,
             path,
             destination,
-            reader,
-            recovery_dir,
             preview_id,
             mode,
             format,

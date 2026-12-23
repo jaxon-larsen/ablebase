@@ -4,18 +4,18 @@
   import {
     api,
     resumeUrl,
-    primary,
+    type MatchReview,
     type Summary,
     type Section,
     type Template,
-    type Entry,
   } from "$lib/api";
+  import TemplateGallery from "$lib/components/TemplateGallery.svelte";
+  import SkillReview from "$lib/components/SkillReview.svelte";
   import SectionForm from "$lib/components/SectionForm.svelte";
   import { changes } from "$lib/changes.svelte";
   let resumes = $state<Summary[]>([]),
     templates = $state<Template[]>([]),
-    choices = $state<Section[]>([]),
-    skills = $state<Entry[]>([]);
+    choices = $state<Section[]>([]);
   let label = $state("My résumé"),
     selected = $state(""),
     pages = $state(1),
@@ -27,8 +27,7 @@
     strict = $state(false);
   let reviewed = $state<string>(),
     confirmed = $state<string[]>([]),
-    reasons = $state<Record<string, string>>({}),
-    unmatched = $state<string[]>([]);
+    matches = $state<MatchReview>();
   function template(id: string) {
     const t = templates.find((x) => x.template_id === id);
     if (!t) return;
@@ -64,22 +63,13 @@
       templates = designs.templates;
       choices = options.sections;
       template(settings.default_template_id);
-      skills = (await api("entry.list", { kind: "skill" })).entries.filter(
-        (e) => !e.data.exclude,
-      );
     });
   });
   async function review() {
     const result = await api("resume.match", { posting });
     confirmed = result.matched.map((m) => m.skill_id);
     reviewed = posting;
-    unmatched = result.unmatched_jd_terms;
-    reasons = Object.fromEntries(
-      [...result.matched, ...result.unresolved].map((m) => [
-        m.skill_id,
-        m.reason + " · " + m.term + " · " + m.priority,
-      ]),
-    );
+    matches = result;
   }
   async function submit() {
     const common = {
@@ -159,6 +149,18 @@
           />
         </label>
       </div>
+      {#if templates.length}
+        <TemplateGallery
+          {templates}
+          {selected}
+          choose={(id) => {
+            if (id !== selected) {
+              template(id);
+              changes.dirty = true;
+            }
+          }}
+        />
+      {/if}
       {#if !manual}
         <label>
           Posting (optional)<textarea
@@ -177,22 +179,8 @@
           >
             Review matches
           </button>
-          {#if reviewed === posting}
-            <p>
-              {confirmed.length} skills selected. Building confirms this list, including
-              an empty list.
-            </p>
-            {#each skills as s}<label>
-                <input
-                  type="checkbox"
-                  value={s.id}
-                  bind:group={confirmed}
-                />{primary(s)}
-                <small class="muted">{reasons[s.id] ?? ""}</small>
-              </label>{/each}
-            {#if unmatched.length}<p class="muted">
-                Unmatched terms · {unmatched.join(", ")}
-              </p>{/if}
+          {#if reviewed === posting && matches}
+            {#key matches}<SkillReview review={matches} bind:confirmed />{/key}
           {/if}
         {/if}
         <label>

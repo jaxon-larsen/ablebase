@@ -2,19 +2,21 @@
 
 Start with an empty résumé or generate one from a local library. Edit it freely, save useful improvements back to the library and export the same content to PDF or Word. A saved résumé keeps its own wording when library facts change.
 
-**Upgrade impact.** Convert evidence into a new database. Keep the original intact and preserve one working previous CLI with its runtime. The new library starts without old drafts, postings, confirmations, presets, configuration or histories. Existing scripts must adopt the new API and update explicit database paths.
+**Upgrade impact.** Copy evidence into a new database and leave the original intact. The new library starts without old drafts, postings, confirmations, presets, configuration or histories. Existing scripts must adopt the new API and update explicit database paths.
 
 [Scope](#in-scope) · [Architecture](#implementation-design) · [API](#cli-and-json-contract) · [Client migration](#client-migration) · [Upgrade](#upgrade-and-recovery) · [Implementation order](#implementation-order) · [Deletion checklist](#deletion-checklist) · [Release checks](#release-decision)
 
 ## Implementation handoff
 
-**Steps 1–6 are implemented and versioned for `0.3.0`. Ready for Step 7 release verification and tagging.** Keep the original library, v0.2.2 executable and runtime together until the owner removes them. Start with [project instructions](../AGENTS.md), [principles](principles.md) and [implementation order](#implementation-order).
+> **Historical cutover record.** The 0.3.x architecture cutover is shipped. For current behavior and future work, start with the [docs index](README.md), [architecture](architecture.md), [builder guide](builder.md), [CLI reference](cli.md), [storage](schema.md), [packer](packer.md), [scoring](scoring.md), and [builder review](builder-review.md). Earlier instructions requiring a retained v0.2.2 reader and recovery bundle are retired per [Principle 13](principles.md#13-remove-obsolete-behavior).
+
+**Steps 1–6 are implemented. Version `0.3.1` shipped; follow-up restoration work and `0.3.2` prep are in progress.** Leaving the original database intact is the data-safety guarantee. Start with [project instructions](../AGENTS.md) and [principles](principles.md).
 
 ### What works today
 
 - [CLI flags and JSON](../crates/ablebase-cli/src/main.rs), [Tauri](../apps/desktop/src-tauri/src/lib.rs) and [Desktop](../apps/desktop/src/lib/api.ts) use one typed [dispatcher](../crates/ablebase-build/src/dispatch.rs). See the [demo](../README.md#build-a-demo-pdf-in-powershell), [builder guide](builder.md) and [v3 command migration](cli.md#v3-command-migration).
 - [Manual](../crates/ablebase-build/src/manual.rs) and [generated](../crates/ablebase-build/src/generate.rs) drafts own their wording. [Resolution](../crates/ablebase-render/src/resolved.rs) supplies attribution, measurement, preview and both exporters. The [review catalog](../crates/ablebase-build/src/review.rs) loads lazily per request and is shared across edits. [Shared writes](../crates/ablebase-build/src/evidence/save.rs) require a preview and confirmation. Earlier development drafts without a contact baseline cannot detect later contact changes.
-- [Storage](schema.md#schema-10-and-upgrades) supports full ZIP 3 backup and [public restore](../crates/ablebase-core/src/upgrade/restore.rs) with preview, confirmation and a verified `before.zip` backup on replace. [Side-by-side conversion and recovery](../crates/ablebase-core/src/upgrade.rs) (`library.upgrade`, `library.retain_reader`) inspect schemas 5–9 read-only, reserve SQLite write exclusion, snapshot committed WAL data, exercise the pinned v0.2.2 reader on a disposable copy, verify published output and switch the host pointer atomically. Desktop exposes upgrade and restore through [Upgrade.svelte](../apps/desktop/src/lib/Upgrade.svelte) and [Settings](../apps/desktop/src/routes/settings/+page.svelte). `library.open` validates a current file. Desktop remembers successful explicit selections.
+- [Storage](schema.md#schema-10-and-upgrades) supports full ZIP 3 backup and [public restore](../crates/ablebase-core/src/upgrade/restore.rs) with preview, confirmation and a verified `before.zip` backup on replace. [Side-by-side conversion](../crates/ablebase-core/src/upgrade.rs) (`library.upgrade`) inspects schemas 5–9 read-only, reserves SQLite write exclusion, snapshots committed WAL data, verifies published output and switches the host pointer atomically while leaving the original intact. Desktop exposes a one-click upgrade confirmation through [Upgrade.svelte](../apps/desktop/src/lib/Upgrade.svelte) and restore through [Settings](../apps/desktop/src/routes/settings/+page.svelte). `library.open` validates a current file. Desktop remembers successful explicit selections.
 
 ### Consolidation audit
 
@@ -22,7 +24,7 @@ Removed Build’s selection editor and preview, Core’s old command handler, se
 
 Searches for `job_id`, `selection_id`, `builder_state`, `preview_copy`, old envelopes and removed commands found historical SQL in migrations 001 and 009, the schema 010 drops, [conversion and fixtures](../crates/ablebase-core/src/db.rs) and [rejection tests](../crates/ablebase-cli/tests/cutover.rs). Keep the single `legacy_evidence` caller of `preview_copy` for conversion. The old ZIP reader discards unsupported state. The `entry.preset` column identifies evidence kinds including custom records. The `set_selection` edit chooses sources in a document section.
 
-The [working-tree comparison](../scripts/code-size.mjs) against the Step 5 baseline counted 41,550 production lines before and 20,919 after. It recorded 3,086 additions and 23,717 deletions, a net reduction of 20,631 lines. Dedicated tests shrank by 5,432 lines as tests for deleted interfaces and estimated layout were retired. [Automation](../crates/ablebase-cli/tests/automation_loop.rs), [generation](../crates/ablebase-cli/tests/generation.rs), [editing](../crates/ablebase-cli/tests/editing.rs) and [export inspection](../crates/ablebase-cli/tests/export_inspection.rs) cover the replacement guarantees. Tooling grew by 272 lines for the native smoke scenarios and demo seeding.
+The working-tree comparison against the Step 5 baseline (using the now-removed `code-size.mjs` script) counted 41,550 production lines before and 20,919 after. It recorded 3,086 additions and 23,717 deletions, a net reduction of 20,631 lines. Dedicated tests shrank by 5,432 lines as tests for deleted interfaces and estimated layout were retired. [Automation](../crates/ablebase-cli/tests/automation_loop.rs), [generation](../crates/ablebase-cli/tests/generation.rs), [editing](../crates/ablebase-cli/tests/editing.rs) and [export inspection](../crates/ablebase-cli/tests/export_inspection.rs) cover the replacement guarantees. Tooling grew by 272 lines for the native smoke scenarios and demo seeding.
 
 ### Synthetic Windows comparison
 
@@ -41,9 +43,9 @@ During development the automation scenario first failed on `library create`. The
 
 ### Step 6 conversion and matching rehearsal
 
-Aggregate counts from a private rehearsal copy under ignored `dogfood/` comparing v0.2.2 and converted API 3 across general ranking and three representative postings (`professional` and `technical`, 1-page target, lexical mode). No personal library was modified.
+Initial counts from a private rehearsal copy under ignored `dogfood/` comparing v0.2.2 and converted API 3 across general ranking and three representative postings (`professional` and `technical`, 1-page target, lexical mode). No personal library was modified.
 
-| Case | Old printed skills + tools | New default (unset limits) | New with explicit `skill_target` | Lost / gained vs old |
+| Case | Old printed skills + tools | Initial cutover default | Explicit `skill_target` | Lost / gained vs old |
 | --- | ---: | ---: | ---: | --- |
 | General (both templates) | 16 (12 + 4) | 0 | 16 (12 + 4) | 0 / 0 |
 | Posting 1 (both templates) | 7 (3 + 4) | 0 | 7 (3 + 4) | 0 / 0 |
@@ -53,7 +55,11 @@ Aggregate counts from a private rehearsal copy under ignored `dogfood/` comparin
 - Default unset limits allowed experience bullets to fill page 1 (27–30 items vs 25–28 in the control), displacing unreserved skills. Supplying an explicit `skill_target` matching the prior count restored exact parity (`lost=0, gained=0`, zero omitted required skills) across all 8 runs.
 - Unfiltered coursework printed 95 courses; setting `min_course_number: 3000` filtered it to 62.
 - All three postings produced identical `confirmed_skills` sets before and after conversion. Global aliases transferred cleanly where unambiguous (`5` transferred, `3` unmatched).
-- Draft [release notes](../.github/release-notes.md) now document checksum verification, unpacking `recovery-v0.2.2-*` with its adjacent runtime into a private recovery directory, selecting the reader before activation and rolling back on a fresh copy of `source.db`. [Release workflow](../.github/workflows/release-desktop.yml) verifies and attaches the recovery bundles alongside the new CLI archives.
+- Removed the pinned v0.2.2 reader requirement (`reader.rs`, `library.retain_reader`, `recovery-v0.2.2-*` release bundles, `prepare-recovery.mjs`, `test-recovery.mjs`) and temporary cutover scripts (`check-cutover.mjs`, `code-size.mjs`) per [Principle 13](principles.md#13-remove-obsolete-behavior). Leaving the original database untouched with validated side-by-side copy is the data-safety guarantee.
+
+### Follow-up on one-page defaults
+
+The [updated fitter](packer.md#generation) considers one eligible skill for every two ranked bullets when no target is set. In the same eight lexical builds, all pages fit and all six tailored builds printed exactly the prior skill IDs (7, 2 and 3), with no required omissions. General builds printed 15 on Professional and 19 on Technical. Professional trimmed the previous 16th-ranked skill for space. Technical retained the original 16 and added three. Alternating one skill per bullet also preserved the tailored sets but increased the general counts to 27 and 34. The two-bullet rule left more room for supporting evidence without imposing a count limit.
 
 ### Verification from the repository root
 
@@ -108,13 +114,13 @@ Let people move between these paths without retyping content. An empty library, 
 
 Convert the current evidence, including past employment and retired identities. Leave old drafts of both formats, target postings, confirmations, draft wording, pins, reports, export receipts, presets and histories in the original database. Exported files remain in place. New drafts and new revisions start fresh. This is a one-time exception to the [saved draft principle](principles.md).
 
-Do not carry over old undo stacks or [whole-library reverts](../crates/ablebase-core/src/revision.rs) that could recreate retired data. Retain the original and the recovery snapshot until their owner removes them.
+Do not carry over old undo stacks or [whole-library reverts](../crates/ablebase-core/src/revision.rs) that could recreate retired data. Retain the original database until its owner removes it.
 
 ### Tradeoffs and success criteria
 
-A saved résumé can reproduce its wording after a library edit. The cost is that a correction, including new contact information, needs review in each affected draft. Keep the original, recovery snapshot and new library private. Each holds personal data and uses disk space.
+A saved résumé can reproduce its wording after a library edit. The cost is that a correction, including new contact information, needs review in each affected draft. Keep the original and new library private. Each holds personal data and uses disk space.
 
-One document model and one public API reduce the number of paths to maintain. The one-time cost falls on existing users and client authors. They have to recreate drafts and preferences, update scripts and use the retained reader for old work. Whole-page targets remove some layout control. Removing count defaults can produce longer sections or leave less space for skills. Users who want a particular balance can save their own section limits in a template.
+One document model and one public API reduce the number of paths to maintain. The one-time cost falls on existing users and client authors. They have to recreate drafts and preferences and update scripts. Whole-page targets remove some layout control. Users who want a particular balance can save their own section limits in a template.
 
 Judge the result on the same tasks before and after the change. Record time, manual corrections and failed steps for a first résumé, a tailored build and a library correction followed by re-export. Verify saved wording, required skills and exported content separately. Investigate any extra work on these common paths before expanding scope.
 
@@ -226,13 +232,14 @@ Define one Serde command enum with typed payloads in Build. CLI flags construct 
 
 | Command group | Operations | Contract |
 | --- | --- | --- |
-| `library` | `info`, `create`, `open`, `upgrade`, `backup`, `restore`, `settings`, `revisions`, `revert`, `repair` | Inspect, convert, select and protect a library. Keep host model status and preparation explicit. |
+| `library` | `info`, `create`, `open`, `upgrade`, `backup`, `restore`, `settings`, `revisions`, `revert` | Inspect, convert, select and protect a library. Keep host model status and preparation explicit. |
 | `entry` | `list`, `get`, `create`, `update`, `delete`, `link`, `unlink` | One typed record API for skills, roles, bullets and other evidence. Patch only supplied fields. Inline skills and links can be saved with a parent. |
-| `template` | `list`, `get`, `sections`, `save`, `delete` | Built-in and custom templates use the same format. `template.sections` lists available section choices and their default definitions. |
+| `template` | `list`, `get`, `preview`, `sections`, `save`, `delete` | Built-in and custom templates use the same format. `template.sections` lists available section choices and their default definitions. |
 | `resume` | `create`, `match`, `score`, `build`, `list`, `get`, `duplicate`, `delete` | Create a manual draft or generate one. Matching and scoring are read-only. |
 | `resume` | `evidence`, `edit`, `save_evidence`, `undo`, `redo`, `refill`, `refit` | Choose evidence, edit draft content, explicitly save to the library, manage history, add choices or fit a draft. |
 | `resume` | `review`, `acknowledge`, `preview`, `export`, `exports` | Get warnings and differences, acknowledge comparisons, preview content, export and read receipts. |
 | `portfolio` | `export` | Export filtered public data without private notes or résumé attachments. |
+| `embed` | `status`, `enable`, `disable`, `delete`, `preflight` | Manage host local ranking tier and downloaded model cache independently of library files. |
 
 JSON uses `group.operation`. The CLI uses `ablebase group operation` with hyphens inside multiword names. Keep host maintenance such as self-update independent of opening a library.
 
@@ -312,9 +319,9 @@ JSON uses `group.operation`. The CLI uses `ablebase group operation` with hyphen
 **Choose a new file.** For `library.db`, propose `library-v10.db` beside it. Show both absolute paths and allow a different unused destination. Never rename, overwrite, delete or migrate the original in place. Never reuse an existing destination implicitly. The new app opens the old file only for read-only inspection and conversion.
 
 1. **Inspect and preview.** Validate requests before opening SQLite. Bypass the [current open-time migrations](../crates/ablebase-core/src/db.rs) for older schemas. Reject unknown newer schemas. Report draft, posting, preset and revision counts, reset scope, settings changes and the alias report. Require explicit acceptance. If inputs change, repeat the preview.
-2. **Keep one working reader.** Before [updater replacement](../apps/desktop/src/lib/updater.svelte.ts#L152) or CLI self-update, preserve the previous CLI and its runtime outside updater cleanup. For older updaters, Desktop-only installs and already updated machines without a retained reader, the release maintainer must ship the prior platform bundle and verified checksums with the cutover release. The release notes must tell the library owner how to verify the checksum, unpack the complete bundle into a private recovery directory and select that reader in the upgrade flow before activation. Never depend on a later download.
+2. **Retired: retained previous reader.** The earlier plan to bundle and verify a pinned `v0.2.2` CLI and runtime before activation was retired after release per [Principle 13](principles.md#13-remove-obsolete-behavior). Keeping the original file untouched is the data-safety guarantee.
 3. **Freeze the source.** Close other clients and pause writers. Obtain exclusive access that prevents old clients writing through activation. Never rely on an application-only lock that older versions ignore. Fail safely if writer exclusion cannot be established. Recheck the accepted preview under that protection. Use SQLite’s online backup facility on the source to capture committed data including the write-ahead log. Never copy only the live main file.
-4. **Verify recovery.** Check the retained reader’s version and run it on a disposable copy of the snapshot before activation. If verification fails, leave the old path active. Keep the verified SQLite snapshot, reader or its verified location, version manifest, checksums and recovery instructions in the private recovery directory. Never run the old CLI against the only snapshot. Leave the bundle until the owner removes it. For a readable archive of individual drafts, document how to run the previous CLI on a disposable copy before switching. Do not add a legacy renderer to the new app.
+4. **Retired: reader verification.** The snapshot is verified internally via SQLite integrity, foreign-key, identity, link, and count checks before atomic publication. No previous CLI subprocess is required.
 5. **Convert into staging.** Read only from the snapshot. Create the new schema in a unique temporary database beside the destination. Reuse evidence conversions for schemas 5–8 and direct evidence reads for 9. Skip the [obsolete draft decoding loop](../crates/ablebase-core/src/store.rs). Preserve stable IDs and record mappings for former positional bullet IDs. Validate values, order, links, exclusions, identity retirement, aliases, counts, integrity and foreign keys. Malformed evidence stops conversion. Unreadable discarded draft JSON does not.
 6. **Publish then activate.** Commit and close the staged database with all SQLite side files accounted for. Publish the complete database without replacing any existing file. Reopen and verify it before atomically replacing the [host’s active path](../crates/ablebase-core/src/config.rs). Preserve unrelated host preferences. Hold writer exclusion until activation completes. Report both paths and any explicit path override that still selects the old file.
 7. **Respect explicit paths.** Desktop and CLI using stored discovery follow the new pointer. `--db` and `ABLEBASE_DB` keep precedence. An explicit old path returns a read-only conversion notice with the new location when known. Never silently redirect a request or fall back to a different library. Owners must repoint external clients and stop writing to the old file.
@@ -325,7 +332,7 @@ JSON uses `group.operation`. The CLI uses `ablebase group operation` with hyphen
 | After publication, before pointer switch | Leave both files intact. Offer to finish activation after checking the source has not changed and verifying the destination. Otherwise require a fresh conversion to an unused path. |
 | After pointer switch | Reopen the verified destination. Never rerun conversion or reset a new draft. If the pointer or destination is unreadable, surface the error and offer explicit recovery. |
 
-**Rollback.** Stop clients, preserve the new file and any subsequent work, and use the retained previous CLI on a fresh copy of the recovery snapshot. The two libraries do not synchronize.
+**Rollback.** Stop clients, keep the new file and any subsequent work, and reopen the untouched original database if needed with an earlier release. The two libraries do not synchronize.
 
 **Backups.** Import only evidence from ZIP v1 and v2 using the same identity and alias rules. Preview skipped data. Merge keeps current drafts. Replacement requires a verified destination backup. New full backups include templates, settings, evidence, alternatives, résumés, acknowledgments, receipts and new histories. Exported files remain separate. Bound decompressed reads, validate records, finish and verify a temporary archive beside the destination, then replace atomically.
 
@@ -362,7 +369,7 @@ Use synthetic fixtures in the normal suite. Exercise the retained platform binar
 - `convert_evidence_v5_through_v9` — Compare facts and links through the ID map for every supported source version. Verify alias preview, fractional values left behind, empty histories and an intact original with drafts and jobs.
 - `obsolete_draft_corruption_is_isolated` — Unreadable old draft JSON does not block evidence. Invalid evidence, insufficient space, lock failure or a failed snapshot leaves the old path active.
 - `conversion_switch_is_recoverable` — Include committed WAL data, an attempted concurrent write, changed source, destination collision and interruption at each publication boundary. Check pointer recovery, explicit overrides and a second open after saving a new draft.
-- `recovery_opens_with_previous_cli` — Test both an automatically retained reader and a manual install following the release notes on an already updated machine. Read a known draft on a disposable copy. Verify the protected snapshot remains intact. A missing reader, wrong checksum or broken runtime must prevent activation. Simulate a failed update and mixed client versions.
+- `recovery_opens_with_previous_cli` — *Retired* with the pinned `v0.2.2` reader requirement per [Principle 13](principles.md#13-remove-obsolete-behavior). Replaced by `upgrade_copies_evidence_and_preserves_original` in [upgrade.rs](../crates/ablebase-core/src/upgrade.rs).
 - `old_request_never_writes` — Reject malformed or old API requests before creating a database, opening one for writes or running updater cleanup. Prove the new app never migrates an old path in place.
 - `backup_v3_round_trip` — Restore new drafts, templates, the library default template ID, variants, acknowledgments, export receipts, per-résumé undo and redo history, and library revision history. Verify both undo and library revert after restore. Import old ZIP fixtures separately. Check that old draft state never reappears.
 - **Private matching rehearsal.** On copies, compare general builds and the same representative postings before and after conversion with both neutral and Technical templates. Record proposed, confirmed and printed skill IDs, counts, selected evidence, omitted requirements and coursework. Identify skills previously added only by the top-up, newly included items beyond former caps and any content displaced by the changed space allocation. Separate these changes from lost matches, alias changes and reset course rules. Investigate unexplained losses. Keep private material under ignored `dogfood/`.
@@ -375,7 +382,7 @@ Step 5 is complete only when both clients use the replacement paths and the supe
 - [x] Remove the selection-based editor and preview, job and selection commands, and the original selection-to-outline adapter. Remove whole-database copies from draft and evidence previews. [Legacy conversion](../crates/ablebase-core/src/db.rs) still calls `preview_copy` from `legacy_evidence`. Keep isolated snapshots for conversion and recovery and verify the conversion tests before deleting or narrowing shared helpers. Keep one saved document, one fitting path and one source for preview, PDF and Word content. Preserve automatic ranking, manual placement identity, attribution, undo and receipts.
 - [x] Consolidate evidence and template writes in Core and Build. Remove redundant client CRUD and obsolete settings. Keep shared-write previews independent of unrelated drafts and history. Batch edits must share evidence lookups.
 - [x] Audit the [deletion checklist](#deletion-checklist) with repository searches and call-site checks. Record the removed modules and commands. For each remaining legacy reference, identify its conversion, recovery, fixture, rejection-test or documentation purpose. A live fallback or second implementation blocks Step 6.
-- [x] Run `node scripts/code-size.mjs --save` immediately before Step 5 and `node scripts/code-size.mjs --compare` after consolidation. The [size report](../scripts/code-size.mjs) counts working-tree source in each crate and app, including nonignored untracked files. It separates dedicated test files, generated paths, tooling and Markdown. Inline tests count with their source file. The production row sums the crate and app rows. The baseline contains source text in ignored `dogfood/code-size.json`. Keep it local. Saving refuses to overwrite it. Record additions, deletions, net change and reasons for any growth. The earlier Steps 1-4 review measured +4,095 production lines against 2c05265 before follow-up fixes. Preserve validation and regression coverage.
+- [x] Run `node scripts/code-size.mjs --save` immediately before Step 5 and `node scripts/code-size.mjs --compare` after consolidation. (Script removed after the Step 5 audit completed.) The baseline contained source text in ignored `dogfood/code-size.json`.
 - [x] Compare a first résumé, a tailored build and a shared evidence correction followed by re-export with the previous release on synthetic data. Record elapsed time, manual corrections and failed steps for each client. Verify PDF text, Word content, source attribution and receipt hashes. Resolve regressions or document the remaining blocker before advancing.
 
 ## Deletion checklist

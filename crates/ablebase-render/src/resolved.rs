@@ -33,7 +33,7 @@ fn visible(item: &Placement) -> bool {
     !item.hidden && (item.kind != "skill_group" || item.children.iter().any(|child| !child.hidden))
 }
 
-fn placement_block(item: &Placement, section: &str, parent: Option<&str>) -> Block {
+fn placement_block(item: &Placement, section: &str, parent: Option<&str>, style: &Style) -> Block {
     let primary = match item.kind.as_str() {
         "skill" => "name",
         "bullet" | "paragraph" => "text",
@@ -50,7 +50,13 @@ fn placement_block(item: &Placement, section: &str, parent: Option<&str>) -> Blo
             && key != primary
             && !value.trim().is_empty()
         {
-            parts.push(format!("{key}: {value}"));
+            match key.as_str() {
+                "gpa" if !style.show_gpa => continue,
+                "project_type" if !style.show_project_type => continue,
+                "gpa" => parts.push(format!("GPA: {value}")),
+                "project_type" => parts.push(value.clone()),
+                _ => parts.push(format!("{key}: {value}")),
+            }
         }
     }
     let mut text = parts.join(" · ");
@@ -141,9 +147,14 @@ impl ResolvedDocument {
                 links: BTreeMap::new(),
             });
             for item in items {
-                blocks.push(placement_block(item, &section.id, None));
+                blocks.push(placement_block(item, &section.id, None, &document.style));
                 for child in item.children.iter().filter(|c| visible(c)) {
-                    blocks.push(placement_block(child, &section.id, Some(&item.id)));
+                    blocks.push(placement_block(
+                        child,
+                        &section.id,
+                        Some(&item.id),
+                        &document.style,
+                    ));
                 }
             }
         }
@@ -226,11 +237,11 @@ impl ResolvedDocument {
     }
 
     pub fn measure(&self) -> Result<(usize, Option<f32>)> {
-        let doc = self.compile(false)?;
+        let doc = self.compile(typst::Output::Measure)?;
         Ok((doc.page_count, doc.fill_ratio))
     }
 
-    fn compile(&self, emit: bool) -> Result<typst::CompiledDoc> {
+    fn compile(&self, emit: typst::Output) -> Result<typst::CompiledDoc> {
         let source = typst::emit_paragraphs(&self.paragraphs(), &self.style);
         typst::compile_doc(
             &source,
@@ -240,27 +251,43 @@ impl ResolvedDocument {
         )
     }
 
+    pub fn thumbnail(&self) -> Result<Option<String>> {
+        Ok(self.compile(typst::Output::Thumbnail)?.svg)
+    }
+    pub fn preview(&self) -> Result<Preview> {
+        let compiled = self.compile(typst::Output::Preview)?;
+        Ok(Preview {
+            svg: compiled.svg,
+            edit_regions: compiled.edit_regions,
+            page_count: compiled.page_count,
+            overflow_pages: self.overflow(compiled.page_count),
+        })
+    }
     pub fn pdf(&self) -> Result<Pdf> {
-        let compiled = self.compile(true)?;
-        let overflow_pages = if self.page_target == 0 {
-            0
-        } else {
-            compiled
-                .page_count
-                .saturating_sub(self.page_target as usize)
-        };
+        let compiled = self.compile(typst::Output::Pdf)?;
         Ok(Pdf {
             bytes: compiled.pdf,
-            svg: compiled.svg,
             page_count: compiled.page_count,
-            overflow_pages,
+            overflow_pages: self.overflow(compiled.page_count),
         })
+    }
+    fn overflow(&self, pages: usize) -> usize {
+        if self.page_target == 0 {
+            0
+        } else {
+            pages.saturating_sub(self.page_target as usize)
+        }
     }
 }
 
 pub struct Pdf {
     pub bytes: Vec<u8>,
+    pub page_count: usize,
+    pub overflow_pages: usize,
+}
+pub struct Preview {
     pub svg: Option<String>,
+    pub edit_regions: Vec<Vec<typst::EditRegion>>,
     pub page_count: usize,
     pub overflow_pages: usize,
 }

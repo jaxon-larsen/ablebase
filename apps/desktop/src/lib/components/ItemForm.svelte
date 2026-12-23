@@ -26,6 +26,8 @@
     headline: "Headline",
     title: "Title",
     organization: "Organization",
+    gpa: "GPA",
+    project_type: "Project type",
     dates: "Dates",
     text: "Text",
     name: "Skill name",

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 #[cfg(windows)]
 mod onnx_cache;
+mod word;
 
 // Each invocation captures its own path. A delayed request cannot cross libraries.
 fn dispatch(request: Value, path: Option<PathBuf>) -> Response {
@@ -11,10 +12,19 @@ fn dispatch(request: Value, path: Option<PathBuf>) -> Response {
 }
 
 #[tauri::command]
-async fn api(request: Value, path: Option<PathBuf>) -> Result<Response, String> {
-    tauri::async_runtime::spawn_blocking(move || dispatch(request, path))
+async fn api(
+    request: Value,
+    path: Option<PathBuf>,
+    latest: tauri::State<'_, word::Latest>,
+) -> Result<Response, String> {
+    let exporting = request["command"] == "resume.export";
+    let response = tauri::async_runtime::spawn_blocking(move || dispatch(request, path))
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if exporting {
+        latest.remember(&response);
+    }
+    Ok(response)
 }
 
 #[tauri::command]
@@ -60,18 +70,6 @@ fn updater_configured(app: tauri::AppHandle) -> bool {
 }
 
 #[tauri::command]
-async fn retain_installed_reader() -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        if let Some(path) = ablebase_core::self_update::detect_installed_cli() {
-            ablebase_core::upgrade::retain_reader(&path).map_err(|e| e.to_string())?;
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
 async fn sync_installed_cli(
     target_version: String,
 ) -> Result<Option<ablebase_core::self_update::CliUpdateOutcome>, String> {
@@ -88,11 +86,12 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(word::Latest::default())
         .invoke_handler(tauri::generate_handler![
+            word::open_word_export,
             open_db,
             api,
             updater_configured,
-            retain_installed_reader,
             sync_installed_cli
         ])
         .setup(|_| {

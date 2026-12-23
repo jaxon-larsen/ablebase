@@ -83,9 +83,18 @@ pub(crate) struct Match {
 impl Match {
     pub fn run(self, path: &Path) -> Result<Value> {
         let text = posting(self.posting)?;
-        let proposal = matching::match_posting(&Db::read_current(path)?, text.as_deref())?;
+        let db = Db::read_current(path)?;
+        let proposal = matching::match_posting(&db, text.as_deref())?;
+        let rules = RuleContext::load(&db)?;
+        let mut peers = rules.possible_duplicates();
+        let general = scoring::score_posting(&db, None, None)?.skill_scores;
+        let skills:serde_json::Map<_,_>=rules.skill_details.values().filter(|s|!s.exclude).map(|s|{
+            (s.id.clone(),json!({"name":s.name,"aliases":s.aliases,"category":s.category,
+                "linked":rules.linked_skills.contains(&s.id),"possible_duplicates":peers.remove(s.id.as_str()).unwrap_or_default(),
+                "general_score":general.get(&s.id).copied().unwrap_or_default()}))
+        }).collect();
         Ok(
-            json!({"matched":proposal.matched,"unresolved":proposal.unresolved,"unmatched_jd_terms":proposal.unmatched_jd_terms}),
+            json!({"skills":skills,"matched":proposal.matched,"unresolved":proposal.unresolved,"unmatched_jd_terms":proposal.unmatched_jd_terms}),
         )
     }
 }
@@ -243,8 +252,65 @@ impl Build {
         let view = ResolvedDocument::resolve(&document)?;
         report["omitted_required_skills"] = json!(view.omitted_skills(&document.required_skills));
         report["printed"] = view.printed();
+        let printed: std::collections::HashSet<_> = document
+            .visible()
+            .filter(|p| p.kind == "skill")
+            .filter_map(|p| p.source_id.as_deref())
+            .collect();
+        for (id, others) in rules.possible_duplicates() {
+            if printed.contains(id) {
+                for other in others
+                    .into_iter()
+                    .filter(|other| id < *other && printed.contains(other))
+                {
+                    warnings.push(format!(
+                        "Check possible duplicate skills {} and {}",
+                        rules.skill_details[id].name, rules.skill_details[other].name
+                    ));
+                }
+            }
+        }
         report["warnings"] = json!(warnings);
         let saved = db.create_resume(self.label.unwrap_or_else(|| "Resume".into()), document)?;
         Ok(json!({"resume_id":saved.resume_id,"revision":saved.revision,"report":report}))
     }
+}
+
+/// Exercise the actual layout with sample text. No library records, drafts or receipts.
+pub(crate) fn template_preview(db: &Db, id: &str) -> Result<Value> {
+    use snapshot::item;
+    let (outline, pages) = db.template(id)?.definition.into_outline()?;
+    let mut doc = crate::manual::empty_document(outline, pages)?;
+    doc.profile.insert("full_name".into(), "Alex Rivera".into());
+    doc.profile
+        .insert("email".into(), "alex@example.org".into());
+    doc.profile.insert("location".into(), "Portland, OR".into());
+    for section in &mut doc.sections {
+        let source = section
+            .sources
+            .first()
+            .map(String::as_str)
+            .unwrap_or_default();
+        let example=match source{
+            "summary"=>item("paragraph",None,"text","Operations specialist who helps community teams deliver programs and measure results."),
+            "skill"=>item("paragraph",None,"text","Data analysis, project planning, facilitation, public speaking"),
+            "education"=>item("entry",None,"title","Northwest College · B.A. in Economics"),
+            "publication"=>item("entry",None,"title","Community access to public services · Journal of Regional Studies"),
+            "class"=>item("paragraph",None,"text","Statistics, public policy, program evaluation"),
+            "experience"|"project"|"research"=>{
+                let mut role=item("role",None,"title",match source{"project"=>"Community survey","research"=>"Research associate",_=>"Program coordinator"});
+                role.fields.insert("organization".into(),"River Center".into());
+                role.fields.insert("dates".into(),"2023 – 2025".into());
+                role.children.push(item("bullet",None,"text","Analyzed 500 survey responses to identify gaps in local services."));
+                role.children.push(item("bullet",None,"text","Led workshops with six community partners."));
+                role
+            }
+            _=>item("paragraph",None,"text","Regional education initiative · Community partnerships"),
+        };
+        section.placements.push(example);
+    }
+    let view = ResolvedDocument::resolve(&doc)?;
+    let mut result = serde_json::to_value(&view)?;
+    result["svg"] = json!(view.thumbnail()?);
+    Ok(result)
 }

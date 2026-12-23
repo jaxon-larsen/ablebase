@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { checkForUpdates, updaterState } from "$lib/updater.svelte";
   import { onMount } from "svelte";
   import { open, save } from "@tauri-apps/plugin-dialog";
   import { api, type Template } from "$lib/api";
@@ -127,11 +128,15 @@
       <summary>Restore from ZIP</summary>
       <div class="stack">
         <label>
-          Archive path<input
-            bind:value={archive}
-            oninput={() => (preview = undefined)}
-            placeholder="Choose a ZIP on preview"
-          />
+          Archive path
+          <div class="row">
+            <input
+              bind:value={archive}
+              oninput={() => (preview = undefined)}
+              placeholder="Choose a ZIP backup"
+            />
+            <button type="button" onclick={() => restore()}>Browse…</button>
+          </div>
         </label>
         <label>
           Restore mode<select
@@ -144,7 +149,9 @@
             <option value="replace">Back up and replace library</option>
           </select>
         </label>
-        <div><button onclick={() => restore()}>Preview restore</button></div>
+        {#if archive && !preview}
+          <div><button onclick={() => restore()}>Preview restore</button></div>
+        {/if}
         {#if preview}
           <p role="status">
             ZIP v{preview.format_version} · {preview.entries} entries and {preview.bullets}
@@ -165,15 +172,6 @@
           {:else}<p>
               Skip {preview.resumes} archived résumés, templates and histories.
             </p>{/if}
-          <details>
-            <summary>Alias and restore details</summary>
-            <pre
-              style="white-space:pre-wrap;overflow-wrap:anywhere">{JSON.stringify(
-                preview,
-                null,
-                2,
-              )}</pre>
-          </details>
           <div>
             <button
               class:danger={mode === "replace"}
@@ -243,4 +241,26 @@
       </div>
     </section>
   {/if}
+  <section class="panel stack">
+    <div class="row">
+      <h2>App updates</h2>
+      {#if updaterState.appVersion}<span>Ablebase {updaterState.appVersion}</span>{/if}
+    </div>
+    <div class="row">
+      <button
+        disabled={["checking", "downloading", "installing"].includes(updaterState.status)}
+        onclick={() => checkForUpdates()}
+      >Check for updates</button>
+      <span role="status">
+        {#if updaterState.status === "checking"}Checking for updates…
+        {:else if updaterState.status === "available"}Version {updaterState.availableVersion} is available.
+        {:else if updaterState.status === "up-to-date"}Ablebase is up to date.
+        {:else if updaterState.status === "downloading"}Downloading update…
+        {:else if updaterState.status === "installing"}Installing update…
+        {:else if updaterState.status === "error"}<span class="err">{updaterState.error}</span>
+        {:else if updaterState.configured === false}Update checks are unavailable in this build.
+        {/if}
+      </span>
+    </div>
+  </section>
 </fieldset>

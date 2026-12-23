@@ -227,6 +227,10 @@ fieldset {
   border: 0;
   min-width: 0;
 }
+fieldset.panel {
+  border: 1px solid var(--line);
+  padding: 1.1rem;
+}
 fieldset:disabled {
   opacity: 0.7;
 }

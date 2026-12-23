@@ -259,7 +259,6 @@ pub fn install_cli_update_at(
     {
         return Err(Error::InvalidParams("unexpected CLI archive entry".into()));
     }
-    crate::upgrade::retain_reader(target_exe)?;
     // Keep the complete previous set until every replacement succeeds.
     let mut installed: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     let install = (|| {

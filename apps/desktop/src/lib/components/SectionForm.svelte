@@ -41,13 +41,26 @@
             value={section[key as "sources" | "tags" | "exclude_tags"].join(
               ", ",
             )}
-            onchange={(e) =>
-              (section[key as "sources" | "tags" | "exclude_tags"] = split(
-                e.currentTarget.value,
-              ))}
+            onchange={(e) => {
+              const values = split(e.currentTarget.value);
+              section[key as "sources" | "tags" | "exclude_tags"] = values;
+              if (key === "sources" && !values.includes("skill")) {
+                section.linked_only = false;
+                section.skill_target = null;
+                section.max_skills_per_heading = null;
+              }
+              if (key === "sources" && !values.includes("class"))
+                section.min_course_number = null;
+            }}
           />
         </label>
       {/each}
+      {#if section.sources.includes("skill")}
+        <label>
+          <input type="checkbox" bind:checked={section.linked_only} />Only
+          skills linked to evidence
+        </label>
+      {/if}
       {#each caps as [key, title]}
         {#if key === "min_course_number" ? section.sources.includes("class") : key.includes("skill") ? section.sources.includes("skill") : true}
           <label>

@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { goto } from "$app/navigation";
   import { save } from "@tauri-apps/plugin-dialog";
   import {
     api,
+    openWordExport,
     resumeUrl,
     type Preview,
     type Section,
@@ -14,6 +15,8 @@
     type Style,
   } from "$lib/api";
   import { changes, ask } from "$lib/changes.svelte";
+  import ProofPages from "./ProofPages.svelte";
+  import DesignFields from "./DesignFields.svelte";
   import ItemForm from "./ItemForm.svelte";
   import SectionForm from "./SectionForm.svelte";
   import Share from "./Share.svelte";
@@ -27,10 +30,11 @@
     choice = $state(0);
   let error = $state(""),
     notice = $state(""),
+    wordReceipt = $state(""),
     name = $state(""),
     label = $state(""),
     pages = $state(1),
-    style = $state<Style>({});
+    style = $state<Style>();
   let section = $state<Section>(),
     item = $state<Placement>(),
     kind = $state(""),
@@ -50,6 +54,7 @@
     parent = undefined;
     section = undefined;
     preview = undefined;
+    wordReceipt = "";
     notice = "";
     changes.dirty = false;
     error = "";
@@ -58,6 +63,7 @@
     if (changes.busy) return;
     changes.busy = true;
     error = "";
+    wordReceipt = "";
     notice = "";
     try {
       await action();
@@ -112,6 +118,44 @@
     parent = parentId;
     mode = "item";
   }
+  function editProfile() {
+    author("profile", undefined, {
+      id: "profile",
+      kind: "profile",
+      fields: doc!.profile,
+      links: doc!.profile_links,
+      children: [],
+      source_id: null,
+      hidden: false,
+    });
+  }
+  function editSection(s: Section) {
+    section = $state.snapshot(s);
+    mode = "section";
+  }
+  let editor = $state<HTMLFieldSetElement>();
+  async function editBlock(id: string) {
+    if (mode || changes.busy || !doc) return;
+    if (id === "profile" || id === "profile/contact") editProfile();
+    else
+      for (const s of doc.sections) {
+        if (s.id === id) {
+          editSection(s);
+          break;
+        }
+        const p = s.placements
+          .flatMap((row) => [row, ...row.children])
+          .find((row) => row.id === id);
+        if (p) {
+          author(p.kind, s, p);
+          break;
+        }
+      }
+    await tick();
+    editor
+      ?.querySelector<HTMLElement>("input:not([type=hidden]), textarea")
+      ?.focus();
+  }
   function saveSection() {
     if (!section) return;
     const {
@@ -126,6 +170,7 @@
       max_bullets,
       per_entry,
       max_skills_per_heading,
+      linked_only,
       skill_target,
       min_course_number,
     } = section;
@@ -142,6 +187,7 @@
       max_bullets,
       per_entry,
       max_skills_per_heading,
+      linked_only,
       skill_target,
       min_course_number,
     });
@@ -202,6 +248,7 @@
         format,
       });
       await reload();
+      if (format === "docx") wordReceipt = receipt.receipt_id;
       notice = "Saved revision " + receipt.revision + " to " + receipt.path;
     });
   }
@@ -354,12 +401,28 @@
     {/if}
   </div>
   {#if notice}<p role="status">{notice}</p>{/if}
+  {#if wordReceipt}
+    <button
+      disabled={changes.busy}
+      onclick={async () => {
+        error = "";
+        try {
+          await openWordExport(wordReceipt);
+        } catch (e) {
+          error = String(e);
+        }
+      }}
+    >
+      Open in default app
+    </button>
+  {/if}
   <div class="workspace editor">
-    <fieldset disabled={changes.busy} class="panel stack">
+    <fieldset bind:this={editor} disabled={changes.busy} class="panel stack">
       {#if mode === "item"}
         <ItemForm
           invalidate={() => {
             preview = undefined;
+            wordReceipt = "";
             notice = "";
           }}
           {kind}
@@ -456,7 +519,7 @@
           >
             {text}
           </button>{/each}
-      {:else if mode === "settings"}
+      {:else if mode === "settings" && style}
         <form
           class="stack"
           oninput={() => (changes.dirty = true)}
@@ -475,39 +538,7 @@
               bind:value={pages}
             />
           </label>
-          <div class="fields">
-            {#each Object.entries(style) as [key, value]}
-              {#if typeof value === "boolean"}<label>
-                  <input
-                    type="checkbox"
-                    checked={value}
-                    onchange={(e) => (style[key] = e.currentTarget.checked)}
-                  />{key}
-                </label>
-              {:else if typeof value === "number"}<label>
-                  {key.replace("_", " ")}<input
-                    type="number"
-                    required
-                    step="any"
-                    {value}
-                    oninput={(e) =>
-                      (style[key] = e.currentTarget.valueAsNumber)}
-                  />
-                </label>
-              {:else if key === "marker"}<label>
-                  Bullet marker<select bind:value={style[key]}>
-                    {#each ["•", "–", "▪", "·"] as m}<option>{m}</option>{/each}
-                  </select>
-                </label>
-              {:else if key === "color"}<label>
-                  Color<input
-                    type="color"
-                    {value}
-                    oninput={(e) => (style[key] = e.currentTarget.value)}
-                  />
-                </label>{/if}
-            {/each}
-          </div>
+          <DesignFields bind:style />
           <button class="primary">Save design</button>
         </form>
       {:else if mode === "resume.refill" || mode === "resume.refit"}
@@ -525,20 +556,7 @@
           Apply proposed changes
         </button>
       {:else}
-        <button
-          onclick={() =>
-            author("profile", undefined, {
-              id: "profile",
-              kind: "profile",
-              fields: doc!.profile,
-              links: doc!.profile_links,
-              children: [],
-              source_id: null,
-              hidden: false,
-            })}
-        >
-          Contact details
-        </button>
+        <button onclick={editProfile}> Contact details </button>
         <button onclick={settings}>Design and page target</button>
         <Review
           {view}
@@ -552,14 +570,7 @@
             </summary>
             <div class="stack">
               <div class="row">
-                <button
-                  onclick={() => {
-                    section = $state.snapshot(s);
-                    mode = "section";
-                  }}
-                >
-                  Edit section
-                </button>
+                <button onclick={() => editSection(s)}> Edit section </button>
                 <button
                   disabled={!i}
                   onclick={() =>
@@ -714,11 +725,15 @@
           {target?.warnings.length === 1 ? "warning" : "warnings"}
         </span>
       </div>
-      {#each target?.svg?.split("<!-- PAGE_BREAK -->") ?? [] as svg, i}<img
-          alt={"Résumé page " + (i + 1)}
-          src={"data:image/svg+xml;charset=utf-8," +
-            encodeURIComponent(svg.trim())}
-        />{/each}
+      {#if !mode && target?.edit_regions.some((regions) => regions.length)}
+        <small class="muted">Select text on the page to edit it.</small>
+      {/if}
+      {#if target}
+        <ProofPages
+          preview={target}
+          edit={mode || changes.busy ? undefined : editBlock}
+        />
+      {/if}
     </section>
   </div>
 {/if}
@@ -739,11 +754,6 @@
     top: 5rem;
     max-height: calc(100vh - 6rem);
     overflow: auto;
-  }
-  img {
-    width: 100%;
-    background: white;
-    border: 1px solid var(--line);
   }
   @media (max-width: 780px) {
     .editor {

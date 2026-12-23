@@ -13,8 +13,6 @@ const archives = [
   "ablebase-cli-macos.tar.gz",
   "ablebase-cli-windows-x86_64.zip",
 ];
-const cliArchives = version => version === "0.2.2" ? archives :
-  [...archives, ...archives.map(name => "recovery-v0.2.2-" + name)];
 const lookupDelaysMs = [250, 500, 1000, 2000, 4000];
 
 function gh(...args) {
@@ -50,7 +48,7 @@ export function expectedDraftAssets(version) {
     `Ablebase_${version}_aarch64.dmg`,
     "Ablebase_aarch64.app.tar.gz",
     "Ablebase_aarch64.app.tar.gz.sig",
-    ...cliArchives(version).flatMap(name => [name, name + ".sha256"]),
+    ...archives.flatMap(name => [name, name + ".sha256"]),
   ];
 }
 
@@ -154,7 +152,7 @@ export function release(command, tag, run = gh, options = {}) {
 
     const downloads = [
       ...expected.filter(name => !name.endsWith(".sha256")),
-      ...cliArchives(version).map(name => name + ".sha256"),
+      ...archives.map(name => name + ".sha256"),
     ];
     guardedRun("release", "download", tag, "-R", repo, ...downloads.flatMap(name => ["-p", name]), "-D", dir);
 
@@ -191,7 +189,7 @@ export function release(command, tag, run = gh, options = {}) {
         throw new Error("Invalid signature for " + file + ": " + error.message);
       }
     }
-    const sums = cliArchives(version).map(file => {
+    const sums = archives.map(file => {
       const line = read(file + ".sha256");
       const [hash, name, extra] = line.split(/\s+/);
       assert.equal(extra, undefined, "Expected one checksum per file");

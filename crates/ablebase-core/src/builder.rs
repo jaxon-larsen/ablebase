@@ -6,9 +6,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PaperSize {
+    UsLetter,
+    A4,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Style {
+    pub paper_size: PaperSize,
+    pub show_gpa: bool,
+    pub show_project_type: bool,
     pub name: String,
     pub serif: bool,
     pub centered: bool,
@@ -26,6 +36,9 @@ pub struct Style {
 impl Default for Style {
     fn default() -> Self {
         Self {
+            paper_size: PaperSize::UsLetter,
+            show_gpa: true,
+            show_project_type: false,
             name: "Modern".into(),
             serif: false,
             centered: false,
@@ -111,6 +124,7 @@ pub struct Section<P = Placement> {
     #[serde(alias = "max_bullets_per_entry")]
     pub per_entry: Option<usize>,
     pub max_skills_per_heading: Option<usize>,
+    pub linked_only: bool,
     pub skill_target: Option<usize>,
     pub min_course_number: Option<u32>,
     pub order: String,
@@ -133,6 +147,7 @@ impl<P> Section<P> {
             max_bullets: self.max_bullets,
             per_entry: self.per_entry,
             max_skills_per_heading: self.max_skills_per_heading,
+            linked_only: self.linked_only,
             skill_target: self.skill_target,
             min_course_number: self.min_course_number,
             order: self.order,
@@ -145,7 +160,9 @@ impl<P> Section<P> {
             .skill_target
             .zip(self.max_entries)
             .is_some_and(|(t, m)| t > m)
-            || ((self.skill_target.is_some() || self.max_skills_per_heading.is_some())
+            || ((self.linked_only
+                || self.skill_target.is_some()
+                || self.max_skills_per_heading.is_some())
                 && !self.sources.iter().any(|k| k == "skill"))
             || (self.min_course_number.is_some() && !self.sources.iter().any(|k| k == "class"))
         {
@@ -519,6 +536,13 @@ pub fn required<'a>(p: &'a Value, key: &str) -> Result<&'a str> {
         .ok_or_else(|| Error::InvalidParams(format!("{key} is required")))
 }
 impl<P> Section<P> {
+    pub fn allowed(&self, record: &Record, rules: &crate::validate::RuleContext) -> bool {
+        self.course_allowed(&record.id, rules)
+            && (!self.linked_only
+                || record.preset != "skill"
+                || rules.linked_skills.contains(&record.id))
+    }
+
     pub fn course_allowed(&self, id: &str, rules: &crate::validate::RuleContext) -> bool {
         self.min_course_number
             .zip(rules.course_numbers.get(id))
@@ -747,7 +771,7 @@ impl Outline {
                 .iter()
                 .filter(|e| {
                     s.accepts(e)
-                        && s.course_allowed(&e.id, rules)
+                        && s.allowed(e, rules)
                         && (e.id == "profile"
                             || picks.entities.contains(&e.id)
                             || picks.skills.contains(&e.id)

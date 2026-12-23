@@ -13,6 +13,7 @@ pub(super) struct Patch {
     section_id: String,
     title: Option<String>,
     hidden: Option<bool>,
+    linked_only: Option<bool>,
     sources: Option<Vec<String>>,
     tags: Option<Vec<String>>,
     exclude_tags: Option<Vec<String>>,
@@ -37,6 +38,7 @@ impl Patch {
         patch!(
             title,
             hidden,
+            linked_only,
             sources,
             tags,
             exclude_tags,

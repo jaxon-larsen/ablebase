@@ -5,7 +5,6 @@ export type Fields = Record<string, string>;
 export type Conversion = {
   status: string;
   destination: string;
-  reader_available: boolean;
   preview_id: string;
   drafts: number;
   postings: number;
@@ -18,7 +17,6 @@ export type Conversion = {
     "transferred" | "duplicates" | "conflicts" | "unmatched",
     unknown[]
   >;
-  recovery_dir?: string;
   warning?: string;
   ABLEBASE_DB?: string;
 };
@@ -44,12 +42,30 @@ export type Section = {
   max_entries: number | null;
   max_bullets: number | null;
   per_entry: number | null;
+  linked_only: boolean;
   skill_target: number | null;
   max_skills_per_heading: number | null;
   min_course_number: number | null;
   placements: Placement[];
 };
-export type Style = Record<string, string | number | boolean>;
+export type Style = {
+  name: string;
+  paper_size: "us-letter" | "a4";
+  show_gpa: boolean;
+  show_project_type: boolean;
+  serif: boolean;
+  centered: boolean;
+  uppercase: boolean;
+  rule: boolean;
+  color: string;
+  size: number;
+  name_size: number;
+  margin: number;
+  gap: number;
+  leading: number;
+  indent: number;
+  marker: string;
+};
 export type Template = {
   template_id: string;
   name: string;
@@ -77,7 +93,15 @@ export type Review = {
 };
 export type Preview = Summary &
   Review & {
-    svg: string;
+    svg: string | null;
+    document_map: { id: string; text: string }[];
+    edit_regions: {
+      id: string;
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+    }[][];
     document: {
       profile: Fields;
       profile_links: Fields;
@@ -125,12 +149,28 @@ export type Descriptor = {
 };
 export type Link = { from_id: string; to_id: string; rel: string };
 export type Library = { kinds: Descriptor[]; entries: Entry[]; links: Link[] };
-type Proposal = {
+export type Proposal = {
   skill_id: string;
   name: string;
   term: string;
   reason: string;
   priority: string;
+};
+export type MatchReview = {
+  matched: Proposal[];
+  unresolved: Proposal[];
+  unmatched_jd_terms: string[];
+  skills: Record<
+    string,
+    {
+      name: string;
+      aliases: string[];
+      category: string | null;
+      linked: boolean;
+      possible_duplicates: string[];
+      general_score: number;
+    }
+  >;
 };
 type Model = {
   enabled: boolean;
@@ -154,11 +194,7 @@ type Replies = {
   "resume.preview": Preview;
   "resume.review": Review;
   "resume.acknowledge": Summary;
-  "resume.match": {
-    matched: Proposal[];
-    unresolved: Proposal[];
-    unmatched_jd_terms: string[];
-  };
+  "resume.match": MatchReview;
   "resume.edit": Summary;
   "resume.duplicate": Summary;
   "resume.delete": { deleted: string };
@@ -177,6 +213,10 @@ type Replies = {
   };
   "resume.export": Receipt & Review;
   "resume.exports": { exports: Receipt[] };
+  "template.preview": {
+    svg: string | null;
+    document_map: Preview["document_map"];
+  };
   "template.list": { templates: Template[] };
   "template.sections": { sections: Section[] };
   "template.save": Template;
@@ -261,3 +301,6 @@ export const primary = (entry: Entry) =>
       entry.id,
   );
 export const resumeUrl = (id: string) => "/resume/" + encodeURIComponent(id);
+
+export const openWordExport = (receiptId: string) =>
+  invoke<void>("open_word_export", { receiptId });

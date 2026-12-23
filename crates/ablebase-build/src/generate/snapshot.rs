@@ -30,6 +30,8 @@ pub(crate) fn entry(record: &Record, skills: &HashMap<String, String>) -> Placem
         "organization",
         "location",
         "degree",
+        "gpa",
+        "project_type",
         "minor",
         "graduation",
         "issuer",

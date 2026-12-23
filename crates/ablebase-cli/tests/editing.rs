@@ -710,3 +710,140 @@ fn restore_backup(lib: &Library, path: &std::path::Path) {
     );
     assert!(std::path::Path::new(restored["backup"].as_str().unwrap()).is_file());
 }
+
+#[test]
+fn draft_design_keeps_facts_and_controls_both_formats() {
+    let lib = Library::new();
+    lib.entry(
+        "education",
+        json!({"institution":"Academy","degree":"History","gpa":"3.91 / 4"}),
+    );
+    lib.entry(
+        "project",
+        json!({"name":"Catalog","project_type":"Capstone"}),
+    );
+    let build=lib.call("resume.build",json!({"page_target":0,"sections":[{"title":"Education","sources":["education"]},{"title":"Work","sources":["project"]}]}),0);
+    let id = &build["resume_id"];
+    let doc = lib.document(&build);
+    assert_eq!(doc["style"]["paper_size"], "us-letter");
+    assert_eq!(
+        doc["sections"][0]["placements"][0]["fields"]["gpa"],
+        "3.91 / 4"
+    );
+    assert_eq!(
+        doc["sections"][1]["placements"][0]["fields"]["project_type"],
+        "Capstone"
+    );
+    let check = |a4: bool| {
+        let preview = lib.call("resume.preview", json!({"resume_id":id}), 0);
+        let text = preview["document_map"].to_string();
+        assert_eq!(text.contains("3.91"), !a4);
+        assert_eq!(text.contains("Capstone"), a4);
+        let svg = preview["svg"].as_str().unwrap();
+        assert!(
+            svg.contains(if a4 {
+                "viewBox=\"0 0 595."
+            } else {
+                "viewBox=\"0 0 612"
+            }),
+            "{}",
+            &svg[..200]
+        );
+        for format in ["docx", "pdf"] {
+            let path = lib.path.with_extension(format);
+            let result = lib.call(
+                "resume.export",
+                json!({"resume_id":id,"format":format,"path":path}),
+                0,
+            );
+            assert_eq!(result["document_map"], preview["document_map"]);
+            let content = if format == "docx" {
+                let xml = exports::docx_parts(&path).0;
+                assert!(xml.contains(if a4 {
+                    r#"w:pgSz w:w="11906" w:h="16838""#
+                } else {
+                    r#"w:pgSz w:w="12240" w:h="15840""#
+                }));
+                Some(xml)
+            } else {
+                exports::extract_pdf_text(&path)
+            };
+            if let Some(text) = content {
+                assert_eq!(text.contains("3.91"), !a4);
+                assert_eq!(text.contains("Capstone"), a4);
+            }
+        }
+    };
+    check(false);
+    let mut style = doc["style"].clone();
+    style["paper_size"] = json!("a4");
+    style["show_gpa"] = json!(false);
+    style["show_project_type"] = json!(true);
+    lib.call(
+        "resume.edit",
+        json!({"resume_id":id,"expected_revision":1,"edits":[{"op":"set_style","style":style}]}),
+        0,
+    );
+    assert_eq!(doc["sections"], lib.document(&build)["sections"]);
+    check(true);
+    let template = lib.call("template.save", json!({"name":"A4","resume_id":id}), 0);
+    assert_eq!(template["style"], style);
+    let reused = lib.call(
+        "resume.build",
+        json!({"template_id":template["template_id"]}),
+        0,
+    );
+    assert_eq!(lib.document(&reused)["style"], style);
+    let bad = json!({"resume_id":id,"expected_revision":2,"edits":[{"op":"set_style","style":{"paper_size":"legal"}}]});
+    lib.call("resume.edit", bad, 2);
+    lib.call(
+        "resume.undo",
+        json!({"resume_id":id,"expected_revision":2}),
+        0,
+    );
+    assert_eq!(lib.document(&build), doc);
+}
+
+#[test]
+fn preview_targets_follow_occurrences_without_export_links() {
+    let lib = Library::new();
+    let draft = lib.call(
+        "resume.create",
+        json!({"label":"Targets","template_id":"blank","sections":[{"id":"work","title":"Work"}]}),
+        0,
+    );
+    let id = &draft["resume_id"];
+    lib.call("resume.edit",json!({"resume_id":id,"expected_revision":1,"edits":[
+   {"op":"set_profile","fields":{"full_name":"Example Author"}},
+   {"op":"add_placement","section_id":"work","placement":{"id":"parent","kind":"role","fields":{"title":"Analyst"},"children":[
+   {"id":"one","kind":"bullet","fields":{"text":"Analyzed trends"}},
+   {"id":"two","kind":"bullet","fields":{"text":"Analyzed trends"}},
+   {"id":"hidden","hidden":true,"kind":"bullet","fields":{"text":"Hidden"}}]}}
+ ]}),0);
+    let before = lib.archive();
+    let preview = lib.call("resume.preview", json!({"resume_id":id}), 0);
+    assert_eq!(before, lib.archive());
+    let targets = preview["edit_regions"][0]
+        .as_array()
+        .expect("first page must have editing targets");
+    for key in ["profile", "work", "parent", "one", "two"] {
+        let region = targets
+            .iter()
+            .find(|r| r["id"] == key)
+            .unwrap_or_else(|| panic!("missing {key}"));
+        for dim in ["x", "y", "width", "height"] {
+            assert!((0.0..=1.0).contains(&region[dim].as_f64().unwrap()));
+        }
+    }
+    assert!(!targets.iter().any(|r| r["id"] == "hidden"));
+    let path = lib.path.with_extension("pdf");
+    lib.call(
+        "resume.export",
+        json!({"resume_id":id,"path":path,"format":"pdf"}),
+        0,
+    );
+    assert!(!std::fs::read(path)
+        .unwrap()
+        .windows(6)
+        .any(|w| w == b"block:"));
+}

@@ -80,6 +80,11 @@ fn document_xml(paragraphs: &[Paragraph], s: &Style) -> (String, String) {
   <Relationship Id="rId1" Type="{OFFICE_RELS}/styles" Target="styles.xml"/>
   <Relationship Id="rId2" Type="{OFFICE_RELS}/numbering" Target="numbering.xml"/>"#
     );
+    use ablebase_core::builder::PaperSize;
+    let (width, height) = match s.paper_size {
+        PaperSize::UsLetter => (12240, 15840),
+        PaperSize::A4 => (11906, 16838),
+    };
     let mut next_id = 3;
     for paragraph in paragraphs {
         let style = paragraph.kind.style();
@@ -89,7 +94,6 @@ fn document_xml(paragraphs: &[Paragraph], s: &Style) -> (String, String) {
         }
         {
             if matches!(paragraph.kind, ParagraphKind::Entry) {
-                let width = 12240;
                 let stop = width - (s.margin * 40.).round() as i32;
                 let _ = write!(
                     document,
@@ -130,7 +134,6 @@ fn document_xml(paragraphs: &[Paragraph], s: &Style) -> (String, String) {
         }
         document.push_str("</w:p>");
     }
-    let (width, height) = (12240, 15840);
     let margin = (s.margin * 20.).round() as i32;
     let _ = write!(
         document,

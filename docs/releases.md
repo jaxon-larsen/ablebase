@@ -37,6 +37,16 @@ The [smoke test](../apps/desktop/scripts/smoke-windows.mjs) starts its own Vite 
 3. For a draft, check which uploads succeeded. For an unknown state, resolve the access or API failure first. Record the cause you suspect, the evidence supporting it and why the next operation is safe. Retry only the affected job after the cause is addressed. A repeated failure requires a new hypothesis and a discriminating check.
 4. A rerun uses the workflow from the original commit. A fix pushed to the default branch cannot repair the old run. Inspect that version's upload steps before any rerun, especially older jobs using `--clobber`. Keep an already verified public release intact.
 
+## Migration capability review
+
+For any major architectural change or breaking migration, compare the candidate directly against the previous stable release before tagging. Classify every user-facing capability as **Preserved**, **Replaced**, or **Intentionally retired** with supporting verification, and review default output quality alongside feature availability.
+
+| Previous capability | Disposition | Verification |
+| --- | --- | --- |
+| Interactive preview | Preserved | Native smoke test |
+| Word preview | Replaced | Open exported DOCX |
+| Legacy reader | Intentionally retired | Migration decision |
+
 ## Draft visibility and updater files
 
 If preparation reports `Release missing after preparation`, inspect `gh release list -R jaxon-larsen/ablebase-releases` and the release API. The publisher retries draft lookup after creation. Once a single matching draft is visible, run `node apps/desktop/scripts/release.mjs guard vX.Y.Z` to confirm its state. Retry only the failed preparation job on the same tag. If the lookup is still inconclusive, resolve it before creating anything.

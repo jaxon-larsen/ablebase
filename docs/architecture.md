@@ -7,7 +7,7 @@
 1. Core owns [SQLite](schema.md), typed evidence, revisions, [templates](../crates/ablebase-core/src/template.rs) and [documents](../crates/ablebase-core/src/document.rs).
 2. Build creates an empty outline or [generates a snapshot](../crates/ablebase-build/src/generate.rs). A posting goes through [matching and scoring](scoring.md) with explicit confirmation. Optimize [ranks and fits](packer.md) eligible evidence using a measurement callback. Each build gets a new ID.
 3. [Edits](../crates/ablebase-build/src/manual.rs) target stable placement IDs. Documents own the copied content and retain optional source and variant IDs. A revision check guards mutations. [Review](../crates/ablebase-build/src/review.rs) compares sources with the saved version. An explicit, previewed shared change creates a separate library revision.
-4. Render [resolves the document](../crates/ablebase-render/src/resolved.rs) into ordered paragraphs, attribution and printed IDs. Preview, PDF and Word share this representation. Export computes a receipt over the published bytes.
+4. Render [resolves the document](../crates/ablebase-render/src/resolved.rs) into ordered paragraphs, attribution and printed IDs. Preview, PDF and Word share this representation. Template cards use the same renderer with fictional placements. The preview maps Typst link rectangles to placement IDs. The PDF excludes those editing links. Export computes a receipt over the published bytes. Desktop can open the most recent Word export by receipt ID after checking its path and digest against the live export.
 
 ## Portfolio and application workflows
 
@@ -30,6 +30,6 @@ Opening or creating a library in Desktop updates `state.json`.
 
 ### Library settings reference
 
-`library.settings` holds `default_template_id`, initially `professional`. An explicit template wins. Each draft receives its own copy. Deleting the selected custom template resets the default to Professional. Edit skill headings, aliases and context on the skill itself. Save reusable layout, source filters and limits as a template.
+`library.settings` holds `default_template_id`, initially `professional`. An explicit template wins. Each draft receives its own copy. Deleting the selected custom template resets the default to Professional. Edit skill headings, aliases and context on the skill itself. Save reusable layout, source filters and limits as a template. The [draft design](builder.md#design-and-page-size) carries paper size and field visibility. Both writers receive the same resolved text, and the PDF fitter measures the selected paper size.
 
 See [command migration](cli.md#v3-command-migration) for previous settings, and [the conversion plan](architecture-cutover.md#upgrade-and-recovery) for old databases.

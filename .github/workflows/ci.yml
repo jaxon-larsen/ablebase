@@ -181,6 +181,69 @@ jobs:
             echo "- rust cache hit: ${{ steps.rust-cache.outputs.cache-hit }}"
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # Informational until WebView2 operation is validated on hosted windows-latest runners.
+  desktop-smoke-windows:
+    name: windows desktop smoke
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - name: Decide whether desktop smoke is needed
+        id: needed
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          before="${{ github.event.before }}"
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            before="${{ github.event.pull_request.base.sha }}"
+          fi
+          if [ -z "$before" ] || [ "$before" = "0000000000000000000000000000000000000000" ]; then
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed="$(git diff --name-only "$before" "${{ github.sha }}")"
+          if printf '%s\n' "$changed" | grep -Eq '^(Cargo\.lock|Cargo\.toml|crates/|apps/desktop/|fixtures/demo/|\.github/workflows/ci\.yml)'; then
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.needed.outputs.needed == 'true'
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.needed.outputs.needed == 'true'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.needed.outputs.needed == 'true'
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Install frontend deps
+        if: steps.needed.outputs.needed == 'true'
+        run: npm --prefix apps/desktop ci
+      - name: Build debug Desktop and CLI
+        if: steps.needed.outputs.needed == 'true'
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
+        run: cargo build --locked -p ablebase-desktop -p ablebase-cli
+      - name: Run Windows Desktop smoke test
+        if: steps.needed.outputs.needed == 'true'
+        run: npm --prefix apps/desktop run smoke:windows
+      - name: Upload smoke diagnostics on failure
+        if: failure() && steps.needed.outputs.needed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-smoke-windows-diagnostics
+          path: dogfood/desktop-smoke-*
+          if-no-files-found: ignore
+          retention-days: 7
+
   # Release-mode CLI only (no Tauri/webkit, no tests). The Apply Bots download this artifact
   # instead of compiling ablebase locally. Not built for pull requests.
   cli-artifact:

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::db::Db;
 use crate::error::Result;
@@ -67,12 +67,36 @@ pub fn fold_name(name: &str) -> String {
 /// Shared rule evaluation context for pack, fit, and validate.
 #[derive(Debug, Clone, Default)]
 pub struct RuleContext {
+    pub linked_skills: HashSet<String>,
     pub skill_headings: BTreeMap<String, String>,
     pub skill_details: HashMap<String, Skill>,
     pub course_numbers: BTreeMap<String, u32>,
 }
 
 impl RuleContext {
+    /// A shared spelling is a review hint, never permission to merge identities.
+    pub fn possible_duplicates(&self) -> BTreeMap<&str, BTreeSet<&str>> {
+        let mut terms: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+        for s in self.skill_details.values().filter(|s| !s.exclude) {
+            for term in std::iter::once(&s.name).chain(&s.aliases) {
+                let key = fold_name(term);
+                if !key.is_empty() {
+                    terms.entry(key).or_default().insert(&s.id);
+                }
+            }
+        }
+        let mut peers: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for ids in terms.values().filter(|ids| ids.len() > 1) {
+            for id in ids {
+                peers
+                    .entry(id)
+                    .or_default()
+                    .extend(ids.iter().filter(|other| *other != id));
+            }
+        }
+        peers
+    }
+
     pub fn load(db: &Db) -> Result<Self> {
         let mut skill_headings = BTreeMap::new();
         let mut skill_details = HashMap::new();
@@ -93,7 +117,23 @@ impl RuleContext {
                 course_numbers.insert(cls.id, num);
             }
         }
+        let mut linked_skills = HashSet::new();
+        for link in db.list_entity_links(None)? {
+            match (
+                skill_details.contains_key(&link.from_id),
+                skill_details.contains_key(&link.to_id),
+            ) {
+                (true, false) => {
+                    linked_skills.insert(link.from_id);
+                }
+                (false, true) => {
+                    linked_skills.insert(link.to_id);
+                }
+                _ => {}
+            }
+        }
         Ok(Self {
+            linked_skills,
             skill_headings,
             skill_details,
             course_numbers,

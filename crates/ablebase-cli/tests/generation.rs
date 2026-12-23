@@ -336,3 +336,262 @@ fn skill_reservations_survive_pdf_fit_without_expanding_confirmation() {
         26
     );
 }
+
+#[test]
+fn default_fit_keeps_skills_and_bullets_on_crowded_pages() {
+    let lib = Library::new();
+    let role = lib.entry(
+        "experience",
+        json!({"title":"Developer","organization":"Example"}),
+    );
+    for i in 0..32 {
+        lib.db
+            .create_bullet(
+                &role,
+                &format!("Kubernetes automation {i} {}", "deployment ".repeat(16)),
+                false,
+                false,
+            )
+            .unwrap();
+    }
+    let skill = lib.entry("skill", json!({"name":"Kubernetes"}));
+    lib.entry("skill", json!({"name":"Python"}));
+    for template in ["professional", "technical"] {
+        for tailored in [true, false] {
+            let mut params = json!({"template_id":template,"page_target":1});
+            if tailored {
+                params["posting"] = json!("Requirements: Kubernetes");
+                params["accept_matches"] = json!(true);
+            }
+            let build = lib.call("resume.build", params, 0);
+            let report = &build["report"];
+            let printed = report["printed"]["source_ids"].as_array().unwrap();
+            assert!(
+                printed.contains(&json!(skill)),
+                "{template}, tailored={tailored}"
+            );
+            assert!(printed.iter().any(|id| id.as_str().unwrap().contains(':')));
+            assert_eq!(report["page_count"], 1);
+            assert_eq!(report["omitted_required_skills"], json!([]));
+            assert!(!report["trimmed"].as_array().unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
+fn skill_review_and_opt_in_link_filter_agree() {
+    let lib = Library::new();
+    let role = lib.entry(
+        "experience",
+        json!({"title":"Analyst","organization":"Example"}),
+    );
+    let a = lib.entry("skill", json!({"name":"Rust","aliases":["Ferris"]}));
+    let b = lib.entry("skill", json!({"name":"FERRIS"}));
+    let plus = lib.entry("skill", json!({"name":"C++"}));
+    lib.entry("skill", json!({"name":"C"}));
+    lib.call("entry.link", json!({"from_id":a,"to_id":role}), 0);
+    lib.call("entry.link", json!({"from_id":role,"to_id":plus}), 0);
+    let review = lib.call("resume.match", json!({"posting":"Rust, Ferris, C++"}), 0);
+    let skills = &review["skills"];
+    assert_eq!(skills[&a]["linked"], true);
+    assert_eq!(skills[&b]["linked"], false);
+    assert_eq!(skills[&plus]["linked"], true);
+    assert_eq!(skills[&a]["possible_duplicates"], json!([b]));
+    assert_eq!(skills[&plus]["possible_duplicates"], json!([]));
+    let all = lib.call(
+        "resume.build",
+        json!({"posting":"Rust, Ferris, C++","confirmed_skills":[a,b,plus],"page_target":0}),
+        0,
+    );
+    assert!(all["report"]["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|warning| warning
+            .as_str()
+            .unwrap()
+            .contains("possible duplicate skills")));
+    let build = lib.call(
+        "resume.build",
+        json!({"posting":"Rust, Ferris, C++","confirmed_skills":[a,b,plus],"page_target":0,
+    "sections":[{"title":"Skills","sources":["skill"],"linked_only":true}]}),
+        0,
+    );
+    let printed = build["report"]["printed"]["source_ids"].as_array().unwrap();
+    assert!(printed.contains(&json!(a)));
+    assert!(!printed.contains(&json!(b)));
+    let id = &build["resume_id"];
+    let picker = lib.call("resume.evidence", json!({"resume_id":id}), 0);
+    assert!(picker["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["source_id"] == b && c["reason"] == "unlinked_skill"));
+    let sid = &lib.document(&build)["sections"][0]["id"];
+    lib.call("resume.edit",json!({"resume_id":id,"expected_revision":1,"edits":[{"op":"update_section","section_id":sid,"linked_only":false}]}),0);
+    let refill = lib.call(
+        "resume.refill",
+        json!({"resume_id":id,"expected_revision":2}),
+        0,
+    );
+    assert!(refill["printed"]["source_ids"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(b)));
+}
+
+#[test]
+fn template_sample_uses_shared_layout_without_reading_private_content() {
+    let lib = Library::new();
+    lib.entry(
+        "experience",
+        json!({"title":"PRIVATE FACT","organization":"Example"}),
+    );
+    let draft=lib.call("resume.create",json!({"label":"PRIVATE LABEL","sections":[{"title":"Community","sources":["experience"]}]}),0);
+    let template = lib.call(
+        "template.save",
+        json!({"resume_id":draft["resume_id"],"name":"Saved"}),
+        0,
+    );
+    let before = lib.archive();
+    for id in [
+        json!("professional"),
+        json!("technical"),
+        template["template_id"].clone(),
+    ] {
+        let sample = lib.call("template.preview", json!({"template_id":id}), 0);
+        assert!(sample["svg"].as_str().unwrap().contains("<svg"));
+        assert!(!sample.to_string().contains("PRIVATE"));
+        if id == template["template_id"] {
+            assert!(sample["document_map"].to_string().contains("Community"));
+        }
+    }
+    assert_eq!(lib.archive(), before);
+}
+
+#[test]
+fn default_one_page_quality_balances_skills_and_experience() {
+    let lib = Library::new();
+    let roles = [
+        lib.entry(
+            "experience",
+            json!({"title":"Senior Engineer","organization":"Northwind","start_date":"2023-01"}),
+        ),
+        lib.entry(
+            "experience",
+            json!({"title":"Platform Developer","organization":"Contoso","start_date":"2020-01"}),
+        ),
+    ];
+    let skill_names = [
+        "Kubernetes",
+        "PostgreSQL",
+        "Rust",
+        "TypeScript",
+        "Terraform",
+        "Docker",
+        "GraphQL",
+        "Redis",
+    ];
+    let skills: Vec<_> = skill_names
+        .iter()
+        .map(|name| lib.entry("skill", json!({"name": name})))
+        .collect();
+    for (ri, role) in roles.iter().enumerate() {
+        for bi in 0..8 {
+            let bullet = lib
+                .db
+                .create_bullet(
+                    role,
+                    &format!(
+                        "Delivered {} service improvement {} with measurable reliability gains across production clusters.",
+                        skill_names[(ri * 3 + bi) % 6],
+                        bi + 1
+                    ),
+                    false,
+                    false,
+                )
+                .unwrap();
+            if bi < 3 {
+                lib.call(
+                    "entry.link",
+                    json!({"from_id": role, "to_id": skills[(ri * 3 + bi) % 6]}),
+                    0,
+                );
+            }
+            let _ = bullet;
+        }
+    }
+    let posting = "Requirements: Kubernetes, PostgreSQL, and Rust experience.";
+    let required = [&skills[0], &skills[1], &skills[2]];
+    let is_bullet = |id: &Value| id.as_str().is_some_and(|s| s.contains(':'));
+    let is_skill = |id: &Value| id.as_str().is_some_and(|s| s.starts_with("skills/"));
+
+    for template in ["professional", "technical"] {
+        for tailored in [false, true] {
+            let mut params = json!({"template_id": template, "page_target": 1});
+            if tailored {
+                params["posting"] = json!(posting);
+                params["accept_matches"] = json!(true);
+            }
+            let build = lib.call("resume.build", params, 0);
+            let report = &build["report"];
+            let printed = report["printed"]["source_ids"].as_array().unwrap();
+            let skill_count = printed.iter().filter(|id| is_skill(id)).count();
+            let bullet_count = printed.iter().filter(|id| is_bullet(id)).count();
+            assert_eq!(report["page_count"], 1, "{template} tailored={tailored}");
+            assert!(
+                skill_count >= 2,
+                "expected multiple skills on {template} tailored={tailored}, got {skill_count}"
+            );
+            assert!(
+                bullet_count >= 2,
+                "expected multiple bullets on {template} tailored={tailored}, got {bullet_count}"
+            );
+            if tailored {
+                assert_eq!(report["omitted_required_skills"], json!([]));
+                for req in required {
+                    assert!(
+                        printed.contains(&json!(req)),
+                        "missing required {req} on {template}"
+                    );
+                }
+            }
+        }
+    }
+
+    // Explicit section limits still constrain automatic selection.
+    let limited = lib.call(
+        "resume.build",
+        json!({
+            "page_target": 1,
+            "sections": [
+                {"title": "Experience", "sources": ["experience"], "max_entries": 1},
+                {"title": "Skills", "sources": ["skill"], "skill_target": 4, "max_entries": 4}
+            ]
+        }),
+        0,
+    );
+    let limited_ids = limited["report"]["printed"]["source_ids"]
+        .as_array()
+        .unwrap();
+    let role_count = limited_ids
+        .iter()
+        .filter(|id| {
+            id.as_str()
+                .is_some_and(|s| s.starts_with("experience/") && !s.contains(':'))
+        })
+        .count();
+    let limited_skills = limited_ids.iter().filter(|id| is_skill(id)).count();
+    assert_eq!(role_count, 1);
+    assert!((2..=4).contains(&limited_skills));
+
+    // Explicit empty confirmation prints no skills even with unlimited space.
+    let empty = lib.call(
+        "resume.build",
+        json!({"posting": posting, "confirmed_skills": [], "page_target": 0}),
+        0,
+    );
+    let empty_ids = empty["report"]["printed"]["source_ids"].as_array().unwrap();
+    assert_eq!(empty_ids.iter().filter(|id| is_skill(id)).count(), 0);
+    assert!(empty_ids.iter().filter(|id| is_bullet(id)).count() >= 2);
+}

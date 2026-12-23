@@ -129,7 +129,7 @@ jobs:
             . -> target
             apps/desktop/src-tauri -> target
           shared-key: desktop-release
-          save-if: false
+          save-if: ${{ github.ref_type == 'tag' && matrix.platform != 'windows-latest' }}
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -289,16 +289,6 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact }}
 
-      - name: Verify recovery with the previous platform release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.RELEASES_GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          gh release download v0.2.2 -R jaxon-larsen/ablebase-releases -p "${{ matrix.artifact }}" -D "$RUNNER_TEMP/previous"
-          node scripts/prepare-recovery.mjs "$RUNNER_TEMP/previous/${{ matrix.artifact }}"
-          node scripts/test-recovery.mjs "$RUNNER_TEMP/ablebase-cli-public/${{ matrix.bin }}" "$RUNNER_TEMP/previous/reader/${{ matrix.bin }}"
-
       - name: Attach CLI binary and checksum to draft release
         shell: bash
         env:
@@ -307,8 +297,7 @@ jobs:
         run: |
           set -euo pipefail
           node apps/desktop/scripts/release.mjs guard "$TAG"
-          gh release upload "$TAG" "${{ matrix.artifact }}" "${{ matrix.artifact }}.sha256" \
-            "recovery-v0.2.2-${{ matrix.artifact }}" "recovery-v0.2.2-${{ matrix.artifact }}.sha256" -R jaxon-larsen/ablebase-releases --clobber
+          gh release upload "$TAG" "${{ matrix.artifact }}" "${{ matrix.artifact }}.sha256" -R jaxon-larsen/ablebase-releases --clobber
 
       - name: Record CLI timings
         if: always()

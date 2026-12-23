@@ -23,9 +23,7 @@ pub fn select_document(
         let mut sections = outline
             .sections
             .iter()
-            .filter(|s| {
-                s.accepts(record) && s.max_entries != Some(0) && s.course_allowed(&record.id, rules)
-            })
+            .filter(|s| s.accepts(record) && s.max_entries != Some(0) && s.allowed(record, rules))
             .peekable();
         if sections.peek().is_some() {
             eligible.insert(&record.id);
@@ -99,10 +97,8 @@ pub fn fit_document(
     }
 
     let mut reserved = HashSet::new();
+    let mut balanced = HashSet::new();
     for section in &doc.sections {
-        let Some(count) = section.skill_target else {
-            continue;
-        };
         let skills: HashSet<_> = section
             .placements
             .iter()
@@ -110,6 +106,10 @@ pub fn fit_document(
             .flat_map(|p| &p.children)
             .filter_map(|p| p.source_id.as_ref())
             .collect();
+        let Some(count) = section.skill_target else {
+            balanced.extend(skills);
+            continue;
+        };
         reserved.extend(
             ranked
                 .skills
@@ -120,25 +120,54 @@ pub fn fit_document(
     }
     let visible = sources(&doc);
     let education = EntityKind::Education;
-    let order: Vec<&str> = std::iter::once("profile")
+    let mut order: Vec<&str> = std::iter::once("profile")
         .chain(
             ranked
                 .skills
                 .iter()
                 .filter(|id| reserved.contains(*id))
-                .chain(ranked.entities.iter().filter(|id| education.id_matches(id)))
-                .chain(&ranked.bullets)
-                .chain(ranked.skills.iter().filter(|id| !reserved.contains(*id)))
-                .chain(
-                    ranked
-                        .entities
-                        .iter()
-                        .filter(|id| !education.id_matches(id)),
-                )
                 .map(String::as_str),
         )
-        .filter(|id| visible.contains(id))
+        .chain(
+            ranked
+                .entities
+                .iter()
+                .filter(|id| education.id_matches(id))
+                .map(String::as_str),
+        )
         .collect();
+
+    // Give supporting evidence more turns than compact skill labels. An
+    // unset target competes throughout fitting, with no minimum or cap.
+    let mut skills = ranked.skills.iter().filter(|id| balanced.contains(*id));
+    let mut bullets = ranked
+        .bullets
+        .iter()
+        .filter(|id| visible.contains(id.as_str()));
+    while let Some(bullet) = bullets.next() {
+        if let Some(skill) = skills.next() {
+            order.push(skill);
+        }
+        order.push(bullet);
+        if let Some(second) = bullets.next() {
+            order.push(second);
+        }
+    }
+    order.extend(skills.map(String::as_str));
+    order.extend(
+        ranked
+            .skills
+            .iter()
+            .filter(|id| !reserved.contains(*id) && !balanced.contains(*id))
+            .chain(
+                ranked
+                    .entities
+                    .iter()
+                    .filter(|id| !education.id_matches(id)),
+            )
+            .map(String::as_str),
+    );
+    order.retain(|id| visible.contains(id));
 
     // Find the longest ranked prefix, then try smaller items below the cut.
     let mut lo = 0;
@@ -181,7 +210,7 @@ pub fn fit_document(
 
 // Refit is the only operation allowed to drop existing automatic choices.
 // Charge protected items first, regardless of their display positions.
-pub fn apply_section_limits(doc: &mut Document) {
+pub fn apply_section_limits(doc: &mut Document, rules: &RuleContext) {
     use std::collections::HashMap;
     for section in doc.sections.iter_mut().filter(|s| !s.hidden) {
         let mut entries = section.max_entries.unwrap_or(usize::MAX);
@@ -200,7 +229,11 @@ pub fn apply_section_limits(doc: &mut Document) {
                         .iter()
                         .filter(|c| !c.hidden && c.manual == protected)
                     {
-                        if protected || (*room > 0 && entries > 0) {
+                        let eligible = !section.linked_only
+                            || c.source_id
+                                .as_ref()
+                                .is_some_and(|id| rules.linked_skills.contains(id));
+                        if protected || (eligible && *room > 0 && entries > 0) {
                             keep.insert(c.id.clone());
                             *room = room.saturating_sub(1);
                             entries = entries.saturating_sub(1);

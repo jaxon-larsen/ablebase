@@ -14,8 +14,6 @@ enum ApiCommand {
     Upgrade(ablebase_core::upgrade::Upgrade),
     #[serde(rename = "library.restore")]
     Restore(ablebase_core::upgrade::Restore),
-    #[serde(rename = "library.retain_reader")]
-    RetainReader { reader: PathBuf },
     #[serde(rename = "library.create")]
     Create {},
     #[serde(rename = "library.backup")]
@@ -48,6 +46,8 @@ enum ApiCommand {
     Templates {},
     #[serde(rename = "template.get")]
     Template { template_id: String },
+    #[serde(rename = "template.preview")]
+    TemplatePreview { template_id: String },
     #[serde(rename = "template.save")]
     SaveTemplate { resume_id: String, name: String },
     #[serde(rename = "template.delete")]
@@ -173,7 +173,6 @@ pub fn dispatch_json(input: &[u8], db_path: Option<&Path>) -> (Response, i32) {
             None if matches!(
                 command,
                 ApiCommand::Unknown
-                    | ApiCommand::RetainReader { .. }
                     | ApiCommand::Status {}
                     | ApiCommand::Prepare { .. }
                     | ApiCommand::Enable { .. }
@@ -231,9 +230,6 @@ pub fn dispatch_json(input: &[u8], db_path: Option<&Path>) -> (Response, i32) {
                 embed::delete_cached_models().map_err(Error::InvalidParams)?;
                 Ok(json!(embed::status()))
             }
-            ApiCommand::RetainReader { reader } => Ok(
-                json!({"reader":ablebase_core::upgrade::retain_reader(&reader)?.ok_or_else(||Error::InvalidParams("select the released v0.2.2 CLI".into()))?}),
-            ),
             ApiCommand::Restore(request) => request.run(&path),
             ApiCommand::Upgrade(request) => request.run(&path, db_path.is_some()),
             ApiCommand::Info {} => {
@@ -294,6 +290,9 @@ pub fn dispatch_json(input: &[u8], db_path: Option<&Path>) -> (Response, i32) {
             }
             ApiCommand::Templates {} => {
                 Ok(json!({"templates":Db::read_current(&path)?.templates()?}))
+            }
+            ApiCommand::TemplatePreview { template_id } => {
+                crate::generate::template_preview(&Db::read_current(&path)?, &template_id)
             }
             ApiCommand::Template { template_id } => Ok(serde_json::to_value(
                 Db::read_current(&path)?.template(&template_id)?,
