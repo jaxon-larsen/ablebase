@@ -93,9 +93,14 @@ fn read(path: &Path) -> Result<(LibraryBundle, Value, Value)> {
             .map(|v| (v[0].as_str(), v[1].as_str()))
             .collect();
         if metadata.len() != entries.len()
-            || entries
-                .iter()
-                .any(|r| !keys.contains(&(Some(&r.id), Some(&r.preset))))
+            || entries.iter().any(|r| {
+                let stored = if r.id.starts_with("custom/") {
+                    "custom"
+                } else {
+                    &r.preset
+                };
+                !keys.contains(&(Some(&r.id), Some(stored)))
+            })
             || identities.len() as i64 != count(test.conn(), "identity_registry")?
             || identities.iter().any(|r| {
                 r[2] == true

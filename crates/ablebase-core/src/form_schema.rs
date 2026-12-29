@@ -12,6 +12,10 @@ pub struct FormField {
     pub detail: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub multiline: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub printable: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shareable: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -30,6 +34,8 @@ impl FormField {
             label,
             detail: false,
             multiline: false,
+            printable: false,
+            shareable: false,
         }
     }
 
@@ -39,6 +45,8 @@ impl FormField {
             label,
             detail: true,
             multiline: false,
+            printable: false,
+            shareable: false,
         }
     }
 
@@ -48,8 +56,50 @@ impl FormField {
             label,
             detail: true,
             multiline: true,
+            printable: false,
+            shareable: false,
         }
     }
+}
+
+fn is_printable(kind: EntityKind, name: &str) -> bool {
+    match kind {
+        EntityKind::Profile => matches!(
+            name,
+            "full_name" | "headline" | "location" | "email" | "phone" | "summary"
+        ),
+        EntityKind::Skill => matches!(name, "name" | "heading"),
+        EntityKind::Bullet => name == "text",
+        _ => {
+            (kind == EntityKind::Education && name == "institution")
+                || matches!(
+                    name,
+                    "title"
+                        | "name"
+                        | "organization"
+                        | "location"
+                        | "degree"
+                        | "gpa"
+                        | "project_type"
+                        | "minor"
+                        | "graduation"
+                        | "issuer"
+                        | "code"
+                        | "semester"
+                        | "venue"
+                        | "status"
+                        | "start_date"
+                        | "end_date"
+                        | "date"
+                )
+        }
+    }
+}
+
+fn is_shareable(kind: EntityKind, name: &str) -> bool {
+    kind.has_bullets()
+        && !(kind == EntityKind::Education && name == "institution")
+        && !matches!(name, "title" | "name" | "notes" | "url" | "github" | "coauthors")
 }
 
 impl EntityKind {
@@ -175,12 +225,21 @@ impl EntityKind {
     }
 
     pub fn descriptor(self) -> KindDescriptor {
+        let fields = self
+            .form_fields()
+            .into_iter()
+            .map(|mut f| {
+                f.printable = is_printable(self, f.name);
+                f.shareable = is_shareable(self, f.name);
+                f
+            })
+            .collect();
         KindDescriptor {
             kind: self.as_str(),
             label: self.label(),
             id_prefix: self.mint_prefix(),
             has_bullets: self.has_bullets(),
-            fields: self.form_fields(),
+            fields,
         }
     }
 }

@@ -23,7 +23,9 @@ pub fn select_document(
         let mut sections = outline
             .sections
             .iter()
-            .filter(|s| s.accepts(record) && s.max_entries != Some(0) && s.allowed(record, rules))
+            .filter(|s| {
+                !s.manual_only && s.accepts(record) && s.max_entries != Some(0) && s.allowed(record, rules)
+            })
             .peekable();
         if sections.peek().is_some() {
             eligible.insert(&record.id);

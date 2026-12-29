@@ -76,7 +76,7 @@
         {#if skill.possible_duplicates.length}
           <small class="reason" title={id}>
             Possible duplicate of {skill.possible_duplicates
-              .map((key) => review.skills[key].name)
+              .map((key) => review.skills[key]?.name ?? key)
               .join(", ")}
           </small>
         {/if}
@@ -146,9 +146,6 @@
       <p>{review.unmatched_jd_terms.join(", ")}</p>
     </details>
   {/if}
-  <small>
-    Building confirms only the checked skills. You can leave them all unchecked.
-  </small>
 </div>
 
 <style>

@@ -46,7 +46,13 @@
       {#each ["•", "–", "▪", "·"] as marker}<option>{marker}</option>{/each}
     </select>
   </label>
-  <label>Accent color<input type="color" bind:value={style.color} /></label>
+  <label
+    >Accent color<input
+      class="swatch"
+      type="color"
+      bind:value={style.color}
+    /></label
+  >
   <label>
     <input type="checkbox" bind:checked={style.serif} />Use a serif font
   </label>
@@ -63,3 +69,11 @@
     headings
   </label>
 </div>
+
+<style>
+  .swatch {
+    padding: 0.14rem 0.24rem;
+    height: 2.35rem;
+    cursor: pointer;
+  }
+</style>

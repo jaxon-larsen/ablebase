@@ -100,7 +100,7 @@ impl Db {
             let old = self
                 .conn()
                 .query_row(
-                    "SELECT json_extract(data,'$.exclude_from_portfolio') FROM entry WHERE id=?1",
+                    "SELECT coalesce(json_extract(data,'$.exclude_from_portfolio'),json_extract(data,'$.exclude'),0) FROM entry WHERE id=?1",
                     [id],
                     |r| r.get::<_, bool>(0),
                 )
