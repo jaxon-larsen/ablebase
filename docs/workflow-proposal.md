@@ -19,7 +19,7 @@
 
 **Decision status.** The agreed direction covers the editorial design, simplified controls, optional sharing for new items, explicit scope for bullet edits, independent section selection, greater layout variety and deferred favorites. Detailed interaction labels, responsive behavior and recovery flows below are implementation recommendations where the studies did not settle them. The [shared contracts](migration-plan.md#shared-contracts-and-migration-decisions) describe proposed technical choices.
 
-Use the Library study (`prototypes/library/editorial/index.html`) and Résumés study (`prototypes/resumes/index.html`) as visual references. Append `#editor` to the latter to open the populated editor. The final design differs from the studies on inline creation, removal, hidden content and layout variety. Their mock state, matching, page estimates, export code and demo copy stay out of production.
+Use the Library study (`dogfood/prototypes/library/editorial/index.html`) and Résumés study (`dogfood/prototypes/resumes/index.html`) as visual references. Append `#editor` to the latter to open the populated editor. The final design differs from the studies on inline creation, removal, hidden content and layout variety. Their mock state, matching, page estimates, export code and demo copy stay out of production.
 
 ## Ownership and saving
 
@@ -44,7 +44,7 @@ Use direction B throughout, with a narrow, useful index and a continuous reading
 
 ### Visual reference
 
-Use the study styles (`prototypes/library/editorial/study.css`) as starting values. Implement semantic tokens in the app. Verify contrast independently in each theme, particularly input outlines, focus and muted text. Adjust failing values before release.
+Use the study styles (`dogfood/prototypes/library/editorial/study.css`) as starting values. Implement semantic tokens in the app. Verify contrast independently in each theme, particularly input outlines, focus and muted text. Adjust failing values before release.
 
 | Role | Light | Dark |
 | --- | --- | --- |

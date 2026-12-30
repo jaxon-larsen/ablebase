@@ -83,6 +83,52 @@ fn replacement_revert_checks_drafts_and_saves_recovery_copy() {
 }
 
 #[test]
+fn older_entry_and_bullet_revisions_warn_about_full_snapshot_restore() {
+    let lib = Library::new();
+    let id = lib.entry("project", json!({"name":"Map"}));
+    let bullet = lib.db.create_bullet(&id, "Before", false, false).unwrap();
+    for (target, action, kind, snapshot) in [
+        (
+            &id,
+            "entry_update",
+            "entry",
+            json!(lib.db.record(&id).unwrap()),
+        ),
+        (
+            &bullet,
+            "upsert",
+            "bullet",
+            json!(lib.db.get_bullet(&bullet).unwrap()),
+        ),
+    ] {
+        let row = lib
+            .db
+            .record_revision(ablebase_core::revision::NewRevision {
+                action,
+                target_kind: kind,
+                target_id: target,
+                field: None,
+                old_value: Some(&snapshot.to_string()),
+                new_value: None,
+                source: "api",
+            })
+            .unwrap();
+        lib.call(
+            "entry.update",
+            json!({"entry_id":target,"exclude_from_portfolio":true}),
+            0,
+        );
+        let preview = lib.call("library.revert", json!({"id":row}), 0);
+        assert_eq!(preview["legacy_full_snapshot"], true);
+        assert!(preview["diffs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["privacy"] == true));
+    }
+}
+
+#[test]
 fn reversing_reverts_preserves_privacy_and_detects_newer_wording() {
     let lib = Library::new();
     let id = lib.entry("project", json!({"name":"Initial"}));
@@ -1067,6 +1113,113 @@ fn draft_design_keeps_facts_and_controls_both_formats() {
         0,
     );
     assert_eq!(lib.document(&build), doc);
+}
+
+#[test]
+fn every_style_preserves_labeled_fields_and_group_links_on_letter_and_a4() {
+    use ablebase_core::builder::{styles, PaperSize};
+    let lib = Library::new();
+    let role = lib.call(
+        "entry.create",
+        json!({
+            "kind":"experience", "title":"Engineer", "organization":"Example",
+            "fields":[
+                {"id":"size","kind":"text","label":"Team size","content":"6","destination":"both"},
+                {"id":"memo","kind":"text","label":"Private","content":"Confidential"},
+                {"id":"url","kind":"link","label":"Staff","content":"https://example.org/internal"}
+            ]
+        }),
+        0,
+    );
+    let draft = lib.call(
+        "resume.create",
+        json!({"label":"Style sample","sections":[
+            {"id":"work","title":"Experience"}, {"id":"skills","title":"Skills"}
+        ]}),
+        0,
+    );
+    let id = &draft["resume_id"];
+    lib.call("resume.edit", json!({"resume_id":id,"expected_revision":1,"edits":[
+        {"op":"set_profile","fields":{"full_name":"Alex Rivera","phone":"555-1818"},
+         "links":{"Private":"https://example.org/private"},"hidden_contact":["phone","links.Private"]},
+        {"op":"add_evidence","section_id":"work","source_id":role["entry_id"]},
+        {"op":"add_placement","section_id":"work","placement":{"kind":"role","hidden":true,
+         "fields":{"title":"Unpublished"},"links":{"Secret":"https://example.org/hidden"}}},
+        {"op":"add_placement","section_id":"skills","placement":{"kind":"skill_group","fields":{"title":"Skills"},
+        "links":{"Examples":"https://example.org/work"},"children":[{"kind":"skill","fields":{"name":"Python"}}]}}
+    ]}),0);
+    let mut revision = 2;
+    for style in styles() {
+        for paper_size in [PaperSize::UsLetter, PaperSize::A4] {
+            let mut style = style.clone();
+            style.paper_size = paper_size;
+            lib.call(
+                "resume.edit",
+                json!({"resume_id":id,"expected_revision":revision,
+                "edits":[{"op":"set_style","style":style}]}),
+                0,
+            );
+            revision += 1;
+            let preview = lib.call("resume.preview", json!({"resume_id":id}), 0);
+            assert_eq!(preview["page_count"], 1);
+            for format in ["docx", "pdf"] {
+                let path = lib.path.with_extension(format);
+                let result=lib.call("resume.export",json!({"resume_id":id,"format":format,"path":path,"expected_revision":revision}),0);
+                assert_eq!(result["document_map"], preview["document_map"]);
+                let context = format!("{format} {} {paper_size:?}", style.name);
+                let check_privacy = |content: &str| {
+                    for private in [
+                        "block:",
+                        "555-1818",
+                        "Confidential",
+                        "Unpublished",
+                        "example.org/internal",
+                        "example.org/private",
+                        "example.org/hidden",
+                    ] {
+                        assert!(!content.contains(private), "{context} leaked {private}");
+                    }
+                };
+                let text = if format == "docx" {
+                    let (xml, rels) = exports::docx_parts(&path);
+                    check_privacy(&rels);
+                    assert!(
+                        rels.contains(r#"Target="https://example.org/work""#),
+                        "{context}: {rels}"
+                    );
+                    assert!(xml.contains(match paper_size {
+                        PaperSize::A4 => r#"w:pgSz w:w="11906" w:h="16838""#,
+                        PaperSize::UsLetter => r#"w:pgSz w:w="12240" w:h="15840""#,
+                    }));
+                    xml
+                } else {
+                    if let Some(urls) =
+                        exports::poppler("pdfinfo", &["-url", path.to_str().unwrap()])
+                    {
+                        check_privacy(&urls);
+                        assert!(
+                            urls.split_whitespace()
+                                .any(|url| url == "https://example.org/work"),
+                            "{context}: {urls}"
+                        );
+                    }
+                    let Some(text) = exports::extract_pdf_text(&path) else {
+                        continue;
+                    };
+                    text
+                };
+                check_privacy(&text);
+                for term in ["Team size: 6", "Python", "Examples"] {
+                    assert!(
+                        text.contains(term),
+                        "{format} {} {paper_size:?} missing {term}",
+                        style.name
+                    );
+                }
+                assert!(!text.contains("Details: Team size"));
+            }
+        }
+    }
 }
 
 #[test]

@@ -1,25 +1,26 @@
 use std::{fs, io::Read, path::Path};
 
 pub fn extract_pdf_text(path: &Path) -> Option<String> {
-    match std::process::Command::new("pdftotext")
-        .args([path.to_str().unwrap(), "-"])
-        .output()
-    {
+    poppler("pdftotext", &[path.to_str().unwrap(), "-"])
+}
+
+pub fn poppler(tool: &str, args: &[&str]) -> Option<String> {
+    match std::process::Command::new(tool).args(args).output() {
         Ok(output) => {
             assert!(
                 output.status.success(),
-                "pdftotext failed: {}",
+                "{tool} failed: {}",
                 String::from_utf8_lossy(&output.stderr)
             );
             Some(String::from_utf8_lossy(&output.stdout).into_owned())
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             if std::env::var_os("CI").is_some() {
-                panic!("pdftotext is required in CI");
+                panic!("{tool} is required in CI");
             }
             None
         }
-        Err(error) => panic!("pdftotext failed to start: {error}"),
+        Err(error) => panic!("{tool} failed to start: {error}"),
     }
 }
 

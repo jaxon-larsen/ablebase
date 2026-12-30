@@ -1,10 +1,11 @@
 {
   "name": "ablebase-desktop",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Ablebase desktop shell",
   "type": "module",
   "scripts": {
     "dev": "vite dev",
+    "check:tracked": "cd ../.. && node scripts/check-docs.mjs --tracked --verify",
     "test:release": "node scripts/version-check.mjs && node --test scripts/release.test.mjs scripts/reuse-cli.test.mjs scripts/ort.test.mjs",
     "fetch:ort": "node scripts/fetch-ort.mjs",
     "smoke:windows": "node scripts/smoke-windows.mjs",

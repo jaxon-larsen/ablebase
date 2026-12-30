@@ -46,8 +46,8 @@ fn format_field(key: &str, value: &str, style: &Style) -> Option<String> {
     match key {
         "gpa" => style.show_gpa.then(|| format!("GPA: {value}")),
         "project_type" => style.show_project_type.then(|| value.to_owned()),
-        "organization" | "location" | "degree" | "graduation" | "issuer" | "code" | "semester"
-        | "venue" => Some(value.to_owned()),
+        "details" | "organization" | "location" | "degree" | "graduation" | "issuer" | "code"
+        | "semester" | "venue" => Some(value.to_owned()),
         "minor" => {
             if value.to_ascii_lowercase().starts_with("minor") {
                 Some(value.to_owned())
@@ -279,7 +279,9 @@ impl ResolvedDocument {
                 "role" | "entry" => ParagraphKind::Entry,
                 "bullet" => ParagraphKind::Bullet,
                 "skill_group" => {
-                    let redundant = block.text.trim().eq_ignore_ascii_case(section_title.trim());
+                    // A matching title can still carry links of its own.
+                    let redundant = block.links.is_empty()
+                        && block.text.trim().eq_ignore_ascii_case(section_title.trim());
                     let mut separator = if redundant {
                         runs.clear();
                         ""

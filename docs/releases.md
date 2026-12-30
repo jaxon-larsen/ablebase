@@ -2,11 +2,34 @@
 
 Run commands from the repository root. See the [CI and release improvement plan](release-ci-plan.md) for timing evidence, implemented workflow changes, and the remaining release verification. The [desktop release workflow](../.github/workflows/release-desktop.yml) runs in `jaxon-larsen/ablebase`. Installers, CLI archives and updater metadata live in [ablebase-releases](https://github.com/jaxon-larsen/ablebase-releases/releases). Publishing there makes the update available to users.
 
+## Verification record
+
+Coordinate with anyone editing this checkout before staging or committing. Agree who will update the branch and keep it stable during testing. After installing Desktop dependencies, record the starting commit and working tree. Run the last command again after the checks below.
+
+```powershell
+$tested = git rev-parse HEAD
+git status --short
+npm --prefix apps/desktop run check:tracked
+# After the test round, in the same shell
+node scripts/check-docs.mjs --verify --expect-head $tested
+```
+
+`check:tracked` checks strict local documentation links, API parity, staged whitespace and local imports in tracked JavaScript, TypeScript and Svelte scripts. It checks literal relative and `$lib/` imports in both the working tree and the index. Review computed paths, assets and new files separately. If HEAD moves, compare the changes and repeat affected checks. Record uncommitted changes alongside the SHA. Recheck the exact candidate in CI before publishing.
+
+For each candidate, record the SHA, platform, versions and fixture. Keep four entries in the report.
+
+| Status | Evidence to include |
+| --- | --- |
+| Implemented | Changed behavior and scope |
+| Automatically verified | Commands or run links, suites executed and results |
+| Manually verified | Steps exercised, platform and observed results |
+| Outstanding | Failed, skipped or untested paths, reasons and next checks |
+
 ## Before tagging
 
 - [ ] Pick an unused version. If the manifests still need a bump, run `node apps/desktop/scripts/version-check.mjs --set X.Y.Z` once. Check free space first on Windows. Run `cargo check -p ablebase-core` to refresh workspace entries in `Cargo.lock` if needed. Confirm all five version files are updated and staged (`Cargo.toml`, `Cargo.lock`, `apps/desktop/package.json`, `apps/desktop/package-lock.json`, `apps/desktop/src-tauri/tauri.conf.json`), check `git status -s`, review the diff and run `node apps/desktop/scripts/version-check.mjs --tag vX.Y.Z`.
 - [ ] Install frontend dependencies once with `npm --prefix apps/desktop ci`. Run `npm --prefix apps/desktop run test:release`, `npm --prefix apps/desktop run check` and `npm --prefix apps/desktop run build`. The release regression tests use a simulated GitHub client without secrets.
-- [ ] Run `cargo clippy --locked --workspace --all-features --all-targets -- -D warnings` and then `cargo test --locked --workspace --all-features`. Record any skipped tests. Check `git diff --check` and review new files.
+- [ ] Run `cargo clippy --locked --workspace --all-features --all-targets -- -D warnings` and then `cargo test --locked --workspace --all-features`. Record any skipped tests. Run `git diff --check` and [verify the tracked files](#verification-record).
 - [ ] Exercise the Windows builder as described below. Export a PDF and DOCX from demo evidence. Check the page target, edited dates, explicit line breaks and working public links. Internal `block:` links belong only in the interactive preview. Check DOCX pagination in Word separately.
 - [ ] Confirm CI passed for the exact commit, including the `ablebase-cli-Windows` and `ablebase-cli-Linux` artifacts. Check the updater public key, release repository token and signing secrets. Review [release notes](../.github/release-notes.md) for the version being published. Keep secrets out of logs. With release approval, push an annotated `vX.Y.Z` tag on the tested commit. A tag push starts the workflow, so avoid a second manual dispatch.
 
@@ -22,6 +45,10 @@ cargo build --locked -p ablebase-desktop -p ablebase-cli
 npm --prefix apps/desktop run smoke:windows
 ```
 
+To rerun one workflow, append `editor`, `layout`, `recovery` or `portfolio` to the smoke command. For example, `npm --prefix apps/desktop run smoke:windows recovery` starts with a fresh demo database. Run one at a time. The command without a name runs the full suite and is the release check.
+
+In both themes, the full suite checks the Library and saved Résumés at 390, 900 and 1280 pixels wide. It checks horizontal overflow and uses the search shortcut and Tab to verify accessible names, focus visibility and clearance below the header. It checks rendered text contrast at 4.5:1 and borders and focus rings at 3:1 on the sampled controls. Check increased text size, reduced motion and the remaining keyboard paths manually.
+
 For a visual comparison, set `$env:ABLEBASE_SMOKE_CAPTURE = "1"` before running the smoke test. The test prints its unique `dogfood/desktop-captures-*` directory. It covers both themes, the file menu, compact and full Library views, custom types, linked skills, search, sorting, discard guards and returning from other routes. It compares entries and shared revisions before and after browsing.
 
 The Library editing pass adds synthetic records for all nine built-in types, checks unrelated edits against the original values, and exercises duplicate labels, ambiguous aliases, batch paste, independent exclusions, link validation and explicit unlinking. The smoke test also checks adding text to an existing entry, the revert dialog, custom page targets, duplicate link labels and narrow layout previews. Run the `library_` cases in [cutover](../crates/ablebase-cli/tests/cutover.rs) for rollback, ZIP restore and field publication checks.
@@ -32,11 +59,22 @@ The creation pass checks manual and automatic proposals, selection across search
 
 The [editor checks](../apps/desktop/scripts/editor.mjs) exercise a repeated wrapped bullet, caret position, drag and keyboard ordering, hidden recovery, undo and redo, scoped selection, new shared evidence, alternatives and a profile conflict. Run the [dispatcher tests](../crates/ablebase-cli/tests/editing.rs) for stale preview rejection, contact visibility, source identity and atomic writes.
 
-The [layout checks](../apps/desktop/scripts/layout.mjs) cover style isolation, preview cancellation, strict PDF routing from both menus, Word availability, fitting, undo and opt-out. Check all five styles on Letter and A4 with synthetic data. Compare PDF text, links and page count, verify both file hashes against receipts, and open the DOCX files in Word to check editing.
+The [layout checks](../apps/desktop/scripts/layout.mjs) cover style isolation, preview cancellation, strict PDF routing from both menus, Word availability, fitting, undo and opt-out. The Rust test `every_style_preserves_labeled_fields_and_group_links_on_letter_and_a4` checks five styles on both paper sizes, including public link destinations, hidden data and internal preview links. Linux CI requires Poppler's `pdftotext` and `pdfinfo -url`. Record any missing local tool as a skipped check. Open the DOCX files in Word to check editing and pagination.
 
-The portfolio pass opens the preview from the Library and Settings. It compares the graph with the file, checks cancellation and a concurrent edit, refreshes the preview and checks keyboard focus and narrow scrolling. Use a disposable destination for a separate check of the native JSON file picker.
+The recovery pass in [editor.mjs](../apps/desktop/scripts/editor.mjs) checks stale revert and suggestion previews, explicit conflict override, mixed-case contact links and focus after comparison. The portfolio pass opens the preview from the Library and Settings. It compares the graph with the file, checks cancellation and a concurrent edit, refreshes the preview and checks keyboard focus and narrow scrolling. Use a disposable destination for a separate check of the native JSON file picker.
 
 The [smoke test](../apps/desktop/scripts/smoke-windows.mjs) starts its own Vite server and debug desktop process. It seeds `fixtures/demo/seed.jsonl` under a fresh `dogfood/desktop-smoke-*` directory and checks the active database before editing. It exercises search and sizing, manual, general and tailored drafts, posting changes, unsaved navigation, edits, undo and redo, explicit shared changes, overlapping library requests, failed exports, section limits and PDF and Word hashes through the native bridge. Check native save dialogs separately. It closes its processes and removes the temporary profile on success. On failure, inspect the reported directory for the demo database and screenshot. Fix the cause before running the test again.
+
+### Hosted Windows evidence
+
+The Windows smoke job is informational. Promote it by removing `continue-on-error` in [CI](../.github/workflows/ci.yml) after three consecutive successful full runs on hosted Windows for the current suite. Keep the failure diagnostics. Record the three run URLs and SHAs. Inspect the actual step in each distinct run, since a green workflow can include a skipped or failed smoke test.
+
+```sh
+gh run list --workflow ci.yml --branch master --limit 15 --json databaseId,headSha,url
+gh run view RUN_ID --json jobs --jq '.jobs[] | select(.name == "windows desktop smoke") | {job: .conclusion, smoke: (.steps[] | select(.name == "Run Windows Desktop smoke test") | .conclusion)}'
+```
+
+Count a run only when the job and step both succeeded. Ignore successful path-filter skips. Start over after a failure, cancellation or runner setup error. Local and focused runs do not count.
 
 ## Monitor and verify
 

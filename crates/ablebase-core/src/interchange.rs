@@ -554,6 +554,12 @@ fn read_manifest(file: &mut File, limit: u64) -> std::io::Result<Vec<u8>> {
     file.rewind()?;
     let mut archive = ZipArchive::new(file)?;
     let entry = archive.by_name(MANIFEST)?;
+    if entry.size() > limit {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "library manifest exceeds size limit",
+        ));
+    }
     let mut bytes = Vec::new();
     entry.take(limit + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
@@ -612,6 +618,47 @@ pub fn import_zip(db: &Db, path: &Path, mode: ImportMode) -> Result<usize> {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn oversized_manifest_and_invalid_template_leave_destination_unchanged() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("oversized.zip");
+        let mut zip = ZipWriter::new(File::create(&path).unwrap());
+        zip.start_file(
+            MANIFEST,
+            SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
+        )
+        .unwrap();
+        std::io::copy(&mut std::io::repeat(0).take(MAX_MANIFEST + 1), &mut zip).unwrap();
+        zip.finish().unwrap();
+        let db = Db::open_in_memory().unwrap();
+        db.entry_write(
+            &serde_json::json!({"preset":"project","data":{"name":"Keep"}}),
+            true,
+        )
+        .unwrap();
+        let snapshot = || serde_json::to_value(db.export_library_bundle(true).unwrap()).unwrap();
+        let before = snapshot();
+        let error = import_zip(&db, &path, ImportMode::Replace).unwrap_err();
+        assert!(error.to_string().contains("manifest exceeds size limit"));
+        assert_eq!(snapshot(), before);
+
+        let mut bundle = Db::open_in_memory()
+            .unwrap()
+            .export_library_bundle(true)
+            .unwrap();
+        bundle
+            .extensions
+            .documents
+            .as_mut()
+            .unwrap()
+            .templates
+            .push(("custom".into(), "Corrupt".into(), 1, "invalid".into()));
+        assert!(db
+            .import_library_bundle(&bundle, ImportMode::Replace)
+            .is_err());
+        assert_eq!(snapshot(), before);
+    }
 
     #[test]
     fn full_replace_reverts_destination_revision_history() {

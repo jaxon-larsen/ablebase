@@ -318,3 +318,139 @@ export async function verifyEditor({
     "Passed wrapped occurrences, drag and keyboard order, hidden recovery, history, selective sharing, alternatives and contact conflicts",
   );
 }
+
+export async function verifyRecovery({
+  page,
+  db,
+  drafts,
+  ready,
+  click,
+  button,
+  field,
+}) {
+  const call = apiCaller(page, db);
+  const { entry_id } = await call("entry.create", {
+    kind: "project",
+    name: "Field guide",
+  });
+  const update = (name) => call("entry.update", { entry_id, name });
+  await update("Field guide v2");
+  await page
+    .locator("summary")
+    .filter({ has: page.locator(".db") })
+    .click();
+  await page.locator('header a[href="/settings#history"]').click();
+  const row = page
+    .locator("#history .row")
+    .filter({ hasText: entry_id })
+    .first();
+  await row.getByRole("button", { name: "Review revert" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog
+    .getByText("After revert · Field guide", { exact: true })
+    .waitFor();
+  await update("Field guide v3");
+  // Dispatch cancellation in the same task, before the native response.
+  assert.ok(
+    await button("Apply revert").evaluate(async (el) => {
+      const dialog = el.closest("dialog");
+      el.click();
+      await Promise.resolve();
+      dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+      await Promise.resolve();
+      return dialog.open && dialog.querySelector("fieldset").disabled;
+    }),
+  );
+  await button("Refresh preview").waitFor();
+  assert.equal(await button("Apply revert").count(), 0);
+  await click("Refresh preview");
+  await dialog.getByText("Current · Field guide v3").waitFor();
+  const override = field("Overwrite newer changes");
+  assert.ok(await button("Apply revert").isDisabled());
+  await override.check();
+  await update("Field guide v4");
+  await click("Apply revert");
+  await click("Refresh preview");
+  await dialog.getByText("Current · Field guide v4").waitFor();
+  assert.ok(!(await override.isChecked()));
+  await override.check();
+  await click("Apply revert");
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(
+    (await call("entry.get", { entry_id })).data.name,
+    "Field guide",
+  );
+  assert.equal(await page.getByRole("alert").count(), 0);
+
+  const label = "Recovery check";
+  const { resume_id } = await call("resume.create", {
+    label,
+    sections: [{ id: "work", title: "Experience", sources: ["experience"] }],
+  });
+  await drafts();
+  await field("Search résumés").fill(label);
+  await page.getByRole("link", { name: new RegExp(label) }).click();
+  await ready();
+  await page.getByText("Content suggestions", { exact: true }).click();
+  await click("Suggest additions");
+  await button("Apply proposed changes").waitFor();
+  await call("resume.edit", {
+    resume_id,
+    expected_revision: 1,
+    edits: [{ op: "rename", label: "Renamed by CLI" }],
+  });
+  await click("Apply proposed changes");
+  await button("Refresh suggestions").waitFor();
+  assert.doesNotMatch(
+    await page.locator(".editor fieldset").innerText(),
+    /After ·|No changes suggested/,
+  );
+  await click("Refresh suggestions");
+  await page.getByRole("heading", { name: "Renamed by CLI" }).waitFor();
+  await click("Apply proposed changes");
+  await ready();
+  assert.equal((await call("resume.get", { resume_id })).revision, 3);
+  await call("entry.update", {
+    entry_id: "profile",
+    links: { Handbook: "https://example.org/old" },
+  });
+  await click("Contact details");
+  await field("Full name").fill("Morgan Lee");
+  await page.getByText("Fields and links", { exact: true }).click();
+  await click("Add link");
+  await field("Link label").last().fill("handbook");
+  await field("Link address").last().fill("https://example.org/new");
+  await click("Update profile");
+  await page.getByRole("checkbox", { name: /handbook/i }).check();
+  await click("Preview library change");
+  const review = page.locator(".review");
+  await review
+    .getByText("Current · https://example.org/old", { exact: true })
+    .waitFor();
+  assert.equal(
+    await review.getByText("https://example.org/new", { exact: true }).count(),
+    1,
+  );
+  await click("Confirm library change");
+  await ready();
+  assert.equal(
+    (await call("entry.get", { entry_id: "profile" })).data.links.Handbook,
+    "https://example.org/new",
+  );
+  await call("entry.update", {
+    entry_id: "profile",
+    email: "concurrent@example.org",
+  });
+  await page.locator("#compare-library").click();
+  await button("Keep résumé").first().click();
+  await page.getByText("Revision 5", { exact: true }).waitFor();
+  await click("Done");
+  assert.ok(
+    await page
+      .locator("#compare-library")
+      .evaluate((el) => el === document.activeElement),
+  );
+  console.log(
+    "Passed stale revert, explicit override, suggestion refresh, shared link review and focus return",
+  );
+}

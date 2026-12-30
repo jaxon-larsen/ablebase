@@ -9,6 +9,7 @@ import {
   assertNoHorizontalOverflow,
   installDialogQueue,
   resumeIdFromUrl,
+  verifyBrowserAccess,
 } from "./smoke-helpers.mjs";
 
 // Substitute just the native save dialog in this isolated smoke server. Both
@@ -80,6 +81,7 @@ export async function verifySavedResumes({
     await names.allTextContents(),
     all.map((r) => r.label),
   );
+  await verifyBrowserAccess(page, false);
   await capture("resumes");
   await sort.selectOption("name");
   assert.deepEqual(

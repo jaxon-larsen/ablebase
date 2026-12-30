@@ -1,6 +1,6 @@
 # Desktop redesign migration plan
 
-**Phases 1–7 implemented for review in the working tree based on `a5f2fe8` (future layouts remain proposed).** Use the [design specification](workflow-proposal.md) for intended behavior, the [functionality inventory](functionality-inventory.md) for the `a5f2fe8` baseline and the [principles](principles.md) for constraints.
+**The 0.4.0 redesign implements phases 1–6 and the portfolio preview in phase 7.** See [release evidence](#release-evidence) for remaining checks. Use the [design specification](workflow-proposal.md) for intended behavior, the [functionality inventory](functionality-inventory.md) for the `a5f2fe8` baseline and the [principles](principles.md) for constraints.
 
 [Delivery phases](#delivery-phases) · [Shared contracts](#shared-contracts-and-migration-decisions) · [Editor test cases](#selection-and-save-cases) · [Automation](#automation-coverage) · [Rollback](#data-rehearsal-and-rollback) · [Release checks](#release-evidence)
 
@@ -23,13 +23,13 @@ Start with the shared shell and a real, read-only Library slice. Move one workfl
 
 ## Delivery phases
 
-Each phase is reviewable independently. Start a changed behavior with a failing test at the closest public boundary. Verify the slice, record the result and pause for review before the next phase. The checks below are planned work. The [baseline checks](functionality-inventory.md#verification-notes) are the only existing inventory observations.
+Each phase is reviewable independently. Start a changed behavior with a failing test at the closest public boundary. Verify the slice, record the result and pause for review before the next phase. The phase notes describe the original implementation rounds. Keep the [baseline observations](functionality-inventory.md#verification-notes) separate from verification of a release candidate.
 
 ### 0. Capture the baseline
 
 **Recorded on Windows, 0.3.2, `a5f2fe8049923e408d602207bc1f6a3d1f46c267`.** Before changing the UI, the Svelte check reported zero errors and warnings, the static build completed and 27 release tests passed. The existing debug Desktop and CLI passed the native smoke workflow with isolated WebView2 data. Set `ABLEBASE_SMOKE_CAPTURE=1` when running the [Windows smoke test](releases.md#windows-desktop-smoke-test) to retain screenshots under a unique ignored directory. The first run captured the Library, narrow and wide search, templates, match review and proof.
 
-Run `node scripts/redesign-baseline.mjs <cli>` from the repository root with the baseline script (`scripts/redesign-baseline.mjs`). The Windows CLI from CI run 51257316415 matched the full commit. It produced a one-page tailored draft, two receipts, a second draft with local and repeated content, a deleted source, a saved alternative and a custom template. The control ZIP restored into a fresh database. The comparison ignores regenerated built-in section IDs, receipt order for tied timestamps and entry update timestamps.
+Run `node dogfood/redesign-baseline.mjs <cli>` from the repository root with the archived baseline script (`dogfood/redesign-baseline.mjs`). The Windows CLI from CI run 51257316415 matched the full commit. It produced a one-page tailored draft, two receipts, a second draft with local and repeated content, a deleted source, a saved alternative and a custom template. The control ZIP restored into a fresh database. The comparison ignores regenerated built-in section IDs, receipt order for tied timestamps and entry update timestamps.
 
 **Pre-existing issues.** Applying unchanged visible IDs dropped a hidden child. Reverting a creation returned `invalid_params` despite the visible Revert action. After adding a custom research entry to the control fixture, backup succeeded but restore preview rejected the archive with `identity or entry metadata mismatch`. Treat the picker and restore findings as blockers for their respective migration phases. The script reports those observations separately so fixes can be distinguished from regressions. No personal data was tested. The pinned CI workspace run passed the [legacy ZIP](../crates/ablebase-core/src/upgrade/restore.rs) and [upgrade](../crates/ablebase-core/src/upgrade.rs) cases, the CLI automation loop and the document-order test. These Rust tests were not repeated locally.
 
@@ -50,7 +50,7 @@ Use disposable fictional databases with a pinned build of `a5f2fe8`. Record curr
 
 **Implemented for review on Windows, 0.3.2, working tree based on `a5f2fe8049923e408d602207bc1f6a3d1f46c267`.** See the [editing guide](builder.md#edit-library-entries) and [API contract](cli.md#library-evidence-in-api-3). New entries and bullets default to portfolio inclusion. New labeled fields default to Library only. New printable text includes its label. Existing numeric priorities and legacy formatting survive unrelated changes. Typed links and labeled fields share one editor.
 
-The [native smoke test](../apps/desktop/scripts/smoke-windows.mjs) checks unrelated edits across all 63 descriptors, case sensitivity, legacy priorities, duplicate labels, custom types, alias selection, field validation, batch paste, relationship changes, bullet identity and history controls. The [CLI regression cases](../crates/ablebase-cli/tests/cutover.rs) exercise transaction rollback and retry with three bullets and two skills, private content, shared link updates, recovery and a full ZIP round trip with custom evidence. The baseline custom-type restore and unsupported creation Revert findings are addressed. The hidden-selection issue is still assigned to phase 4.
+The [native smoke test](../apps/desktop/scripts/smoke-windows.mjs) checks unrelated edits across all 63 descriptors, case sensitivity, legacy priorities, duplicate labels, custom types, alias selection, field validation, batch paste, relationship changes, bullet identity and history controls. The [CLI regression cases](../crates/ablebase-cli/tests/cutover.rs) exercise transaction rollback and retry with three bullets and two skills, private content, shared link updates, recovery and a full ZIP round trip with custom evidence. The baseline custom-type restore and unsupported creation Revert findings are addressed. Phase 4 addressed hidden selection with occurrence-specific edits. The [selection test](../apps/desktop/scripts/selection.mjs) checks that hidden copies survive unrelated changes.
 
 Use this client pair for [new labeled fields](schema.md). No schema conversion runs on open. Older clients lack destination handling. Keep the private pre-change backup for rollback. No personal library or in-place downgrade was tested.
 
@@ -78,7 +78,7 @@ The [Windows editor checks](../apps/desktop/scripts/editor.mjs) cover wrapped oc
 
 [Style](../apps/desktop/src/lib/components/TemplateGallery.svelte) shows each built-in appearance once in the editor plus saved designs. Creation retains all nine starters and their optional setup recommendations. [Layout](../apps/desktop/src/lib/components/LayoutTools.svelte) owns the page target, export requirement, display choices and typography. [Fit to target](packer.md#formatting-an-existing-résumé) changes formatting only. Content suggestions remain explicit and separate.
 
-The [Windows checks](../apps/desktop/scripts/layout.mjs) cover preview, cancel, apply, undo and both download menus. [Dispatcher tests](../crates/ablebase-cli/tests/editing.rs) cover protected files, independent Word export and preserving the setting through history and backup. Checked all five single-column styles on Letter and A4, PDF text and receipts, and editable text and links in Word.
+The [Windows checks](../apps/desktop/scripts/layout.mjs) cover preview, cancel, apply, undo and both download menus. [Dispatcher tests](../crates/ablebase-cli/tests/editing.rs) cover protected files, independent Word export and preserving the setting through history and backup. The dispatcher suite also checks all five single-column styles on Letter and A4, compares PDF and Word exports with the preview, checks PDF text and URL annotations with Poppler and inspects Word text and link relationships. Opening the document in Word remains a manual check.
 
 #### Future layouts
 
@@ -93,11 +93,18 @@ Preserve single-column rendering by default. Before exposing either choice, veri
 
 #### Visual review
 
-Compared the Library study (`prototypes/library/editorial/index.html`) and résumé study (`prototypes/resumes/index.html`) with the Windows app at desktop width. Also reviewed 900px search, narrow 390px layouts and both themes against the [visual spec](workflow-proposal.md#visual-system-and-shell). Aligned the primary action on both narrow browsers, corrected its text contrast and darkened light-theme input outlines. Kept visible field boundaries for search and sorting.
+Compared the Library study (`dogfood/prototypes/library/editorial/index.html`) and résumé study (`dogfood/prototypes/resumes/index.html`) with the Windows `0.4.0` app at desktop width, 900px search, narrow 390px layouts and both themes against the [visual spec](workflow-proposal.md#visual-system-and-shell). In `0.4.0`, the five built-in résumé styles, spacing hierarchy, title-to-contact clearance, Education/Skills formatting, contact ordering, and the centered underline-tab creation setup were brought into alignment with the studies. The remaining differences are intentional:
 
-- **Library.** Keep a direct route to portfolio review. The app puts the profile first in All entries. The study starts with Experience. Consider moving the profile to the end if people regularly scroll past it to reach their work.
-- **Creation.** Keep the visual style gallery and the page target in the same position for both paths. The study uses a compact menu. A visible gallery makes the differences easier to judge. Consider a clearer way to discover offscreen styles on narrow windows.
-- **Editor.** Keep the compact outline, true PDF and inline wording edits. Use the side panel for sharing and the narrow outline/page switch for small screens. Defer new layouts to the [separate layout work](#future-layouts).
+| Area | Prototype | App (`0.4.0`) | Reason |
+| --- | --- | --- | --- |
+| Masthead switcher | `Alex Rivera · Demo` label | Active SQLite filename (e.g. `demo.db`) | Reflects the real open library when switching local files. |
+| Saved résumés | Borderless search and sort controls | Visible input borders | Preserves light-theme field boundaries and contrast. |
+| Library | Starts with `Experience` and includes a portfolio shortcut | `Profile` first in `All entries`, with the same `Portfolio preview` shortcut | Keeps contact details and public-export review accessible. Revisit profile order if users routinely scroll past it. |
+| Creation setup | `690px` column, compact `Style` dropdown modal, `Job description (optional)` with `Use sample job`, no section rules | `46rem` column, visible horizontal `Style` gallery, `Posting (optional)` without sample copy, collapsible `Sections` disclosure | Side-by-side cards make style differences easier to judge (consider clearer overflow cues on narrow windows); `46rem` fits three cards cleanly; `Sections` preserves template-specific rules and limits; no bundled mock posting in production. |
+| Editor rail | No revision label, contact editor, or refill tool | `Revision N`, `Contact details`, and `Content suggestions` | Surfaces revision/staleness state for Undo and exports, contact visibility/baseline editing, and refill/refit suggestions separately from formatting-only fitting. |
+| Editor tools | Centered modal dialogs (`Style`, `Layout`, `Add from Library`, `Compare with Library`) over a dimmed mock page | Side panel beside the live Typst PDF | Keeps the real PDF unobstructed during layout previews, direct edits, and Library-sharing confirmations without covering neighboring lines. |
+| Narrow editor (`390px`) | Quick buttons stacked above a scaled HTML mock paper | `Outline` / `Page preview` toggle | Keeps controls and page text readable without zooming tiny PDF text. |
+| Rendered résumés | System `Segoe UI` / CSS fonts; inline `\|` dates in the populated mock editor | Bundled `Liberation Sans` / `Libertinus Serif` via Typst; right-aligned dates; `6pt` title-to-contact gap; clean structured Education/Skills formatting; single-column only | Bundled fonts keep offline PDF/SVG output deterministic; right-aligned dates match the study's style preview; `6pt` clears descenders; Education/Skills print real Library fields cleanly without raw keys or redundant `Skills:` labels. Additional column layouts remain in [Future layouts](#future-layouts). |
 
 #### Remaining release checks
 
@@ -184,9 +191,18 @@ Keep API-only inspection, relationship IDs, structured input, batch operations a
 
 ## Release evidence
 
-For each phase record the exact commit, fixture, client versions, observed result, failures and untested paths. Use the [release checklist](releases.md) and repository build constraints. The final gate requires all of the following.
+Use the [verification record](releases.md#verification-record) for each release candidate. This summary separates the redesign work from release sign-off.
 
-- Run `node scripts/check-docs.mjs`, `git diff --check`, `npm --prefix apps/desktop run check`, `npm --prefix apps/desktop run build` and `npm --prefix apps/desktop run test:release`. Check new files separately. Run `cargo clippy --locked --workspace --all-features --all-targets -- -D warnings` and `cargo test --locked --workspace --all-features`. Check free space before Windows Cargo builds. Require PDF text extraction on Linux CI. Report any local extraction skip when Poppler is unavailable.
+| Status | Redesign evidence |
+| --- | --- |
+| Implemented | Library, saved résumés, creation, editor, layout, exports and portfolio preview. Additional layouts remain [proposals](#future-layouts). |
+| Automatically verified | Local Windows runs on the 0.4.1 release candidate exercised the full [WebView2 suite](releases.md#windows-desktop-smoke-test), Rust workspace tests and all ten style and paper combinations. The save dialog uses supplied paths. |
+| Manually verified | The [visual review](#visual-review) compared the 0.4.0 screens with the studies at desktop and narrow widths in both themes. |
+| Outstanding | Exact-commit CI and [hosted Windows evidence](releases.md#hosted-windows-evidence), native dialogs, real Word editing and handoff, model-cache integration, update and restore rehearsal, accessibility and observed user tasks below. |
+
+Before release, record fresh results for these checks.
+
+- Run `npm --prefix apps/desktop run check:tracked`, `git diff --check`, `npm --prefix apps/desktop run check`, `npm --prefix apps/desktop run build` and `npm --prefix apps/desktop run test:release`. Check new files separately. Run `cargo clippy --locked --workspace --all-features --all-targets -- -D warnings` and `cargo test --locked --workspace --all-features`. Check free space before Windows Cargo builds. Require PDF text and hyperlink extraction on Linux CI. Report any local extraction skip when Poppler is unavailable.
 - Exercise the real Tauri app with a disposable database. A browser study or Vite alone cannot verify native dialogs, file switching, Word handoff, update handling or the shared engine. Check 1280 × 840, 900 × 600, increased text size, both themes, reduced motion, keyboard-only editing, focus return and a narrow reading view.
 - Observe someone find a project by skill, create an item locally, reuse it later, revise a single copy, remove an entry, fit one page and export both formats. Ask what changed in the Library and another draft. Record wrong turns and incorrect predictions, especially confusion between removal, hiding and exclusion. Verify the saved state against those predictions.
 - Close every migration blocker before retiring old UI. Document known limitations and the recovery path. Move shipped behavior into the current guides and retire completed proposal material in line with the [docs index](README.md).

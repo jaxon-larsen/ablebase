@@ -1,13 +1,15 @@
 // Exercise the native Tauri bridge and real renderer in an isolated WebView2.
+import { parseArgs } from "node:util";
+import { installDialogQueue, verifyBrowserAccess } from "./smoke-helpers.mjs";
 import { verifyPortfolio } from "./portfolio.mjs";
 import { verifyLayout } from "./layout.mjs";
-import { verifyEditor } from "./editor.mjs";
+import { verifyEditor, verifyRecovery } from "./editor.mjs";
 import { verifySelection } from "./selection.mjs";
 import { seed } from "../../../scripts/demo.mjs";
 import { verifySavedResumes, destinationPicker } from "./saved-resumes.mjs";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -16,12 +18,37 @@ import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright-core";
 import { createServer } from "vite";
 
+const suites = new Map([
+  ["editor", verifyEditor],
+  ["layout", verifyLayout],
+  ["recovery", verifyRecovery],
+  ["portfolio", verifyPortfolio],
+]);
+const { values, positionals } = parseArgs({
+  options: { suite: { type: "string" } },
+  allowPositionals: true,
+});
+const suite = values.suite ?? positionals[0];
+if (
+  positionals.length > (values.suite === undefined ? 1 : 0) ||
+  (suite !== undefined && !suites.has(suite))
+) {
+  throw Error("Expected one smoke suite: " + [...suites.keys()].join("|"));
+}
+
 assert.equal(
   process.platform,
   "win32",
   "Run this smoke test on Windows with WebView2.",
 );
 const root = resolve(import.meta.dirname, "../../..");
+const head = () =>
+  execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd: root,
+    encoding: "utf8",
+  }).trim();
+const start = head();
+console.log("Windows smoke (" + (suite ?? "full") + ") at HEAD " + start);
 const bin = resolve(root, process.env.CARGO_TARGET_DIR || "target", "debug");
 const cli = join(bin, "ablebase.exe");
 const desktop = join(bin, "ablebase-desktop.exe");
@@ -146,6 +173,27 @@ async function exercise(page) {
     .first()
     .waitFor();
   await capture("library");
+  const workflow = {
+    page,
+    db,
+    dir,
+    ready,
+    button,
+    click,
+    drafts,
+    experience,
+    field,
+    capture,
+  };
+  if (suite) {
+    await suites.get(suite)({
+      ...workflow,
+      dialogPaths: await installDialogQueue(page),
+    });
+    assert.deepEqual(errors, []);
+    console.log("Passed Windows smoke suite: " + suite);
+    return;
+  }
   const libraryState = () =>
     page.evaluate(async (path) => {
       const read = async (command) => {
@@ -158,6 +206,7 @@ async function exercise(page) {
       };
       return [await read("entry.list"), await read("library.revisions")];
     }, db);
+  await verifyBrowserAccess(page, true);
   const initial = await libraryState();
   const search = field("Search library");
   const sort = field("Sort entries");
@@ -635,6 +684,11 @@ async function exercise(page) {
   await click("Use Blank template");
   await page.getByText("Sections", { exact: true }).click();
   await click("Use Blank sections and target");
+  const targetSelect = page.getByRole("combobox", {
+    name: "Page target",
+    exact: true,
+  });
+  await targetSelect.selectOption("1");
   const addSection = async (label) => {
     await field("Section type").selectOption({ label });
     await click("Add section");
@@ -693,7 +747,13 @@ async function exercise(page) {
   await newResume.click();
   await click("Use Study layout template");
   await page.getByText("Sections · Automatic", { exact: true }).click();
-  await click("Use Study layout sections and target");
+  for (const value of ["2", "0"]) {
+    await targetSelect.selectOption("custom");
+    await field("Pages").fill(value);
+    await click("Use Study layout sections and target");
+    assert.equal(await targetSelect.inputValue(), "1");
+    assert.equal(await field("Pages").count(), 0);
+  }
   for (let i = 0; i < 2; i++)
     assert.equal(
       await roles.nth(i).getByLabel("Max entries").inputValue(),
@@ -935,30 +995,8 @@ async function exercise(page) {
   console.log(
     "Passed Library browsing, selection, editor guards and shell navigation",
   );
-  await verifyEditor({
-    page,
-    db,
-    ready,
-    button,
-    click,
-    drafts,
-    experience,
-    field,
-    capture,
-  });
-  await verifyLayout({
-    dialogPaths,
-    page,
-    db,
-    dir,
-    ready,
-    button,
-    click,
-    drafts,
-    field,
-    capture,
-  });
-  await verifyPortfolio({ page, dialogPaths, capture, db, dir });
+  for (const verify of suites.values())
+    await verify({ ...workflow, dialogPaths });
   assert.deepEqual(errors, []);
   console.log("Passed blank sections, saved limits and refill preview");
 }
@@ -1092,6 +1130,11 @@ try {
     context.pages()[0] ??
     (await context.waitForEvent("page", { timeout: 15000 }));
   await exercise(page);
+  assert.equal(
+    head(),
+    start,
+    "HEAD changed during the smoke run. Review and rerun.",
+  );
   passed = true;
 } catch (error) {
   console.error("Smoke test failed. Diagnostics in " + dir);

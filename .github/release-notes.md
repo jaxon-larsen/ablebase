@@ -1,10 +1,12 @@
-## What's new in 0.4.0
+## What's new in 0.4.1
+
+First published release of the 0.4 Desktop redesign (no `v0.4.0` tag was published).
 
 - **Redesigned Desktop workspace:** new masthead, grouped editorial Library browser, single-row saved résumés list, focused two-path creation flow (`Build for me` and `Choose entries myself`) with reviewed selection before saving, and a page-centered editor with compact outline, direct wording edits, and narrow `Outline` / `Page preview` switching.
-- **Upgraded résumé typography (PDF & Word):** refreshed all five built-in styles (`Modern`, `Classic`, `Compact`, `Editorial`, `Minimal`) with accent-colored titles, crisp tracked headings and rules, proper section/entry/bullet spacing hierarchy, clean Education field formatting, ordered contact details, and non-redundant skill labels.
+- **Upgraded résumé typography (PDF & Word):** refreshed all five built-in styles (`Modern`, `Classic`, `Compact`, `Editorial`, `Minimal`) with accent-colored titles, crisp tracked headings and rules, proper section/entry/bullet spacing hierarchy, clean Education and labeled-field formatting (no redundant `Details:` prefix), ordered contact details, and non-redundant skill labels that still preserve group links.
 - **Formatting-only fit & strict PDF limits:** separate `Style` and `Layout` tools preview formatting changes on the saved selection without altering chosen evidence, and optional `Require PDF to fit` blocks over-target PDF downloads while keeping Word export available.
-- **Privacy, concurrency & recovery safety:** partial bullet edits with conflict checks, explicit destinations for newly shared links, 3-way conflict-aware Library reverts with detailed previews, reviewed `portfolio.json` preview and export shared by Library and Settings, stale-preview validation across edits/suggestions/reviews/exports, and unsaved-change protection on app updates.
-- **Updated app icon:** Desktop now ships the stacked-A Ablebase mark on a warm cream rounded square.
+- **Privacy, concurrency & recovery safety:** partial bullet edits with conflict checks, explicit destinations for newly shared links, 3-way conflict-aware Library reverts with detailed previews, oversized ZIP manifest rejection before decompression, reviewed `portfolio.json` preview and export shared by Library and Settings, stale-preview validation across edits/suggestions/reviews/exports, and unsaved-change protection on app updates.
+- **Updated app icon & CI hardening:** larger, supersampled stacked-A icon matching the app's `--paper` (`#FCFAF5`) and `--accent` (`#9C371D`) colors across all PNG/ICO/ICNS assets and `ablebase-light.svg`; shallow-clone fallback fix for Windows CI path checks; tracked-import verification and expanded Windows smoke checks (contrast, focus, recovery).
 
 ### Upgrading an existing library
 

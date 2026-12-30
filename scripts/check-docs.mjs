@@ -1,7 +1,16 @@
 // Check local inline Markdown links and API command contract parity.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, resolve, sep } from 'node:path';
+import { createRequire } from 'node:module';
+import { dirname, relative, resolve, sep } from 'node:path';
+import { parseArgs } from 'node:util';
+
+const { values: options } = parseArgs({ options: {
+  tracked: { type: 'boolean' }, verify: { type: 'boolean' }, 'expect-head': { type: 'string' },
+} });
+const head = () => execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+const start = options.verify || options['expect-head'] ? head() : null;
+if (start) console.log('Checking working tree at HEAD ' + start);
 
 const trackedList = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' })
   .split('\0')
@@ -10,7 +19,45 @@ const trackedList = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' }
 const tracked = new Set(trackedList);
 const isTracked = target =>
   tracked.has(target) || trackedList.some(file => file.startsWith(target + sep));
-const strictTracked = process.argv.includes('--tracked') || Boolean(process.env.CI);
+const strictTracked = options.tracked || options.verify || Boolean(process.env.CI);
+
+// Use Desktop's TypeScript scanner only for the post-install verification.
+// Inspect the index too, so an unstaged fix cannot conceal a broken staged import.
+if (options.verify) {
+  const ts = createRequire(new URL('../apps/desktop/package.json', import.meta.url))('typescript');
+  const changed = new Set(execFileSync('git', ['diff', '--name-only', '--no-renames', '-z'],
+    { encoding: 'utf8' }).split('\0').filter(Boolean).map(file => resolve(file)));
+  let imports = 0;
+  function checkSource(file, source, staged) {
+    if (file.endsWith('.svelte')) {
+      const uncommented = source.replace(/<!--[\s\S]*?-->/g, '');
+      source = [...uncommented.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)].map(m => m[1]).join('\n');
+    }
+    for (const { fileName: spec } of ts.preProcessFile(source, true, true).importedFiles) {
+      if (!/^(?:\.{1,2}|\$lib)\//.test(spec) || spec === './$types') continue;
+      const path = spec.split(/[?#]/, 1)[0];
+      const base = path.startsWith('$lib/') ? resolve('apps/desktop/src/lib', path.slice(5))
+        : resolve(dirname(file), path);
+      const candidates = [base, ...['.ts', '.js', '.mjs', '.json'].flatMap(ext =>
+        [base + ext, resolve(base, 'index' + ext)])];
+      if (base.endsWith('.js')) candidates.push(base.slice(0, -3) + '.ts');
+      imports++;
+      if (!candidates.some(path => tracked.has(path) && (staged || existsSync(path)))) {
+        console.error(`${relative('.', file)} (${staged ? 'index' : 'working tree'}): missing or untracked local import ${spec}`);
+        process.exitCode = 1;
+      }
+    }
+  }
+  for (const file of trackedList.filter(path => /\.(?:[cm]?[jt]s|svelte)$/.test(path))) {
+    if (existsSync(file)) checkSource(file, readFileSync(file, 'utf8'), false);
+    if (changed.has(file)) {
+      const path = relative('.', file).split(sep).join('/');
+      checkSource(file, execFileSync('git', ['show', ':' + path], { encoding: 'utf8' }), true);
+    }
+  }
+  console.log(`Checked ${imports} local imports`);
+  execFileSync('git', ['diff', '--cached', '--check'], { stdio: 'inherit' });
+}
 const paths = execFileSync('git', ['ls-files', '-coz', '--exclude-standard', '--', '*.md'],
   { encoding: 'utf8' }).split('\0').filter(file => file && existsSync(file));
 const docs = new Map();
@@ -114,3 +161,12 @@ const apiAllowlist = new Set(['library.create', 'library.open', 'resume.score', 
 const expectedApiCommands = new Set([...dispatcherCommands].filter(c => !apiAllowlist.has(c)));
 compareCommands('apps/desktop/src/lib/api.ts Replies', apiCommands, expectedApiCommands);
 console.log(`Checked ${dispatcherCommands.size} API commands across dispatcher, CLI help, contract table, and Desktop api.ts`);
+
+if (start) {
+  const end = head();
+  const expected = options['expect-head'] ?? start;
+  if (end !== start || start !== expected) {
+    console.error(`HEAD changed during verification (expected ${expected}, started ${start}, ended ${end}). Review the diff and rerun affected checks.`);
+    process.exitCode = 1;
+  }
+}
