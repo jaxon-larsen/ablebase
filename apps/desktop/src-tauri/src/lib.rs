@@ -94,9 +94,26 @@ pub fn run() {
             updater_configured,
             sync_installed_cli
         ])
-        .setup(|_| {
+        .setup(|app| {
             #[cfg(windows)]
             tauri::async_runtime::spawn_blocking(onnx_cache::cleanup_legacy_runtime);
+            if let Some(config) = app.config().app.windows.first().cloned() {
+                let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?;
+                // WebView2 150+ ignores WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS in elevated hosts
+                // (such as GitHub Actions windows-latest). Honor smoke-test args via the native API
+                // in debug builds only.
+                #[cfg(all(debug_assertions, windows))]
+                let builder = match std::env::var("ABLEBASE_SMOKE_BROWSER_ARGS") {
+                    Ok(args) if !args.trim().is_empty() => {
+                        builder.additional_browser_args(&format!(
+                            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection {}",
+                            args.trim()
+                        ))
+                    }
+                    _ => builder,
+                };
+                builder.build()?;
+            }
             Ok(())
         })
         .run(tauri::generate_context!())

@@ -72,7 +72,7 @@ const env = {
   APPDATA: join(dir, "roaming"),
   LOCALAPPDATA: join(dir, "local"),
   WEBVIEW2_USER_DATA_FOLDER: profile,
-  WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
+  ABLEBASE_SMOKE_BROWSER_ARGS:
     "--remote-debugging-port=0 --remote-debugging-address=127.0.0.1",
 };
 
