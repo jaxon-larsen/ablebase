@@ -55,16 +55,21 @@ impl Db {
             .transpose()?;
         let entry = bullet.as_ref().map(|b| b.entity_id.as_str()).or(target);
         let mut entries = self.conn.prepare(
-            "SELECT id,preset,data FROM entry
+            "SELECT id,preset,data,fields FROM entry
              WHERE id=?1 OR (preset='skill' AND ?2) OR preset='profile'",
         )?;
         let mut rows = entries.query(rusqlite::params![entry, skills])?;
         {
             let mut insert = scratch
                 .conn
-                .prepare("INSERT INTO entry(id,preset,data) VALUES(?1,?2,?3)")?;
+                .prepare("INSERT INTO entry(id,preset,data,fields) VALUES(?1,?2,?3,?4)")?;
             while let Some(row) = rows.next()? {
-                insert.execute([row.get::<_, String>(0)?, row.get(1)?, row.get(2)?])?;
+                insert.execute([
+                    row.get::<_, String>(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                ])?;
             }
         }
         if let Some(b) = bullet {

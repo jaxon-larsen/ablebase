@@ -111,7 +111,7 @@ fn document_xml(paragraphs: &[Paragraph], s: &Style) -> (String, String) {
             if s.rule && matches!(paragraph.kind, ParagraphKind::Heading) {
                 let _ = write!(
                     document,
-                    r#"<w:pBdr><w:bottom w:val="single" w:sz="4" w:color="{}"/></w:pBdr>"#,
+                    r#"<w:pBdr><w:bottom w:val="single" w:sz="5" w:space="2" w:color="{}"/></w:pBdr>"#,
                     s.color.trim_start_matches('#')
                 );
             }
@@ -191,34 +191,49 @@ fn styles_xml(s: &Style) -> String {
     let font = if s.serif { "Georgia" } else { "Arial" };
     let (size, spacing, section_space, name_size, heading_color) = (
         (s.size * 2.).round() as i32,
-        (s.leading * 20.).round() as i32,
+        ((s.leading * 0.7).max(1.5) * 20.).round() as i32,
         (s.gap * 20.).round() as i32,
         (s.name_size * 2.).round() as i32,
         s.color.trim_start_matches('#'),
     );
     let accent = heading_color;
+    let title_bold = if s.serif && !s.centered && s.name_size >= 24. {
+        ""
+    } else {
+        "<w:b/>"
+    };
+    let contact_size = (s.size * 0.9 * 2.).round() as i32;
+    let heading_size = if s.uppercase { 20 } else { 24 };
+    let heading_track = if !s.uppercase {
+        ""
+    } else if s.size <= 9.5 {
+        r#"<w:spacing w:val="18"/>"#
+    } else {
+        r#"<w:spacing w:val="11"/>"#
+    };
+    let entry_before = ((s.gap * 0.6).round().clamp(5., 9.) * 20.).round() as i32;
     format!(
         r#"<w:styles xmlns:w="{WORD_NS}">
   <w:docDefaults>
-    <w:rPrDefault><w:rPr><w:rFonts w:ascii="{font}" w:hAnsi="{font}"/><w:sz w:val="{size}"/><w:szCs w:val="{size}"/></w:rPr></w:rPrDefault>
+    <w:rPrDefault><w:rPr><w:rFonts w:ascii="{font}" w:hAnsi="{font}"/><w:color w:val="1F2326"/><w:sz w:val="{size}"/><w:szCs w:val="{size}"/></w:rPr></w:rPrDefault>
     <w:pPrDefault><w:pPr><w:spacing w:after="{spacing}" w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault>
   </w:docDefaults>
   <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
   <w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/>
-    <w:pPr><w:keepNext/><w:spacing w:after="45"/></w:pPr><w:rPr><w:b/><w:color w:val="000000"/><w:sz w:val="{name_size}"/></w:rPr>
+    <w:pPr><w:keepNext/><w:spacing w:after="100"/></w:pPr><w:rPr>{title_bold}<w:color w:val="{accent}"/><w:sz w:val="{name_size}"/></w:rPr>
   </w:style>
   <w:style w:type="paragraph" w:styleId="Contact"><w:name w:val="Contact"/><w:basedOn w:val="Normal"/>
-    <w:pPr><w:keepNext/></w:pPr><w:rPr><w:color w:val="303030"/></w:rPr>
+    <w:pPr><w:keepNext/><w:spacing w:after="60"/></w:pPr><w:rPr><w:color w:val="383A3C"/><w:sz w:val="{contact_size}"/></w:rPr>
   </w:style>
   <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/>
-    <w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before="{section_space}" w:after="40"/><w:outlineLvl w:val="0"/></w:pPr>
-    <w:rPr><w:b/><w:color w:val="{heading_color}"/><w:sz w:val="23"/></w:rPr>
+    <w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before="{section_space}" w:after="80"/><w:outlineLvl w:val="0"/></w:pPr>
+    <w:rPr><w:b/><w:color w:val="{heading_color}"/><w:sz w:val="{heading_size}"/>{heading_track}</w:rPr>
   </w:style>
   <w:style w:type="paragraph" w:styleId="ResumeEntry"><w:name w:val="Resume Entry"/><w:basedOn w:val="Normal"/>
-    <w:pPr><w:keepNext/><w:spacing w:before="65" w:after="20"/></w:pPr><w:rPr><w:b/></w:rPr>
+    <w:pPr><w:keepNext/><w:spacing w:before="{entry_before}" w:after="40"/></w:pPr><w:rPr><w:b/></w:rPr>
   </w:style>
   <w:style w:type="paragraph" w:styleId="ResumeDetail"><w:name w:val="Resume Detail"/><w:basedOn w:val="Normal"/>
-    <w:rPr><w:i/><w:color w:val="303030"/></w:rPr>
+    <w:rPr><w:i/><w:color w:val="383A3C"/></w:rPr>
   </w:style>
   <w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/>
     <w:rPr><w:color w:val="{accent}"/><w:u w:val="single"/></w:rPr>

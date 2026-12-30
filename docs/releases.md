@@ -22,6 +22,20 @@ cargo build --locked -p ablebase-desktop -p ablebase-cli
 npm --prefix apps/desktop run smoke:windows
 ```
 
+For a visual comparison, set `$env:ABLEBASE_SMOKE_CAPTURE = "1"` before running the smoke test. The test prints its unique `dogfood/desktop-captures-*` directory. It covers both themes, the file menu, compact and full Library views, custom types, linked skills, search, sorting, discard guards and returning from other routes. It compares entries and shared revisions before and after browsing.
+
+The Library editing pass adds synthetic records for all nine built-in types, checks unrelated edits against the original values, and exercises duplicate labels, ambiguous aliases, batch paste, independent exclusions, link validation and explicit unlinking. The smoke test also checks adding text to an existing entry, the revert dialog, custom page targets, duplicate link labels and narrow layout previews. Run the `library_` cases in [cutover](../crates/ablebase-cli/tests/cutover.rs) for rollback, ZIP restore and field publication checks.
+
+The [saved résumé checks](../apps/desktop/scripts/saved-resumes.mjs) exercise twelve fictional drafts, search, sorting, rename, duplication, editing a copy, download cancellation and deletion. The test supplies paths in place of the native save dialog, runs the real PDF and Word exporters and verifies file hashes against receipts. With Poppler installed, it compares the text of PDFs downloaded from the list and editor. Check **Open in default app** with a word processor separately.
+
+The creation pass checks manual and automatic proposals, selection across searches, ordering, review after changing style, canceling before creation, explicit section recommendations, posting changes and ambiguous skills. Run the [generation tests](../crates/ablebase-cli/tests/generation.rs) for stale reviews, exact confirmation, manual protection, zero limits and strict overflow. On memory-constrained Windows machines use `cargo test --locked --workspace --all-features -j 1` to link one target at a time.
+
+The [editor checks](../apps/desktop/scripts/editor.mjs) exercise a repeated wrapped bullet, caret position, drag and keyboard ordering, hidden recovery, undo and redo, scoped selection, new shared evidence, alternatives and a profile conflict. Run the [dispatcher tests](../crates/ablebase-cli/tests/editing.rs) for stale preview rejection, contact visibility, source identity and atomic writes.
+
+The [layout checks](../apps/desktop/scripts/layout.mjs) cover style isolation, preview cancellation, strict PDF routing from both menus, Word availability, fitting, undo and opt-out. Check all five styles on Letter and A4 with synthetic data. Compare PDF text, links and page count, verify both file hashes against receipts, and open the DOCX files in Word to check editing.
+
+The portfolio pass opens the preview from the Library and Settings. It compares the graph with the file, checks cancellation and a concurrent edit, refreshes the preview and checks keyboard focus and narrow scrolling. Use a disposable destination for a separate check of the native JSON file picker.
+
 The [smoke test](../apps/desktop/scripts/smoke-windows.mjs) starts its own Vite server and debug desktop process. It seeds `fixtures/demo/seed.jsonl` under a fresh `dogfood/desktop-smoke-*` directory and checks the active database before editing. It exercises search and sizing, manual, general and tailored drafts, posting changes, unsaved navigation, edits, undo and redo, explicit shared changes, overlapping library requests, failed exports, section limits and PDF and Word hashes through the native bridge. Check native save dialogs separately. It closes its processes and removes the temporary profile on success. On failure, inspect the reported directory for the demo database and screenshot. Fix the cause before running the test again.
 
 ## Monitor and verify

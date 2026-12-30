@@ -1,0 +1,320 @@
+import assert from "node:assert/strict";
+
+import { apiCaller } from "./smoke-helpers.mjs";
+
+export async function verifyEditor({
+  page,
+  db,
+  ready,
+  button,
+  click,
+  drafts,
+  experience,
+  field,
+  capture,
+}) {
+  const call = apiCaller(page, db);
+  const label = "Transit engineering";
+  const { resume_id } = await call("resume.create", {
+    label,
+    sections: [
+      { id: "work", title: "Experience", sources: ["experience"] },
+      { id: "projects", title: "Projects", sources: ["project"] },
+    ],
+  });
+  const text =
+    "Built a service reliability dashboard that combined passenger counts, route changes and bus locations to highlight repeated delays across three counties and guide the next round of timetable adjustments.";
+  const role = (id, title, organization, children = []) => ({
+    op: "add_placement",
+    section_id: "work",
+    placement: { kind: "role", id, fields: { title, organization }, children },
+  });
+  const bullet = (id, text) => ({ id, kind: "bullet", fields: { text } });
+  await call("resume.edit", {
+    resume_id,
+    expected_revision: 1,
+    edits: [
+      role("analyst", "Data analyst", "Metro Transit", [
+        bullet("first", text),
+        bullet("second", text),
+      ]),
+      role("engineer", "Systems engineer", "Rain City", [
+        bullet("third", "Maintained the rider alerts service."),
+      ]),
+      { op: "update_placement", placement_id: "third", hidden: true },
+    ],
+  });
+  const read = () => call("resume.get", { resume_id });
+  const rows = async () => (await read()).document.sections[0].placements;
+  const open = async () => {
+    await drafts();
+    await field("Search résumés").fill(label);
+    await page.getByRole("link", { name: new RegExp(label) }).click();
+    await ready();
+  };
+  const revision = async (n) => {
+    await page.getByText("Revision " + n, { exact: true }).waitFor();
+    await ready();
+  };
+  const hit = (id) => page.locator('[data-placement="' + id + '"]');
+  const share = async () => {
+    await click("Preview library change");
+    await button("Confirm library change").waitFor();
+  };
+  const confirm = async () => {
+    await click("Confirm library change");
+    await ready();
+  };
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await open();
+  assert.ok((await hit("second").count()) > 1);
+  await hit("second").last().click();
+  const inline = page.locator(".proof textarea");
+  assert.equal(await inline.count(), 1);
+  await inline.evaluate((el) => el.setSelectionRange(3, 3));
+  await page.keyboard.type("A");
+  assert.equal(await inline.evaluate((el) => el.selectionStart), 4);
+  await inline.fill(text);
+  assert.equal(await inline.inputValue(), text);
+  const replacement =
+    "Cut peak service delays by 12% after revising three schedules.";
+  await inline.fill(replacement);
+  await click("Preview changes");
+  const preview = page.getByText("Unsaved preview", { exact: true });
+  await preview.waitFor();
+  assert.equal((await rows())[0].children[1].fields.text, text);
+  await field("Text").fill(replacement + "x");
+  await preview.waitFor({ state: "hidden" });
+  await field("Text").fill(replacement);
+  await click("Just this résumé");
+  await revision(3);
+  assert.deepEqual(
+    (await rows())[0].children.map((c) => c.fields.text),
+    [text, replacement],
+  );
+  await experience();
+  await button("Reorder Data analyst").press("ArrowDown");
+  await revision(4);
+  assert.equal((await rows())[1].id, "analyst");
+  const drag = button("Reorder Data analyst"),
+    drop = button("Reorder Systems engineer");
+  await drag.scrollIntoViewIfNeeded();
+  await drag.dragTo(drop);
+  await revision(5);
+  assert.equal((await rows())[0].id, "analyst");
+  await page.getByText("Hidden items (1)").click();
+  await click("Restore");
+  await revision(6);
+  assert.equal((await rows())[1].children[0].hidden, false);
+  await click("Undo");
+  await revision(7);
+  await click("Redo");
+  await revision(8);
+  await open();
+  assert.equal((await rows())[1].children[0].hidden, false);
+  await (await experience()).locator(".create-here > summary").click();
+  await click("Add role");
+  await field("Title").fill("Mobility planner");
+  await field("Organization").fill("Cascadia");
+  await page.getByText("Fields and links", { exact: true }).click();
+  await click("Add link");
+  await field("Link label").fill("GitHub");
+  await click("Add link");
+  await field("Link label").last().fill("github");
+  await page.getByText("Give each link a different label.").waitFor();
+  assert.ok(await button("Add to Library").isDisabled());
+  await button("Remove link").last().click();
+  await button("Remove link").click();
+  await field("Bullets (one per line)").fill(
+    "Coordinated 18 freight studies.\nDrafted an internal budget.",
+  );
+  await click("Add to Library");
+  await page.getByRole("checkbox", { name: /Drafted an internal/ }).uncheck();
+  await share();
+  assert.equal(
+    await page
+      .locator(".review")
+      .getByText(/Drafted an internal/)
+      .count(),
+    0,
+  );
+  assert.equal((await rows()).length, 2);
+  await confirm();
+  await revision(9);
+  const added = (await rows()).find(
+    (p) => p.fields.title === "Mobility planner",
+  );
+  assert.ok(
+    added.source_id &&
+      added.children[0].source_id &&
+      !added.children[1].source_id,
+  );
+  const entry = async (id) =>
+    (await call("entry.list")).entries.find((e) => e.id === id);
+  const saved = await entry(added.source_id);
+  assert.equal(saved.bullets.length, 1);
+  assert.equal(saved.data.exclude_from_portfolio, false);
+  assert.equal(saved.bullets[0].exclude_from_portfolio, false);
+  await click("Undo");
+  await revision(10);
+  assert.equal((await rows()).length, 2);
+  assert.deepEqual(await entry(added.source_id), saved);
+  await click("Redo");
+  await revision(11);
+  const child = added.children[0],
+    alt = "Led 18 freight studies across the region.";
+  await hit(child.id).first().click();
+  await inline.fill(alt);
+  await click("Apply to Library");
+  await page
+    .getByRole("combobox", { name: "Wording" })
+    .selectOption({ label: "Save as alternative" });
+  await share();
+  await capture("editor-sharing");
+  await confirm();
+  await revision(12);
+  assert.equal(
+    (await entry(added.source_id)).bullets[0].text,
+    child.fields.text,
+  );
+  await hit(child.id).first().click();
+  await button("Current alternative").waitFor();
+  await click("Use primary wording");
+  await revision(13);
+  await hit(child.id).first().click();
+  await page.getByText("Library wording").click();
+  await click("Use alternative");
+  await revision(14);
+  assert.equal(
+    (await rows()).find((p) => p.id === added.id).children[0].fields.text,
+    alt,
+  );
+  const original = await entry("profile");
+  await click("Contact details");
+  await field("Email").fill("applicant@example.org");
+  await field("Full name").fill("Private name");
+  await click("Hide Phone");
+  await click("Update profile");
+  const email = page.getByRole("checkbox", { name: /Email/ });
+  assert.equal(await email.isChecked(), false);
+  await email.check();
+  await share();
+  await call("entry.update", {
+    entry_id: "profile",
+    email: "another@example.org",
+  });
+  await click("Confirm library change");
+  await page.locator(".editor [role=alert]").waitFor();
+  assert.equal((await read()).revision, 14);
+  assert.equal((await entry("profile")).data.email, "another@example.org");
+  await click("Back to edit");
+  assert.equal(await field("Email").inputValue(), "applicant@example.org");
+  await click("Update profile");
+  await email.check();
+  await share();
+  await page
+    .locator(".review")
+    .getByText(/another@example.org/)
+    .waitFor();
+  await confirm();
+  await revision(15);
+  const profile = await entry("profile");
+  assert.equal(profile.data.full_name, original.data.full_name);
+  assert.equal(profile.data.email, "applicant@example.org");
+  assert.deepEqual((await read()).document.hidden_contact, ["phone"]);
+  await open();
+  await capture("editor");
+  await page.setViewportSize({ width: 390, height: 760 });
+  await experience();
+  assert.ok(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  await capture("editor-narrow");
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await click("Use dark theme");
+  await hit("second").last().click();
+  await capture("editor-wording");
+  await click("Discard");
+  await click("Use light theme");
+  await click("Add from Library");
+  await field("Search evidence").fill("Mobility planner");
+  await click("Done");
+  await ready();
+  await page.getByRole("button", { name: /^Compare with Library/ }).click();
+  await button("Check links").waitFor();
+  await click("Done");
+  await ready();
+  // A local role can later be shared with one edited child. Neither the other bullet nor its text leaves the draft.
+  await hit("second").last().click();
+  await inline.fill("Reduced peak service delays by 12%.");
+  await click("Add to Library");
+  await page
+    .getByRole("checkbox", { name: /Save Data analyst with this bullet/ })
+    .check();
+  await share();
+  await confirm();
+  await revision(16);
+  const analyst = (await rows())[0];
+  assert.ok(
+    analyst.source_id &&
+      analyst.children[1].source_id &&
+      !analyst.children[0].source_id,
+  );
+  assert.equal((await entry(analyst.source_id)).bullets.length, 1);
+  await hit("second").first().click();
+  const latest = "Reduced peak service delays by 14%.";
+  await inline.fill(latest);
+  await click("Apply to Library");
+  await share();
+  await confirm();
+  await revision(17);
+  assert.equal((await entry(analyst.source_id)).bullets[0].text, latest);
+  const section = await experience();
+  await section
+    .locator(".item:not(.child)")
+    .first()
+    .locator(".add > summary")
+    .click();
+  await section
+    .locator(".item:not(.child)")
+    .first()
+    .getByRole("button", { name: "Choose from Library" })
+    .click();
+  const selected = page.getByRole("checkbox", { name: /Reduced peak/ });
+  assert.equal(await selected.isChecked(), true);
+  await selected.uncheck();
+  await click("Preview changes");
+  await click("Apply selection");
+  await revision(18);
+  assert.deepEqual(
+    (await rows())[0].children.map((p) => p.id),
+    ["first"],
+  );
+  await open();
+  assert.equal((await rows())[0].children.length, 1);
+  await click("Undo");
+  await revision(19);
+  assert.deepEqual(
+    (await rows())[0].children.map((p) => p.id),
+    ["first", "second"],
+  );
+  await click("Add from Library");
+  await field("Search evidence").fill("Python");
+  await page
+    .getByRole("checkbox", { name: /^Python/ })
+    .first()
+    .check();
+  await click("Preview changes");
+  await click("Apply selection");
+  await revision(20);
+  assert.ok(
+    (await read()).document.sections.some(
+      (s) => s.title === "Skills" && s.placements.length,
+    ),
+  );
+  console.log(
+    "Passed wrapped occurrences, drag and keyboard order, hidden recovery, history, selective sharing, alternatives and contact conflicts",
+  );
+}

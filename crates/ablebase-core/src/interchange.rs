@@ -62,6 +62,32 @@ struct Replacement {
     prior: Vec<(i64, LibraryBundle)>,
 }
 
+impl LibraryBundle {
+    pub(crate) fn revert_summary(&self) -> serde_json::Value {
+        let documents = self.extensions.documents.as_ref();
+        let resumes: Vec<_> = documents
+            .into_iter()
+            .flat_map(|d| &d.resumes)
+            .map(|r| serde_json::json!({"id":r.resume_id,"label":r.label,"revision":r.revision}))
+            .collect();
+        serde_json::json!({
+            "entries": self.extensions.entries.len(),
+            "resumes": resumes,
+            "templates": documents.map_or(0, |d| d.templates.len()),
+            "receipts": documents.map_or(0, |d| d.receipts.len())
+        })
+    }
+}
+
+pub(crate) fn replacement_summary(old: &str, full: bool) -> Result<serde_json::Value> {
+    let snapshot = if full {
+        crate::store::decode::<Replacement>(old)?.snapshot
+    } else {
+        crate::store::decode::<LibraryBundle>(old)?
+    };
+    Ok(snapshot.revert_summary())
+}
+
 impl Replacement {
     fn capture(mut snapshot: LibraryBundle) -> Result<String> {
         let mut prior = Vec::new();
@@ -272,16 +298,16 @@ impl Db {
                 self.upsert_publication(e.clone())?;
                 n += 1;
             }
-            for e in &bundle.bullets {
-                self.upsert_bullet(e.clone())?;
-                n += 1;
-            }
             for (id,preset,data,fields,description) in &bundle.extensions.entries {
                 if preset=="custom" {
                     self.write_entry(preset,id,&crate::store::decode::<serde_json::Value>(data)?)?;
                     n+=1;
                 }
                 self.conn().execute("UPDATE entry SET fields=?2,portfolio_description=?3 WHERE id=?1",rusqlite::params![id,fields,description])?;
+            }
+            for e in &bundle.bullets {
+                self.upsert_bullet(e.clone())?;
+                n += 1;
             }
             let mut sorted_links = bundle.links.clone();
             Db::sort_links_canonical_first(&mut sorted_links);
@@ -589,7 +615,8 @@ mod tests {
 
     #[test]
     fn full_replace_reverts_destination_revision_history() {
-        let destination = Db::open_in_memory().unwrap();
+        let dir = tempdir().unwrap();
+        let destination = Db::create(&dir.path().join("destination.db")).unwrap();
         let source = Db::open_in_memory().unwrap();
         for (db, target) in [(&destination, "original"), (&source, "incoming")] {
             db.record_revision(crate::revision::NewRevision {
@@ -613,8 +640,14 @@ mod tests {
             .import_library_bundle(&bundle, ImportMode::Replace)
             .unwrap();
         let second = destination.list_revisions(Some("library"), 1).unwrap()[0].id;
-        destination.revert_revision(second).unwrap();
-        destination.revert_revision(replace).unwrap();
+        let p2 = destination.preview_revert(second).unwrap();
+        destination
+            .revert_revision_checked(second, p2["preview_id"].as_str().unwrap(), false)
+            .unwrap();
+        let p1 = destination.preview_revert(replace).unwrap();
+        destination
+            .revert_revision_checked(replace, p1["preview_id"].as_str().unwrap(), false)
+            .unwrap();
         assert_eq!(destination.get_revision(1).unwrap().target_id, "original");
         assert_eq!(
             destination.list_revisions(None, 10).unwrap()[0].action,

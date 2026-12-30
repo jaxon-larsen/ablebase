@@ -1,18 +1,19 @@
 use super::*;
 use ablebase_core::document::Section;
-use serde::Deserializer;
+use serde::{Deserializer, Serialize};
 
 fn limit<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<Option<T>>, D::Error> {
     Option::deserialize(d).map(Some)
 }
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Patch {
     section_id: String,
     title: Option<String>,
     hidden: Option<bool>,
+    manual_only: Option<bool>,
     linked_only: Option<bool>,
     sources: Option<Vec<String>>,
     tags: Option<Vec<String>>,
@@ -38,6 +39,7 @@ impl Patch {
         patch!(
             title,
             hidden,
+            manual_only,
             linked_only,
             sources,
             tags,

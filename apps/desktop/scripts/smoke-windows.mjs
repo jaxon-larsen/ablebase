@@ -1,5 +1,10 @@
 // Exercise the native Tauri bridge and real renderer in an isolated WebView2.
+import { verifyPortfolio } from "./portfolio.mjs";
+import { verifyLayout } from "./layout.mjs";
+import { verifyEditor } from "./editor.mjs";
+import { verifySelection } from "./selection.mjs";
 import { seed } from "../../../scripts/demo.mjs";
+import { verifySavedResumes, destinationPicker } from "./saved-resumes.mjs";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -26,6 +31,11 @@ assert.ok(
 );
 const scratch = join(root, "dogfood");
 mkdirSync(scratch, { recursive: true });
+const captures =
+  process.env.ABLEBASE_SMOKE_CAPTURE === "1"
+    ? mkdtempSync(join(scratch, "desktop-captures-"))
+    : null;
+if (captures) console.log("Captures in " + captures);
 const dir = mkdtempSync(join(scratch, "desktop-smoke-"));
 const db = join(dir, "demo.db");
 const profile = join(dir, "webview");
@@ -61,6 +71,10 @@ async function connect(app) {
 
 async function exercise(page) {
   page.setDefaultTimeout(22000);
+  const capture = async (name) => {
+    if (captures)
+      await page.screenshot({ path: join(captures, name + ".png") });
+  };
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   const find = (selector) => page.locator(selector);
@@ -69,7 +83,7 @@ async function exercise(page) {
   const field = (name) => page.getByLabel(name, { exact: true });
   const drafts = () => find('nav a[href="/build"]').click();
   const ready = async () => {
-    await button("Export PDF").waitFor();
+    await button("Download").waitFor();
     await page.waitForFunction(
       () => !document.querySelector(".editor fieldset:disabled"),
     );
@@ -125,6 +139,111 @@ async function exercise(page) {
     db,
     "Refusing to edit a different library",
   );
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await button("New entry").waitFor();
+  await page
+    .getByRole("button", { name: /^Python/ })
+    .first()
+    .waitFor();
+  await capture("library");
+  const libraryState = () =>
+    page.evaluate(async (path) => {
+      const read = async (command) => {
+        const reply = await window.__TAURI_INTERNALS__.invoke("api", {
+          path,
+          request: { schema_version: 3, command, params: {} },
+        });
+        if (!reply.ok) throw Error(reply.error.message);
+        return reply.result;
+      };
+      return [await read("entry.list"), await read("library.revisions")];
+    }, db);
+  const initial = await libraryState();
+  const search = field("Search library");
+  const sort = field("Sort entries");
+  const menu = find("summary").filter({ has: find(".db") });
+  await menu.click();
+  await capture("library-menu");
+  await page.keyboard.press("Escape");
+  assert.ok(await menu.evaluate((el) => el === document.activeElement));
+  if (await button("Use dark theme").count()) await click("Use dark theme");
+  await capture("library-dark");
+  await click("Use light theme");
+  await page.setViewportSize({ width: 390, height: 760 });
+  await page
+    .getByRole("combobox", { name: "Filter by type" })
+    .selectOption("experience");
+  assert.equal(await find("article").count(), 2);
+  await capture("library-narrow");
+  assert.ok(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  await page.getByRole("combobox", { name: "Filter by type" }).selectOption("");
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await page.keyboard.press("/");
+  assert.ok(await search.evaluate((el) => el === document.activeElement));
+  await click("Experience");
+  const latency = page.getByRole("button", { name: /^Cut dashboard/ });
+  assert.equal(await latency.count(), 0);
+  await search.fill("latency");
+  await click("Python");
+  await click("Back to Software Engineering Intern");
+  assert.equal(await search.inputValue(), "latency");
+  await latency.click();
+  const wording = field("Edit wording");
+  assert.match(await wording.inputValue(), /latency 40%/);
+  await capture("edit-bullet");
+  await wording.fill("Uncommitted edit");
+  await click("Close");
+  await page
+    .getByRole("dialog", { name: "Discard unsaved changes?" })
+    .getByText("Cancel")
+    .click();
+  assert.equal(await wording.inputValue(), "Uncommitted edit");
+  await click("Close");
+  await click("Continue");
+  await search.fill("missing search phrase");
+  await page.getByText("No matching entries").waitFor();
+  await click("Clear filters");
+  await sort.selectOption("name");
+  assert.match(await find("article h3").first().innerText(), /Alex Rivera/);
+  await sort.selectOption("date");
+  assert.match(
+    await find("article h3").first().innerText(),
+    /Teaching Assistant/,
+  );
+  await sort.selectOption("preference");
+  await sort.selectOption("type");
+  await search.fill("pytest");
+  await page
+    .getByRole("button", { name: /^Software Engineering Intern/ })
+    .waitFor();
+  await drafts();
+  await page
+    .getByRole("heading", { name: /résumés/i })
+    .first()
+    .waitFor();
+  assert.equal(
+    await field("Résumé name").count(),
+    0,
+    "Setup opens only on request",
+  );
+  const newResume = page.getByRole("link", { name: "New résumé", exact: true });
+  await newResume.waitFor();
+  await page.getByText("No saved résumés yet.", { exact: true }).waitFor();
+  await capture("resumes-empty");
+  await find('nav a[href="/"]').click();
+  await search.waitFor();
+  assert.equal(await search.inputValue(), "pytest");
+  assert.deepEqual(await libraryState(), initial);
+  await page
+    .getByRole("button", { name: /^Software Engineering Intern/ })
+    .first()
+    .click();
+  await capture("edit-experience");
+  await click("Close");
   await field("Search library").fill("pyth");
   await page
     .getByRole("button", { name: /^Python/ })
@@ -132,9 +251,10 @@ async function exercise(page) {
     .waitFor();
   for (const [width, height] of [
     [900, 600],
-    [1280, 700],
+    [1280, 840],
   ]) {
     await page.setViewportSize({ width, height });
+    await capture("search-" + width);
     assert.ok(
       await page.evaluate(
         () => document.documentElement.scrollWidth <= innerWidth,
@@ -147,7 +267,9 @@ async function exercise(page) {
   await click("New entry");
   await field("Title").fill("Smoke role");
   await field("Organization").fill("Smoke team");
-  await field("Skill").fill("Test automation");
+  await field("Skills").fill("Test automation");
+  await click("Create “Test automation”");
+  await capture("edit-entry");
   await click("Save entry");
   await page.getByText("Entry saved", { exact: true }).waitFor();
   await field("Search library").fill("Test automation");
@@ -158,22 +280,23 @@ async function exercise(page) {
 
   let start = performance.now();
   await drafts();
-  const capture = async (name) => {
-    if (process.env.ABLEBASE_SMOKE_CAPTURE)
-      await page.screenshot({
-        path: join(scratch, name + ".png"),
-        fullPage: true,
-      });
-  };
+  await newResume.click();
   await page.waitForFunction(
     () => document.querySelector(".gallery img")?.naturalWidth > 0,
   );
+  await page
+    .getByRole("combobox", { name: "Page target", exact: true })
+    .selectOption("2");
   await click("Use Technical template");
   assert.equal(
+    await button("Use Technical template").getAttribute("aria-pressed"),
+    "true",
+  );
+  assert.equal(
     await page
-      .getByRole("combobox", { name: "Template", exact: true })
+      .getByRole("combobox", { name: "Page target", exact: true })
       .inputValue(),
-    "technical",
+    "2",
   );
   for (const width of [390, 1280]) {
     await page.setViewportSize({ width, height: 760 });
@@ -186,6 +309,13 @@ async function exercise(page) {
       return card.left >= box.left - 1 && card.right <= box.right + 1;
     });
     await capture("templates-" + width);
+    if (width === 1280) {
+      const action = await button("Review selection").boundingBox();
+      assert.ok(
+        action && action.y + action.height <= 760,
+        "Review selection falls below the setup viewport",
+      );
+    }
     assert.ok(
       await page.evaluate(
         () => document.documentElement.scrollWidth <= innerWidth,
@@ -193,21 +323,89 @@ async function exercise(page) {
       "Template gallery overflows horizontally",
     );
   }
+  await click("Choose entries myself");
+  await capture("manual-setup");
+  await page
+    .getByRole("combobox", { name: "Page target", exact: true })
+    .selectOption("custom");
+  const pages = field("Pages");
+  await pages.fill("");
+  assert.ok(await pages.isVisible());
+  assert.equal(await pages.evaluate((el) => el.validity.valueMissing), true);
+  await pages.fill("4");
+  await page.getByRole("combobox", { name: "Page target", exact: true })
+    .selectOption({ label: "Unlimited" });
+  assert.ok(await field("Require PDF to fit").isDisabled());
+  await click("Choose entries");
+  const checkbox = (text) => page.getByRole("checkbox", { name: text });
+  const roleCheck = checkbox(/Software Engineering Intern/);
+  await roleCheck.waitFor();
+  assert.equal(await find(".picker input:checked").count(), 0);
+  await checkbox(/Built a Python ETL/).check();
+  assert.ok(await roleCheck.isChecked());
+  await field("Search evidence").fill("Mentored");
+  await checkbox(/Mentored 40/).check();
+  await field("Search evidence").fill("");
+  assert.ok(await roleCheck.isChecked());
+  await click("Update preview");
+  await button("Create résumé").waitFor();
+  await capture("manual-picking");
+  await click("Use dark theme");
+  await page.setViewportSize({ width: 390, height: 800 });
+  await capture("selection-narrow");
+  assert.ok(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await click("Use light theme");
+  await roleCheck.uncheck();
+  await checkbox(/Teaching Assistant/).uncheck();
+  await click("Update preview");
+  await button("Create résumé").waitFor();
+  await checkbox(/Built a Python ETL/).check();
+  await checkbox(/Mentored 40/).check();
+  await click("Update preview");
+  await button("Create résumé").waitFor();
+  await click("Order");
+  await click("Move Teaching Assistant up");
+  await page.waitForFunction(
+    () =>
+      document.querySelector(".line:not(.heading) span")?.textContent.trim() ===
+      "Teaching Assistant",
+  );
+  await capture("selection-order");
+  await button("Library").click();
+  await click("Back to setup");
   await click("Use Professional template");
+  await click("Choose entries");
+  await roleCheck.waitFor();
+  assert.ok(await roleCheck.isChecked());
+  await page.getByRole("link", { name: "Cancel" }).click();
+  await page.getByRole("dialog").getByText("Continue").click();
+  await page.getByText("No saved résumés", { exact: false }).first().waitFor();
+  await newResume.click();
+  await click("Choose entries myself");
+  await page.getByText("Sections", { exact: true }).click();
+  await click("Use Professional sections and target");
+
   await field("Résumé name").fill("First manual draft");
-  await click("Create draft");
+  await click("Choose entries");
+  await click("Create résumé");
   await click("Contact details");
   await field("Full name").fill("Alex Rivera");
-  await click("Save changes");
+  await click("Just this résumé");
   await ready();
-  await (await experience()).getByText("Add role", { exact: true }).click();
+  await (await experience()).locator(".create-here > summary").click();
+  await click("Add role");
   await field("Title").fill("Demo Assistant");
   await field("Organization").fill("Cascade");
   await field("Bullets (one per line)").fill("Built an ETL pipeline.");
   await click("Preview changes");
   await page.getByText("Unsaved preview", { exact: true }).waitFor();
-  assert.equal(await button("Export PDF").count(), 0);
-  await click("Save changes");
+  assert.equal(await button("Download").count(), 0);
+  await click("Just this résumé");
   await ready();
   const manual = await exportBoth();
   // Exercise the desktop-only command without launching an external application.
@@ -224,12 +422,25 @@ async function exercise(page) {
     .getByRole("button", { name: /Edit .*Built an ETL pipeline/ })
     .first()
     .click();
-  assert.equal(await field("Text").inputValue(), "Built an ETL pipeline.");
+  assert.equal(await find(".proof textarea").inputValue(), "Built an ETL pipeline.");
   await click("Discard");
   console.log(
     "Manual and both exports (ms)",
     Math.round(performance.now() - start),
   );
+  const dialogPaths = await verifySavedResumes({
+    page,
+    db,
+    dir,
+    manual,
+    capture,
+    ready,
+    experience,
+    drafts,
+    click,
+    field,
+    libraryState,
+  });
   await experience();
   await click("Demo Assistant");
   await field("Title").fill("Discard me");
@@ -248,10 +459,11 @@ async function exercise(page) {
   start = performance.now();
   await drafts();
   await page.getByRole("dialog").getByText("Continue").click();
-  await click("Generate from library");
+  await newResume.click();
+  await click("Build for me");
   const posting = field("Posting (optional)");
   await posting.fill("Python and R required");
-  await click("Review matches");
+  await click("Review skills");
   await page.getByText("1 skill selected").waitFor();
   await page.getByText("Needs your call").waitFor();
   const ambiguous = find(".choice")
@@ -269,15 +481,22 @@ async function exercise(page) {
   await capture("match-review");
   await click("Clear selection");
   await page.getByText("0 skills selected").waitFor();
-  assert.ok(await button("Build résumé").isEnabled());
+  assert.ok(await button("Review selection").isEnabled());
   await posting.fill(
     readFileSync(join(root, "fixtures/demo/posting.txt"), "utf8"),
   );
-  assert.ok(await button("Build résumé").isDisabled());
-  await click("Review matches");
-  await click("Build résumé");
+  assert.ok(await button("Review selection").isDisabled());
+  await click("Review skills");
+  await click("Use Technical template");
+  assert.ok(await button("Review selection").isEnabled());
+  await click("Use Professional template");
+  await click("Review selection");
+  await button("Create résumé").waitFor();
+  await capture("tailored-selection");
+  await click("Create résumé");
   await ready();
-  await click("Design and page target");
+  await click("Layout");
+  await page.getByText("Paper, type and spacing", { exact: true }).click();
   const paper = page.getByRole("combobox", { name: "Paper size", exact: true });
   assert.equal(await paper.inputValue(), "us-letter");
   assert.ok(await field("Show GPA").isChecked());
@@ -286,9 +505,10 @@ async function exercise(page) {
   await field("Show GPA").uncheck();
   await field("Show project type").check();
   await field("Body text size (pt)").fill("10");
-  await click("Save design");
+  await click("Save layout");
   await ready();
-  await click("Design and page target");
+  await click("Layout");
+  await page.getByText("Paper, type and spacing", { exact: true }).click();
   assert.equal(await field("Design name").inputValue(), "A4 application");
   assert.equal(await paper.inputValue(), "a4");
   assert.equal(await field("Body text size (pt)").inputValue(), "10");
@@ -309,18 +529,17 @@ async function exercise(page) {
   assert.notEqual(await role.innerText(), "Demo Assistant");
   await role.click();
   await field("Title").fill("Updated role");
-  await click("Save changes");
+  await click("Just this résumé");
   await ready();
   await experience();
-  await section
-    .locator("summary")
-    .filter({ hasText: /role options|entry options/ })
-    .first()
-    .click();
+  await section.locator(".item .actions > summary").first().click();
   await section.getByText("Save to library", { exact: true }).first().click();
-  assert.equal(await field("Shared change").inputValue(), "update");
+  await page.getByRole("heading", { name: "Apply to Library" }).waitFor();
   await click("Preview library change");
-  await page.getByText("Updated role", { exact: true }).waitFor();
+  await page
+    .locator(".review")
+    .getByText("Updated role", { exact: true })
+    .waitFor();
   await click("Confirm library change");
   await ready();
   assert.equal(await exportBoth(), tailored);
@@ -329,11 +548,24 @@ async function exercise(page) {
     Math.round(performance.now() - start),
   );
   await drafts();
-  await click("Generate from library");
-  await click("Build résumé");
+  await newResume.click();
+  await click("Build for me");
+  await click("Review selection");
+  await click("Create résumé");
   await ready();
   await experience();
   await button("Updated role").waitFor();
+  await verifySelection({
+    page,
+    db,
+    ready,
+    button,
+    click,
+    checkbox,
+    drafts,
+    experience,
+    field,
+  });
   // Interleave requests to two libraries and fail an export before publication.
   const other = join(dir, "other.db");
   const blocked = join(dir, "wrong-extension.docx");
@@ -381,7 +613,8 @@ async function exercise(page) {
   );
   assert.equal(result.ok, false);
   assert.equal(await find(".db").getAttribute("title"), db);
-  await find('nav a[href="/settings"]').click();
+  await menu.click();
+  await find('a[href="/settings"]').click();
   await page.getByText("Local ranking", { exact: true }).waitFor();
   const updates = find("section").filter({ has: button("Check for updates") });
   await updates.getByText(/^Ablebase \d+\./).waitFor();
@@ -397,12 +630,11 @@ async function exercise(page) {
     .first()
     .waitFor();
   await drafts();
-  const template = page.getByRole("combobox", {
-    name: "Template",
-    exact: true,
-  });
-  await template.selectOption("blank");
-  await page.getByText("Sections (0)", { exact: true }).click();
+  await newResume.click();
+  await click("Choose entries myself");
+  await click("Use Blank template");
+  await page.getByText("Sections", { exact: true }).click();
+  await click("Use Blank sections and target");
   const addSection = async (label) => {
     await field("Section type").selectOption({ label });
     await click("Add section");
@@ -437,7 +669,8 @@ async function exercise(page) {
     await group.getByLabel("Max entries").fill(String(i + 1));
     await group.getByLabel("Bullets per entry").fill("2");
   }
-  await click("Create draft");
+  await click("Choose entries");
+  await click("Create résumé");
   await ready();
   assert.deepEqual(
     await find(".section > summary").evaluateAll((nodes) =>
@@ -451,26 +684,395 @@ async function exercise(page) {
       "Experience",
     ],
   );
+  await click("Résumé actions");
   await page.getByText("Save a copy or template").click();
   await field("Name").fill("Study layout");
   await click("Save as template");
   await page.getByText("Template saved", { exact: true }).waitFor();
   await drafts();
-  await template.selectOption({ label: "Study layout" });
-  await page.getByText("Sections (5)", { exact: true }).click();
+  await newResume.click();
+  await click("Use Study layout template");
+  await page.getByText("Sections · Automatic", { exact: true }).click();
+  await click("Use Study layout sections and target");
   for (let i = 0; i < 2; i++)
     assert.equal(
       await roles.nth(i).getByLabel("Max entries").inputValue(),
       String(i + 1),
     );
-  await click("Generate from library");
-  await click("Build résumé");
+  await click("Build for me");
+  await click("Review selection");
+  await click("Create résumé");
   await ready();
-  await click("Refill");
+  await page.getByText("Content suggestions", { exact: true }).click();
+  await click("Suggest additions");
   await button("Apply proposed changes").waitFor();
   await click("Cancel");
+  await drafts();
+  await newResume.click();
+  await click("Choose entries myself");
+  await click("Choose entries");
+  await click("Create résumé");
+  await ready();
+  assert.equal(await find(".section > summary").count(), 0);
+  // Custom records have no built-in type descriptor. Exercise them last so
+  // the saved résumé assertions still run against the standard demo.
+  const custom = await page.evaluate(
+    (path) =>
+      window.__TAURI_INTERNALS__.invoke("api", {
+        path,
+        request: {
+          schema_version: 3,
+          command: "entry.create",
+          params: {
+            kind: "research",
+            title: "Water survey",
+            tags: ["hydrology"],
+            fields: [{ label: "Lab", value: "North" }],
+            exclude: true,
+          },
+        },
+      }),
+    db,
+  );
+  assert.ok(custom.ok, JSON.stringify(custom.error));
+  const [prior] = await libraryState();
+  const priorRecord = prior.entries.find(
+    (e) => e.id === custom.result.entry_id,
+  );
+  // write_entry materializes the generation fallback when no portfolio flag is supplied.
+  assert.equal(priorRecord.data.exclude_from_portfolio, true);
+  await find('nav a[href="/"]').click();
+  await search.fill("");
+  await page.getByRole("button", { name: /^research 1/i }).click();
+  await page.getByText("More filters", { exact: true }).click();
+  await page
+    .getByRole("combobox", { name: "Tag", exact: true })
+    .selectOption("hydrology");
+  await page
+    .getByRole("combobox", { name: "Show", exact: true })
+    .selectOption("generation");
+  assert.equal(await find("article").count(), 1);
+  await page.getByRole("button", { name: /^Water survey/ }).click();
+  assert.equal(await field("Value").inputValue(), "North");
+  await field("Title").fill("Water survey report");
+  await page.getByText("Résumé & portfolio", { exact: true }).click();
+  const preference = page.getByRole("combobox", { name: "Résumé preference" });
+  assert.equal(await preference.inputValue(), "0");
+  await preference.selectOption("-1");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Add bullet", exact: true }).click();
+  await field("Bullet 1").fill(
+    "Mapped three river basins.\nMeasured water quality.\nPublished a report.",
+  );
+  assert.equal(await field("Bullet 3").inputValue(), "Published a report.");
+  await field("Skills").fill("Python");
+  await dialog.getByRole("button", { name: "Python", exact: true }).click();
+  await field("Skills").fill("Test automation");
+  await dialog
+    .getByRole("button", { name: "Test automation", exact: true })
+    .click();
+  await click("Add field");
+  await click("Link");
+  const destination = page.getByRole("combobox", { name: "Show in" });
+  assert.equal(await destination.last().inputValue(), "library");
+  await field("Link label").fill("Methods");
+  await field("Web address").fill("bad address");
+  await click("Save entry");
+  await dialog.getByRole("alert").waitFor();
+  assert.equal(await field("Bullet 2").inputValue(), "Measured water quality.");
+  await field("Web address").fill("https://example.org/research");
+  await destination.last().selectOption("resume");
+  await click("Add field");
+  await click("Text");
+  await field("Text label").last().fill("Team size");
+  await field("Value").last().fill("6");
+  await capture("edit-fields");
+  await click("Save entry");
+  await dialog.waitFor({ state: "hidden" });
+  const [after] = await libraryState();
+  const report = after.entries.find((e) => e.id === custom.result.entry_id);
+  assert.equal(report.data.sort_hint, -1);
+  assert.equal(report.data.exclude, true);
+  assert.equal(
+    report.data.exclude_from_portfolio,
+    priorRecord.data.exclude_from_portfolio,
+  );
+  assert.equal(report.bullets.length, 3);
+  assert.equal(
+    after.links.filter((l) => [l.from_id, l.to_id].includes(report.id)).length,
+    2,
+  );
+  assert.equal(report.fields[0].value, "North");
+  assert.equal(report.fields[1].destination, "resume");
+  assert.equal(report.fields[2].content, "6");
+  assert.equal(report.fields[2].destination, "library");
+  await page.getByRole("button", { name: /^Water survey report/ }).click();
+  await page.setViewportSize({ width: 390, height: 760 });
+  await capture("edit-narrow");
+  assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await click("Close");
+  await click("Use dark theme");
+  await page.getByRole("button", { name: /^Water survey report/ }).click();
+  await capture("edit-dark");
+  await click("Unlink Python");
+  await click("Save entry");
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(
+    (await libraryState())[0].links.filter((l) =>
+      [l.from_id, l.to_id].includes(report.id),
+    ).length,
+    1,
+  );
+  await page.getByRole("button", { name: /^Measured water quality/ }).click();
+  await field("Edit wording").fill("Measured water quality weekly.");
+  await field("Exclude from automatic drafts").check();
+  await click("Save bullet");
+  await dialog.waitFor({ state: "hidden" });
+  const updated = (await libraryState())[0].entries.find(
+    (e) => e.id === report.id,
+  );
+  assert.equal(updated.bullets[1].text, "Measured water quality weekly.");
+  assert.equal(updated.bullets[1].exclude, true);
+  assert.equal(updated.bullets[1].exclude_from_portfolio, false);
+  assert.equal(updated.bullets[1].id, report.bullets[1].id);
+  assert.deepEqual(updated.fields, report.fields);
+  await click("Use light theme");
+  await click("New entry");
+  await page
+    .getByRole("combobox", { name: "Entry type" })
+    .selectOption("project");
+  await field("Name").fill("Transit ridership");
+  await click("Add field");
+  await click("Text");
+  await field("Text label").fill("Team size");
+  await field("Value").fill("6");
+  await destination.selectOption("both");
+  await page.getByText("Résumé & portfolio", { exact: true }).click();
+  await preference.selectOption("1");
+  await field("Public description").fill("Interactive maps for commuters.");
+  await dialog.locator("footer").scrollIntoViewIfNeeded();
+  await capture("publication");
+  await click("Save entry");
+  await dialog.waitFor({ state: "hidden" });
+  const project = (await libraryState())[0].entries.find(
+    (e) => e.data.name === "Transit ridership",
+  );
+  assert.equal(project.data.sort_hint, 1);
+  assert.equal(project.fields[0].destination, "both");
+  assert.equal(project.fields[0].content, "6");
+  assert.equal(project.description, "Interactive maps for commuters.");
+  assert.equal(project.data.exclude_from_portfolio, false);
+  await menu.click();
+  await find('header a[href="/settings#history"]').click();
+  await find("#history[open]").waitFor();
+  const review = find("#history .row").filter({ hasText: /^entry_update/ })
+    .getByRole("button", { name: "Review revert" }).first();
+  await review.click();
+  await page.getByRole("dialog").getByRole("button", { name: "Apply revert" }).waitFor();
+  await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+  assert.equal(
+    await find("#history .row")
+      .filter({ hasText: /^create/ })
+      .getByRole("button", { name: "Review revert" })
+      .count(),
+    0,
+  );
+  await menu.click();
+  await find('header a[href="/settings#restore"]').click();
+  await find("#restore[open]").waitFor();
+  await find('nav a[href="/"]').click();
+  await page.getByRole("combobox", { name: "Tag", exact: true }).waitFor();
+  assert.equal(
+    await page.getByRole("combobox", { name: "Tag", exact: true }).inputValue(),
+    "hydrology",
+  );
+  assert.equal(await find("article").count(), 1);
+  await click("Clear filters");
+  // A public description can change in a second client while the form is open.
+  await page.locator('[id="record-' + project.id + '"] .title').click();
+  await page.getByText("Résumé & portfolio", { exact: true }).click();
+  await field("Public description").fill("Draft text");
+  const concurrent = await page.evaluate(
+    ({ path, entry_id }) => window.__TAURI_INTERNALS__.invoke("api", {
+      path,
+      request: {
+        schema_version: 3,
+        command: "entry.update",
+        params: { entry_id, description: "New public text" },
+      },
+    }),
+    { path: db, entry_id: project.id },
+  );
+  assert.ok(concurrent.ok, JSON.stringify(concurrent.error));
+  await click("Save entry");
+  await dialog.getByRole("alert").filter({ hasText: /description changed/i }).waitFor();
+  assert.equal(await field("Public description").inputValue(), "Draft text");
+  assert.equal(
+    (await libraryState())[0].entries.find((e) => e.id === project.id).description,
+    "New public text",
+  );
+  await click("Close");
+  await click("Continue");
+  const editReport = page.locator('[id="record-' + report.id + '"] .title');
+  await editReport.click();
+  await field("Title").fill("Not saved");
+  await click("Reset");
+  await click("Continue");
+  assert.equal(await field("Title").inputValue(), "Water survey report");
+  await dialog.getByText("Related", { exact: true }).click();
+  await field("Find related entries").fill("Transit ridership");
+  await dialog.getByRole("button", { name: /^Transit ridership/ }).click();
+  await click("Save entry");
+  await dialog.waitFor({ state: "hidden" });
+  await editReport.click();
+  await click("Delete entry");
+  await page.getByRole("dialog", { name: /2 links, 3 bullets/ }).waitFor();
+  await click("Continue");
+  await dialog.waitFor({ state: "hidden" });
+  assert.ok(!(await libraryState())[0].entries.some((e) => e.id === report.id));
+  await verifyLibraryForms(page, initial[0].kinds, libraryState, capture);
+  console.log(
+    "Passed Library browsing, selection, editor guards and shell navigation",
+  );
+  await verifyEditor({
+    page,
+    db,
+    ready,
+    button,
+    click,
+    drafts,
+    experience,
+    field,
+    capture,
+  });
+  await verifyLayout({
+    dialogPaths,
+    page,
+    db,
+    dir,
+    ready,
+    button,
+    click,
+    drafts,
+    field,
+    capture,
+  });
+  await verifyPortfolio({ page, dialogPaths, capture, db, dir });
   assert.deepEqual(errors, []);
   console.log("Passed blank sections, saved limits and refill preview");
+}
+
+async function verifyLibraryForms(page, kinds, libraryState, capture) {
+  assert.equal(kinds.flatMap((k) => k.fields).length, 63);
+  const write = async (command, params) => {
+    const response = await page.evaluate(
+      ({ path, command, params }) =>
+        window.__TAURI_INTERNALS__.invoke("api", {
+          path,
+          request: { schema_version: 3, command, params },
+        }),
+      { path: db, command, params },
+    );
+    assert.ok(response.ok, JSON.stringify(response.error));
+    return response.result.entry_id;
+  };
+  const ids = [];
+  for (const { kind, fields } of kinds) {
+    const profile = kind === "profile";
+    const data = profile
+      ? { entry_id: "profile", links: {} }
+      : {
+          kind,
+          sort_hint: -42,
+          exclude: true,
+          exclude_from_portfolio: false,
+          keywords: ["one, two"],
+          fields: [
+            { label: "Team", value: "North" },
+            { label: "Team", value: "East" },
+          ],
+        };
+    for (const { name } of fields) {
+      if (["url", "github", "website", "linkedin"].includes(name)) {
+        (profile ? data.links : data)[name] = "https://example.org/" + name;
+      } else {
+        data[name] =
+          {
+            skill_kind: "tool",
+            aliases: ["Twin", "Helper"],
+            needs_context: ["Data"],
+            years: 2.5,
+            coauthors: ["Rivera, A.", "Ng, S."],
+            gpa: "3.85 / 4.00",
+            start_date: "2024-01",
+            end_date: "present",
+          }[name] ?? "Example " + kind + " " + name;
+      }
+    }
+    if (kind === "skill") data.case_sensitive = true;
+    ids.push(await write(profile ? "entry.update" : "entry.create", data));
+  }
+  await write("entry.create", {
+    kind: "skill",
+    name: "Other skill",
+    aliases: ["Twin"],
+  });
+  const [initial] = await libraryState();
+  await page.reload();
+  const dialog = page.getByRole("dialog");
+  for (const id of ids) {
+    const original = initial.entries.find((e) => e.id === id);
+    await page.locator('[id="record-' + id + '"] .title').click();
+    const profile = id === "profile";
+    if (original.preset === "skill")
+      assert.equal(
+        await dialog.getByLabel("Match exact case").isChecked(),
+        true,
+      );
+    if (original.preset === "experience") {
+      const skill = dialog.getByLabel("Skills", { exact: true });
+      await skill.fill("Twin");
+      await dialog.getByText("Choose which skill you mean.").waitFor();
+      await dialog.getByRole("button", { name: /^Example skill name/ }).click();
+    }
+    if (profile) {
+      assert.equal(
+        await dialog.getByLabel("Web address").count(),
+        Object.keys(original.data.links).length,
+      );
+      await capture("edit-profile");
+    }
+    await dialog
+      .getByLabel(profile ? "Phone" : "Tags", { exact: true })
+      .fill(profile ? "555-0112" : "checked");
+    await dialog.getByRole("button", { name: "Save entry" }).click();
+    await dialog.waitFor({ state: "hidden" });
+    const [state] = await libraryState();
+    const updated = state.entries.find((e) => e.id === id);
+    const expected = {
+      ...original.data,
+      updated_at: updated.data.updated_at,
+      ...(profile ? { phone: "555-0112" } : { tags: ["checked"] }),
+    };
+    assert.deepEqual(updated.data, expected, original.preset);
+    assert.deepEqual(updated.fields, original.fields);
+    if (original.preset === "experience") {
+      const skill = initial.entries.find(
+        (e) => e.data.name === "Example skill name",
+      );
+      assert.ok(
+        state.links.some(
+          (l) =>
+            [l.from_id, l.to_id].includes(id) &&
+            [l.from_id, l.to_id].includes(skill.id),
+        ),
+      );
+    }
+  }
+  console.log(
+    "Passed unrelated edits across 63 Library fields and ambiguous alias selection",
+  );
 }
 
 let server, app, browser, page;
@@ -478,6 +1080,7 @@ let passed = false;
 try {
   seed(cli, db, { cwd: dir, env });
   server = await createServer({
+    plugins: [destinationPicker],
     server: { host: "127.0.0.1", port: 1420, strictPort: true },
   });
   await server.listen();

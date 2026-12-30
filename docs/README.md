@@ -20,6 +20,9 @@ Run `node scripts/check-docs.mjs` from the repository root to check local inline
 ## Decisions and plans
 
 - [Product and engineering principles](principles.md) guide design decisions across Desktop and CLI.
+- [Functionality inventory](functionality-inventory.md) maps the current Desktop workflows, Library fields, automation coverage and verified gaps for the redesign.
+- [Desktop design specification](workflow-proposal.md) defines the target experience, what changes or goes away, and how inline résumé items can stay local or become Library evidence.
+- [Desktop redesign migration plan](migration-plan.md) maps existing workflows, commands and edits to implementation phases, compatibility decisions, acceptance checks and rollback.
 - [Architecture cutover record](architecture-cutover.md) documents the completed 0.3 cutover decisions, historical measurements, and API command table checked by `scripts/check-docs.mjs`. For current behavior and future work, use the guides above and [builder review](builder-review.md).
 - [Release and CI improvement plan](release-ci-plan.md) records timing evidence, implemented workflow changes, and remaining release verification.
 - [Builder assessment and next steps](builder-review.md) compares the cutover with the original design goals and outlines remaining work.

@@ -178,6 +178,10 @@ impl Db {
             )));
         }
         for target in [from_raw, to_raw] {
+            if target.starts_with("custom/") {
+                self.record(target)?;
+                continue;
+            }
             let Some(kind) = EntityKind::from_id(target) else {
                 return Err(Error::InvalidParams(format!(
                     "invalid link target id: {target}"

@@ -28,10 +28,14 @@ pub struct Document {
     pub version: u32,
     #[serde(deserialize_with = "crate::template::deserialize_pages")]
     pub page_target: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strict_fit: bool,
     pub style: Style,
     pub profile: BTreeMap<String, String>,
     #[serde(default)]
     pub profile_links: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_contact: Vec<String>,
     pub posting: Option<String>,
     pub confirmed_skills: Option<Vec<String>>,
     pub required_skills: Vec<String>,
@@ -82,6 +86,11 @@ pub struct Placement {
 impl Document {
     pub fn validate(&self) -> Result<()> {
         self.style.validate()?;
+        if self.strict_fit && self.page_target == 0 {
+            return Err(Error::InvalidParams(
+                "Require PDF to fit needs a positive page target".into(),
+            ));
+        }
         if self.version != 1
             || self.posting.as_ref().is_some_and(|s| s.trim().is_empty())
             || self.posting.is_some() != self.confirmed_skills.is_some()
@@ -378,8 +387,10 @@ mod tests {
         let db = Db::open(&path).unwrap();
         let mut doc = Document {
             contact_baseline: None,
+            hidden_contact: vec![],
             version: 1,
             page_target: 1,
+            strict_fit: false,
             style: Style::default(),
             profile: BTreeMap::new(),
             profile_links: BTreeMap::new(),

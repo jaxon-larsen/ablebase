@@ -235,7 +235,7 @@ Define one Serde command enum with typed payloads in Build. CLI flags construct 
 | `library` | `info`, `create`, `open`, `upgrade`, `backup`, `restore`, `settings`, `revisions`, `revert` | Inspect, convert, select and protect a library. Keep host model status and preparation explicit. |
 | `entry` | `list`, `get`, `create`, `update`, `delete`, `link`, `unlink` | One typed record API for skills, roles, bullets and other evidence. Patch only supplied fields. Inline skills and links can be saved with a parent. |
 | `template` | `list`, `get`, `preview`, `sections`, `save`, `delete` | Built-in and custom templates use the same format. `template.sections` lists available section choices and their default definitions. |
-| `resume` | `create`, `match`, `score`, `build`, `list`, `get`, `duplicate`, `delete` | Create a manual draft or generate one. Matching and scoring are read-only. |
+| `resume` | `create`, `match`, `score`, `build`, `assemble`, `list`, `get`, `duplicate`, `delete` | Create a manual draft or generate one. Matching and scoring are read-only. |
 | `resume` | `evidence`, `edit`, `save_evidence`, `undo`, `redo`, `refill`, `refit` | Choose evidence, edit draft content, explicitly save to the library, manage history, add choices or fit a draft. |
 | `resume` | `review`, `acknowledge`, `preview`, `export`, `exports` | Get warnings and differences, acknowledge comparisons, preview content, export and read receipts. |
 | `portfolio` | `export` | Export filtered public data without private notes or résumé attachments. |

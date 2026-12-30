@@ -1,4 +1,5 @@
 //! API 3 generation never persists a job, selection or intermediate draft.
+pub(crate) mod assembly;
 pub(crate) mod snapshot;
 
 use ablebase_core::document::Document;
@@ -175,9 +176,14 @@ impl Build {
     pub fn run(mut self, path: &Path) -> Result<Value> {
         let text = posting(self.posting.take())?;
         let db = Db::open_documents(path)?;
-        db.with_immediate_tx(|| self.save(&db, text))
+        db.with_immediate_tx(|| {
+            let label = self.label.take().unwrap_or_else(|| "Resume".into());
+            let (document, report) = self.propose(&db, text)?;
+            let saved = db.create_resume(label, document)?;
+            Ok(json!({"resume_id":saved.resume_id,"revision":saved.revision,"report":report}))
+        })
     }
-    fn save(self, db: &Db, text: Option<String>) -> Result<Value> {
+    fn propose(self, db: &Db, text: Option<String>) -> Result<(Document, Value)> {
         let (mut outline, pages) =
             crate::manual::outline(db, self.template_id, self.sections, self.page_target)?;
         let pdf = self.format == ResumeFileKind::Pdf;
@@ -187,6 +193,7 @@ impl Build {
             ));
         }
         let mut document = crate::manual::empty_document(outline.clone(), pages)?;
+        document.strict_fit = self.strict_fit;
         let confirmed = confirm(
             db,
             text.as_deref(),
@@ -271,8 +278,7 @@ impl Build {
             }
         }
         report["warnings"] = json!(warnings);
-        let saved = db.create_resume(self.label.unwrap_or_else(|| "Resume".into()), document)?;
-        Ok(json!({"resume_id":saved.resume_id,"revision":saved.revision,"report":report}))
+        Ok((document, report))
     }
 }
 

@@ -38,6 +38,8 @@ enum ApiCommand {
     Match(crate::generate::Match),
     #[serde(rename = "resume.score")]
     Score(crate::generate::Score),
+    #[serde(rename = "resume.assemble")]
+    Assemble(crate::generate::assembly::Assembly),
     #[serde(rename = "resume.build")]
     Build(crate::generate::Build),
     #[serde(rename = "library.settings")]
@@ -95,6 +97,7 @@ enum ApiCommand {
         resume_id: String,
         format: ResumeFileKind,
         path: PathBuf,
+        expected_revision: Option<u64>,
     },
     #[serde(rename = "resume.undo")]
     Undo {
@@ -127,9 +130,21 @@ enum ApiCommand {
         limit: Option<usize>,
     },
     #[serde(rename = "library.revert")]
-    Revert { id: i64 },
+    Revert {
+        id: i64,
+        #[serde(default)]
+        confirm: bool,
+        preview_id: Option<String>,
+        #[serde(default)]
+        overwrite_conflicts: bool,
+    },
     #[serde(rename = "portfolio.export")]
-    Portfolio { path: PathBuf },
+    Portfolio {
+        path: Option<PathBuf>,
+        #[serde(default)]
+        preview: bool,
+        preview_id: Option<String>,
+    },
     #[serde(rename = "embed.status")]
     Status {},
     #[serde(rename = "embed.enable")]
@@ -194,25 +209,73 @@ pub fn dispatch_json(input: &[u8], db_path: Option<&Path>) -> (Response, i32) {
                 db.records()?;
                 Ok(json!({"db_path":path,"schema_version":db.schema_version()?}))
             }
-            ApiCommand::Revisions { target_id, limit } => Ok(
-                json!({"items":Db::read_current(&path)?.list_revisions(target_id.as_deref(),limit.unwrap_or(50))?}),
-            ),
-            ApiCommand::Revert { id } => Db::open_documents(&path)?.revert_revision(id),
-            ApiCommand::Portfolio { path: destination } => {
-                if !destination
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("json"))
-                {
-                    return Err(Error::InvalidParams("expected a .json destination".into()));
+            ApiCommand::Revisions { target_id, limit } => {
+                let revisions = Db::read_current(&path)?
+                    .list_revisions(target_id.as_deref(), limit.unwrap_or(50))?;
+                let items: Vec<_> = revisions
+                    .iter()
+                    .map(|r| {
+                        let mut item = json!(r);
+                        item["can_revert"] = json!(r.can_revert());
+                        item
+                    })
+                    .collect();
+                Ok(json!({"items":items}))
+            }
+            ApiCommand::Revert {
+                id,
+                confirm,
+                preview_id,
+                overwrite_conflicts,
+            } => {
+                if confirm != preview_id.is_some() {
+                    return Err(Error::InvalidParams(
+                        "Use confirm with preview_id only when applying a revert".into(),
+                    ));
                 }
-                let export = ablebase_core::site_export::write_site_export(
-                    &Db::read_current(&path)?,
-                    &destination,
-                    false,
-                )?;
-                Ok(
-                    json!({"path":destination,"entity_count":export.entities.len(),"has_profile":export.profile.is_some()}),
-                )
+                if confirm {
+                    Db::open_documents(&path)?.revert_revision_checked(
+                        id,
+                        preview_id.as_deref().unwrap(),
+                        overwrite_conflicts,
+                    )
+                } else {
+                    Db::read_current(&path)?.preview_revert(id)
+                }
+            }
+            ApiCommand::Portfolio {
+                path: destination,
+                preview,
+                preview_id,
+            } => {
+                if preview && (destination.is_some() || preview_id.is_some()) {
+                    return Err(Error::InvalidParams(
+                        "Omit path and preview_id when previewing a portfolio".into(),
+                    ));
+                }
+                let db = Db::read_current(&path)?;
+                if preview {
+                    ablebase_core::site_export::preview_site_export(&db)
+                } else {
+                    let destination = destination.ok_or_else(|| {
+                        Error::InvalidParams("expected a .json destination".into())
+                    })?;
+                    if !destination
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+                    {
+                        return Err(Error::InvalidParams("expected a .json destination".into()));
+                    }
+                    let export = ablebase_core::site_export::write_reviewed_site_export(
+                        &db,
+                        &destination,
+                        false,
+                        preview_id.as_deref(),
+                    )?;
+                    Ok(
+                        json!({"path":destination,"entity_count":export.entities.len(),"has_profile":export.profile.is_some()}),
+                    )
+                }
             }
             ApiCommand::Status {} => Ok(json!(embed::status())),
             ApiCommand::Prepare { tier } => {
@@ -274,6 +337,7 @@ pub fn dispatch_json(input: &[u8], db_path: Option<&Path>) -> (Response, i32) {
             ApiCommand::SaveEvidence(req) => req.run(&path),
             ApiCommand::Match(spec) => spec.run(&path),
             ApiCommand::Score(spec) => spec.run(&path),
+            ApiCommand::Assemble(spec) => spec.run(&path),
             ApiCommand::Build(spec) => spec.run(&path),
             ApiCommand::Settings {
                 default_template_id,
@@ -340,7 +404,15 @@ pub fn dispatch_json(input: &[u8], db_path: Option<&Path>) -> (Response, i32) {
                 resume_id,
                 format,
                 path: destination,
-            } => crate::manual::export(&path, &resume_id, format, &destination, check_links),
+                expected_revision,
+            } => crate::manual::export(
+                &path,
+                &resume_id,
+                format,
+                &destination,
+                check_links,
+                expected_revision,
+            ),
             ApiCommand::Undo {
                 resume_id,
                 expected_revision,

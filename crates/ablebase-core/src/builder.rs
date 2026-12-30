@@ -42,14 +42,14 @@ impl Default for Style {
             name: "Modern".into(),
             serif: false,
             centered: false,
-            uppercase: false,
-            rule: false,
-            color: "#165E59".into(),
-            size: 10.5,
-            name_size: 22.,
-            margin: 39.,
-            gap: 8.,
-            leading: 4.,
+            uppercase: true,
+            rule: true,
+            color: "#245569".into(),
+            size: 10.,
+            name_size: 23.,
+            margin: 42.,
+            gap: 13.,
+            leading: 4.5,
             indent: 10.,
             marker: "•".into(),
         }
@@ -63,36 +63,45 @@ pub fn styles() -> Vec<Style> {
             centered: true,
             uppercase: true,
             rule: true,
-            color: "#283442".into(),
+            color: "#222222".into(),
+            size: 10.5,
+            margin: 45.,
             ..Style::default()
         },
         Style::default(),
         Style {
             name: "Compact".into(),
-            size: 9.5,
-            name_size: 18.,
-            margin: 30.,
-            gap: 8.,
+            size: 9.2,
+            name_size: 19.,
+            margin: 34.,
+            gap: 10.,
             rule: true,
             uppercase: true,
-            leading: 4.,
-            color: "#223344".into(),
+            leading: 3.5,
+            indent: 9.,
+            color: "#29364A".into(),
             ..Style::default()
         },
         Style {
             name: "Editorial".into(),
             serif: true,
+            uppercase: false,
+            size: 10.2,
             name_size: 28.,
-            gap: 11.,
+            margin: 45.,
+            gap: 14.,
             rule: true,
-            color: "#833A30".into(),
+            color: "#783222".into(),
             ..Style::default()
         },
         Style {
             name: "Minimal".into(),
-            color: "#111111".into(),
-            gap: 12.,
-            uppercase: true,
+            color: "#222222".into(),
+            name_size: 22.,
+            margin: 45.,
+            gap: 14.,
+            uppercase: false,
+            rule: false,
             ..Style::default()
         },
     ]
@@ -332,11 +341,20 @@ impl Record {
             .unwrap_or("")
             .to_string()
     }
-    pub fn display_links(&self) -> impl Iterator<Item = (&'static str, &str)> {
-        ["url", "github"].into_iter().filter_map(|key| {
-            let url = self.data[key].as_str()?.trim();
-            (url.starts_with("https://") || url.starts_with("http://")).then_some((key, url))
-        })
+    pub fn display_links(&self) -> impl Iterator<Item = (&str, &str)> {
+        ["url", "github"]
+            .into_iter()
+            .filter_map(|key| {
+                let url = self.data[key].as_str()?.trim();
+                let lower = url.to_ascii_lowercase();
+                (lower.starts_with("https://") || lower.starts_with("http://"))
+                    .then_some((key, url))
+            })
+            .chain(
+                self.published("resume")
+                    .filter(|f| f["kind"] == "link")
+                    .filter_map(|f| Some((f["label"].as_str()?, f["content"].as_str()?))),
+            )
     }
 
     pub fn excluded(&self) -> bool {
@@ -362,6 +380,13 @@ impl Record {
             .into_iter()
             .flatten()
             .filter_map(|f| {
+                if crate::publication::destination(f, "resume") && f["kind"] == "text" {
+                    return Some(format!(
+                        "{}: {}",
+                        f["label"].as_str()?,
+                        f["content"].as_str()?
+                    ));
+                }
                 let v = f["value"].as_str()?;
                 Some(if f["role"] == "skills" {
                     v.split(',')
@@ -459,7 +484,7 @@ impl Db {
             if existing.preset != preset {
                 return Err(Error::Conflict("entry type cannot change".into()));
             }
-            if kind.is_none() {
+            if kind.is_none() && record_rev {
                 let mut merged = existing.data.clone();
                 for (key, val) in data.as_object().unwrap() {
                     merged[key] = val.clone();
@@ -470,7 +495,24 @@ impl Db {
         };
         data["id"] = json!(id);
         if let Some(k) = kind {
-            self.upsert_entity_from_value(k, &data)?;
+            if record_rev {
+                self.upsert_entity_from_value(k, &data)?;
+            } else {
+                // A history snapshot is complete. Merging a profile patch here
+                // would keep links that were first added by the reverted edit.
+                crate::revision::resolve_entity_id(k, data.as_object().unwrap(), false)?;
+                let mut entity = crate::revision::deserialize_entity(k, data.clone())?;
+                self.validate_entity(&mut entity)?;
+                self.upsert_entity(entity)?;
+            }
+            if data.get("sort_hint").is_none()
+                && (!record_rev
+                    || old
+                        .as_ref()
+                        .is_some_and(|e| e.data.get("sort_hint").is_none()))
+            {
+                self.conn().execute("UPDATE entry SET data=json_remove(data,'$.sort_hint') WHERE id=?1 AND json_type(data,'$.sort_hint') IS NOT NULL",[&id])?;
+            }
         } else {
             if data["title"].as_str().unwrap_or("").trim().is_empty() {
                 return Err(Error::InvalidParams("title required".into()));
@@ -513,6 +555,8 @@ impl Db {
                 params![id, desc.as_str()],
             )?;
         }
+        let updated = self.record(&id)?;
+        updated.validate_publication()?;
         if record_rev {
             if let Some(old) = old {
                 self.record_revision(crate::revision::NewRevision {
@@ -521,7 +565,7 @@ impl Db {
                     target_id: &id,
                     field: None,
                     old_value: Some(&json!(old).to_string()),
-                    new_value: None,
+                    new_value: Some(&json!(updated).to_string()),
                     source: "builder",
                 })?;
             }
@@ -556,7 +600,6 @@ impl<P> Section<P> {
                 .is_some_and(|tags| tags.iter().any(|x| x == t))
         };
         !self.hidden
-            && !self.manual_only
             && !e.excluded()
             && (self.sources.contains(&e.preset)
                 || (self.sources.iter().any(|k| k == "bullet") && !e.bullets.is_empty())

@@ -26,7 +26,7 @@ enum Commands {
     #[command(
         long_about = r#"Example: {"schema_version":3,"command":"library.info","params":{}}
 
-library.info library.create library.upgrade library.restore library.backup entry.create entry.update entry.get entry.list entry.delete entry.link entry.unlink resume.save_evidence resume.match resume.score resume.build library.settings template.list template.get template.preview template.save template.delete template.sections resume.create resume.refill resume.refit resume.evidence resume.edit resume.review resume.acknowledge resume.preview resume.export resume.undo resume.redo resume.list resume.exports resume.delete resume.duplicate resume.get library.open library.revisions library.revert portfolio.export embed.status embed.enable embed.disable embed.delete embed.preflight"#
+library.info library.create library.upgrade library.restore library.backup entry.create entry.update entry.get entry.list entry.delete entry.link entry.unlink resume.save_evidence resume.match resume.score resume.build resume.assemble library.settings template.list template.get template.preview template.save template.delete template.sections resume.create resume.refill resume.refit resume.evidence resume.edit resume.review resume.acknowledge resume.preview resume.export resume.undo resume.redo resume.list resume.exports resume.delete resume.duplicate resume.get library.open library.revisions library.revert portfolio.export embed.status embed.enable embed.disable embed.delete embed.preflight"#
     )]
     Json,
     /// Check for or install a CLI release
@@ -44,7 +44,7 @@ library.info library.create library.upgrade library.restore library.backup entry
     Entry(Operation),
     /// list, get, preview, sections, save, delete
     Template(Operation),
-    /// create, match, score, build, list, get, duplicate, delete, evidence, edit, save-evidence, undo, redo, refill, refit, preview, review, acknowledge, export, exports
+    /// create, match, score, build, assemble, list, get, duplicate, delete, evidence, edit, save-evidence, undo, redo, refill, refit, preview, review, acknowledge, export, exports
     Resume(Operation),
     /// export
     Portfolio(Operation),

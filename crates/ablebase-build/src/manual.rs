@@ -1,4 +1,5 @@
 //! Manual authoring operates on a saved document, independent of evidence and jobs.
+mod fit;
 mod outline;
 use crate::review::Sources;
 use ablebase_core::{
@@ -8,7 +9,7 @@ use ablebase_core::{
     Db, Error, Result, ResumeFileKind,
 };
 use ablebase_render::ResolvedDocument;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::Path};
 
@@ -18,6 +19,8 @@ type Fields = BTreeMap<String, String>;
 #[serde(deny_unknown_fields)]
 pub(crate) struct Create {
     label: String,
+    #[serde(default)]
+    strict_fit: bool,
     template_id: Option<String>,
     sections: Option<Vec<builder::Section>>,
     page_target: Option<f64>,
@@ -51,8 +54,10 @@ pub(crate) fn empty_document(outline: builder::Outline, pages: u32) -> Result<Do
         .collect();
     let document = Document {
         contact_baseline: None,
+        hidden_contact: vec![],
         version: 1,
         page_target: pages,
+        strict_fit: false,
         style: outline.style,
         profile: Fields::new(),
         profile_links: Fields::new(),
@@ -70,14 +75,16 @@ impl Create {
     pub fn create(self, path: &Path) -> Result<Value> {
         let db = Db::open_documents(path)?;
         let (outline, pages) = outline(&db, self.template_id, self.sections, self.page_target)?;
-        let document = empty_document(outline, pages)?;
+        let mut document = empty_document(outline, pages)?;
+        document.strict_fit = self.strict_fit;
+        document.validate()?;
         Ok(serde_json::to_value(
             db.create_resume(self.label, document)?,
         )?)
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LocalItem {
     #[serde(default = "new_id")]
@@ -108,14 +115,17 @@ impl From<LocalItem> for Placement {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Edit {
+    FitToTarget {},
     SetPageTarget {
+        strict_fit: Option<bool>,
         #[serde(deserialize_with = "ablebase_core::template::deserialize_pages")]
         page_target: u32,
     },
     SetProfile {
+        hidden_contact: Option<Vec<String>>,
         #[serde(default)]
         fields: Fields,
         links: Option<Fields>,
@@ -151,6 +161,8 @@ enum Edit {
     UseLibrary {
         placement_id: String,
         field: String,
+        #[serde(default)]
+        expected_issue_id: Option<String>,
     },
     SelectVariant {
         placement_id: String,
@@ -161,6 +173,7 @@ enum Edit {
         source_ids: Vec<String>,
     },
     AddEvidence {
+        placement_id: Option<String>,
         section_id: String,
         source_id: String,
         parent_id: Option<String>,
@@ -181,6 +194,71 @@ enum Edit {
         links: Option<Fields>,
         hidden: Option<bool>,
     },
+}
+
+/// Exactly one local change may accompany a shared write. Restrict it to
+/// the named occurrence (or one explicitly selected new child).
+#[derive(Deserialize)]
+pub(crate) struct Pending(Edit);
+impl Pending {
+    pub fn apply(self, db: &Db, resume: &mut Resume, id: &str, children: &[String]) -> Result<()> {
+        let related = match &self.0 {
+            Edit::SetProfile { .. } => id == "profile",
+            Edit::UpdatePlacement {
+                placement_id,
+                hidden: None,
+                ..
+            } => placement_id == id || children.contains(placement_id),
+            Edit::AddPlacement { placement, .. } => placement.id == id,
+            Edit::AddChild {
+                placement,
+                parent_id,
+            } => placement.id == id || (parent_id == id && children.contains(&placement.id)),
+            _ => false,
+        };
+        if !related {
+            return Err(Error::InvalidParams(
+                "pending edit must target the shared placement".into(),
+            ));
+        }
+        Batch::edit(&mut Sources::new(db), resume, vec![self.0], false)
+    }
+}
+
+/// Only replayable selection and presentation edits are allowed before creation.
+#[derive(Default, Deserialize)]
+pub(crate) struct AssemblyEdits(Vec<Edit>);
+impl AssemblyEdits {
+    pub fn apply(self, sources: &mut Sources, resume: &mut Resume, checked: bool) -> Result<()> {
+        if !checked && !self.0.is_empty() {
+            return Err(Error::InvalidParams(
+                "Provide basis_id from the initial assembly before making changes".into(),
+            ));
+        }
+        for edit in &self.0 {
+            match edit {
+                Edit::SetStyle { .. }
+                | Edit::SetPageTarget {
+                    strict_fit: None, ..
+                }
+                | Edit::MoveSection { .. }
+                | Edit::UpdateSection(_)
+                | Edit::RemoveSection { .. }
+                | Edit::MovePlacement { .. }
+                | Edit::RemovePlacement { .. }
+                | Edit::AddEvidence {
+                    placement_id: Some(_),
+                    ..
+                }
+                | Edit::AddSection(_) => (),
+                _ => return Err(Error::InvalidParams(
+                    "Expected a section, style, page target or selection edit with explicit IDs"
+                        .into(),
+                )),
+            }
+        }
+        Batch::edit(sources, resume, self.0, false)
+    }
 }
 
 pub(crate) fn check_parent(item: &Placement, parent: &Placement) -> Result<()> {
@@ -207,19 +285,53 @@ pub(crate) fn placement_mut<'a>(doc: &'a mut Document, id: &str) -> Result<&'a m
     Err(Error::InvalidParams(format!("unknown placement_id: {id}")))
 }
 
+// Bind confirmation to the submitted edits, before serde supplies fresh IDs
+// for sections, local placements and nested children on each request.
+#[derive(Deserialize)]
+#[serde(try_from = "Value")]
+struct RequestedEdits {
+    input: Value,
+    operations: Vec<Edit>,
+}
+impl TryFrom<Value> for RequestedEdits {
+    type Error = serde_json::Error;
+
+    fn try_from(input: Value) -> std::result::Result<Self, Self::Error> {
+        let operations = Vec::<Edit>::deserialize(&input)?;
+        Ok(Self { input, operations })
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Batch {
     resume_id: String,
     expected_revision: u64,
-    edits: Vec<Edit>,
+    edits: RequestedEdits,
     #[serde(default)]
     dry_run: bool,
+    preview_id: Option<String>,
+}
+
+pub(crate) fn library_digest(db: &Db) -> Result<String> {
+    let mut records: Vec<_> = db.records()?;
+    records.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut variants = db.variant_rows(None)?;
+    variants.sort();
+    let mut links = db.list_entity_links(None)?;
+    links.sort_by(|a, b| (&a.from_id, &a.to_id, &a.rel).cmp(&(&b.from_id, &b.to_id, &b.rel)));
+    Ok(ablebase_render::sha256_hex(
+        json!([records, variants, links]).to_string().as_bytes(),
+    ))
 }
 
 impl Batch {
     pub fn apply(self, path: &Path) -> Result<Value> {
-        if self.edits.is_empty() {
+        let RequestedEdits {
+            input,
+            mut operations,
+        } = self.edits;
+        if operations.is_empty() {
             return Err(Error::InvalidParams("edits cannot be empty".into()));
         }
         let db = if self.dry_run {
@@ -227,17 +339,49 @@ impl Batch {
         } else {
             Db::open_documents(path)?
         };
+        let token = || -> Result<String> {
+            Ok(ablebase_render::sha256_hex(&serde_json::to_vec(&json!([
+                self.resume_id,
+                self.expected_revision,
+                input,
+                library_digest(&db)?
+            ]))?))
+        };
         let mut sources = Sources::new(&db);
         if self.dry_run {
             let mut resume = db.resume(&self.resume_id)?;
             if resume.revision != self.expected_revision {
                 return Err(Error::Conflict("stale resume revision".into()));
             }
-            Self::edit(&mut sources, &mut resume, self.edits, true)?;
-            return preview_resume(&mut sources, &resume, false);
+            let fit = matches!(operations.last(), Some(Edit::FitToTarget {}));
+            if fit {
+                operations.pop();
+            }
+            let token = token()?;
+            Self::edit(&mut sources, &mut resume, operations, true)?;
+            resume.document.validate()?;
+            let summary = if fit {
+                Some(fit::suggest(&mut resume.document)?)
+            } else {
+                None
+            };
+            let mut preview = preview_resume(&mut sources, &resume, false)?;
+            preview["preview_id"] = json!(token);
+            if let Some(summary) = summary {
+                preview["fit"] = summary;
+            }
+            return Ok(preview);
         }
         let saved = db.change_resume(&self.resume_id, self.expected_revision, |r| {
-            Self::edit(&mut sources, r, self.edits, false)
+            if let Some(expected) = &self.preview_id {
+                if &token()? != expected {
+                    return Err(Error::Conflict(
+                        "Library content changed since preview. Preview again before applying."
+                            .into(),
+                    ));
+                }
+            }
+            Self::edit(&mut sources, r, operations, false)
         })?;
         Ok(serde_json::to_value(saved)?)
     }
@@ -247,11 +391,36 @@ impl Batch {
         edits: Vec<Edit>,
         preview: bool,
     ) -> Result<()> {
-        let doc = &mut resume.document;
         for edit in edits {
+            if let Edit::UseLibrary {
+                placement_id,
+                field,
+                expected_issue_id: Some(issue_id),
+            } = &edit
+            {
+                crate::review::verify_use_library(sources, resume, placement_id, field, issue_id)?;
+            }
+            let doc = &mut resume.document;
             match edit {
-                Edit::SetPageTarget { page_target } => doc.page_target = page_target,
-                Edit::SetProfile { fields, links } => {
+                Edit::FitToTarget {} => return Err(Error::InvalidParams(
+                    "fit_to_target must end a dry run. Apply the proposed style with set_style."
+                        .into(),
+                )),
+                Edit::SetPageTarget {
+                    page_target,
+                    strict_fit,
+                } => {
+                    doc.page_target = page_target;
+                    doc.strict_fit = strict_fit.unwrap_or(doc.strict_fit && page_target != 0);
+                }
+                Edit::SetProfile {
+                    fields,
+                    links,
+                    hidden_contact,
+                } => {
+                    if let Some(keys) = hidden_contact {
+                        doc.hidden_contact = keys;
+                    }
                     doc.profile.extend(fields);
                     if let Some(links) = links {
                         doc.profile_links = links;
@@ -296,6 +465,7 @@ impl Batch {
                 Edit::UseLibrary {
                     placement_id,
                     field,
+                    ..
                 } => outline::use_library(sources.get()?, doc, &placement_id, &field)?,
                 Edit::SelectVariant {
                     placement_id,
@@ -328,8 +498,10 @@ impl Batch {
                     source_ids,
                     None,
                     true,
+                    None,
                 )?,
                 Edit::AddEvidence {
+                    placement_id,
                     section_id,
                     source_id,
                     parent_id,
@@ -339,6 +511,7 @@ impl Batch {
                     vec![source_id],
                     parent_id,
                     false,
+                    placement_id,
                 )?,
                 Edit::AddSection(section) => {
                     if !section.placements.is_empty() {
@@ -385,13 +558,17 @@ impl Batch {
                 }
             }
         }
-        doc.validate()
+        resume.document.validate()
     }
 }
 
 pub(crate) fn preview(path: &Path, id: &str, check_links: bool) -> Result<Value> {
     let db = Db::read_current(path)?;
-    preview_resume(&mut Sources::new(&db), &db.resume(id)?, check_links)
+    let mut view = preview_resume(&mut Sources::new(&db), &db.resume(id)?, check_links)?;
+    let (undo, redo) = db.history_available(id)?;
+    view["can_undo"] = json!(undo);
+    view["can_redo"] = json!(redo);
+    Ok(view)
 }
 
 pub(crate) fn preview_resume(
@@ -430,6 +607,7 @@ pub(crate) fn export(
     kind: ResumeFileKind,
     dest: &Path,
     check_links: bool,
+    expected_revision: Option<u64>,
 ) -> Result<Value> {
     let format = match kind {
         ResumeFileKind::Pdf => "pdf",
@@ -446,6 +624,13 @@ pub(crate) fn export(
     let db = Db::open_documents(path)?;
     db.check_export_path(dest)?;
     let resume = db.resume(id)?;
+    if let Some(expected) = expected_revision {
+        if resume.revision != expected {
+            return Err(Error::Conflict(
+                "Résumé changed since it was loaded. Reload before downloading.".into(),
+            ));
+        }
+    }
     let view = ResolvedDocument::resolve(&resume.document)?;
     let mut result = serde_json::to_value(&view)?;
     result["printed"] = view.printed();
@@ -454,6 +639,13 @@ pub(crate) fn export(
     let bytes = match kind {
         ResumeFileKind::Pdf => {
             let pdf = view.pdf()?;
+            if resume.document.strict_fit && pdf.overflow_pages > 0 {
+                return Err(Error::Overflow {
+                    pages: pdf.page_count,
+                    target: resume.document.page_target as usize,
+                    protected: vec!["saved document".into()],
+                });
+            }
             result["page_count"] = json!(pdf.page_count);
             result["overflow_pages"] = json!(pdf.overflow_pages);
             pdf.bytes

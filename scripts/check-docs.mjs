@@ -1,8 +1,16 @@
 // Check local inline Markdown links and API command contract parity.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, resolve, sep } from 'node:path';
 
+const trackedList = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' })
+  .split('\0')
+  .filter(Boolean)
+  .map(file => resolve(file));
+const tracked = new Set(trackedList);
+const isTracked = target =>
+  tracked.has(target) || trackedList.some(file => file.startsWith(target + sep));
+const strictTracked = process.argv.includes('--tracked') || Boolean(process.env.CI);
 const paths = execFileSync('git', ['ls-files', '-coz', '--exclude-standard', '--', '*.md'],
   { encoding: 'utf8' }).split('\0').filter(file => file && existsSync(file));
 const docs = new Map();
@@ -41,6 +49,14 @@ for (const { file, lines } of docs.values()) {
       if (!existsSync(target) || (fragment && anchors && !anchors.has(decodeURIComponent(fragment)))) {
         console.error(`${file}:${i + 1} broken link ${href}`);
         process.exitCode = 1;
+      } else if (path && tracked.has(resolve(file)) && !isTracked(target)) {
+        const msg = `${file}:${i + 1} tracked doc links to untracked target ${href}`;
+        if (strictTracked) {
+          console.error(msg);
+          process.exitCode = 1;
+        } else {
+          console.warn(`warning: ${msg}`);
+        }
       }
       count++;
     }
@@ -84,4 +100,17 @@ for (const line of contractSection.split(/\r?\n/).slice(2)) {
   for (const op of ops) docCommands.add(`${group}.${op}`);
 }
 compareCommands('docs/architecture-cutover.md command table', docCommands, dispatcherCommands);
-console.log(`Checked ${dispatcherCommands.size} API commands across dispatcher, CLI help, and contract table`);
+
+// Check Desktop TypeScript API Replies parity (allowlist host-wrapped or CLI-only commands).
+const apiSrc = readFileSync('apps/desktop/src/lib/api.ts', 'utf8');
+const repliesBlock = apiSrc.match(/type Replies = \{([\s\S]*?)\r?\n\}/)?.[1] ?? '';
+const apiCommands = new Set(
+  [...repliesBlock.matchAll(/^\s{2}"([a-z]+\.[a-z_]+)":/gm)].map(m => m[1]),
+);
+for (const rec of apiSrc.matchAll(/Record<\s*([\s\S]*?),/g)) {
+  for (const m of rec[1].matchAll(/"([a-z]+\.[a-z_]+)"/g)) apiCommands.add(m[1]);
+}
+const apiAllowlist = new Set(['library.create', 'library.open', 'resume.score', 'template.get']);
+const expectedApiCommands = new Set([...dispatcherCommands].filter(c => !apiAllowlist.has(c)));
+compareCommands('apps/desktop/src/lib/api.ts Replies', apiCommands, expectedApiCommands);
+console.log(`Checked ${dispatcherCommands.size} API commands across dispatcher, CLI help, contract table, and Desktop api.ts`);

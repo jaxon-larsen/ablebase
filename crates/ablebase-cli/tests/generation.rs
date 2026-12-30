@@ -50,6 +50,9 @@ fn tailored_review_is_read_only_and_empty_confirmation_survives() {
     assert_eq!(tailored["report"]["printed"]["source_ids"], json!([skill]));
     let hidden=lib.call("resume.build",json!({"posting":text,"confirmed_skills":[skill],"sections":[{"title":"Skills","sources":["skill"],"hidden":true}]}),0);
     assert_eq!(hidden["report"]["omitted_required_skills"], json!([skill]));
+    let review = lib.call("resume.review", json!({"resume_id":hidden["resume_id"]}), 0);
+    assert_eq!(review["warnings"][0]["source_name"], "Kubernetes");
+    assert_eq!(review["warnings"][0]["source_id"], skill);
     assert!(lib.archive().get("jobs").is_none());
     assert_eq!(lib.document(&tailored)["posting"], text);
 }
@@ -296,7 +299,7 @@ fn skill_reservations_survive_pdf_fit_without_expanding_confirmation() {
         "experience",
         json!({"title":"Engineer","organization":"Example"}),
     );
-    for i in 0..26 {
+    for i in 0..34 {
         lib.db
             .create_bullet(
                 &role,
@@ -333,7 +336,7 @@ fn skill_reservations_survive_pdf_fit_without_expanding_confirmation() {
             .as_array()
             .unwrap()
             .len(),
-        26
+        34
     );
 }
 
@@ -344,7 +347,7 @@ fn default_fit_keeps_skills_and_bullets_on_crowded_pages() {
         "experience",
         json!({"title":"Developer","organization":"Example"}),
     );
-    for i in 0..32 {
+    for i in 0..44 {
         lib.db
             .create_bullet(
                 &role,
@@ -463,7 +466,10 @@ fn template_sample_uses_shared_layout_without_reading_private_content() {
         assert!(sample["svg"].as_str().unwrap().contains("<svg"));
         assert!(!sample.to_string().contains("PRIVATE"));
         if id == template["template_id"] {
-            assert!(sample["document_map"].to_string().contains("Community"));
+            assert!(sample["document_map"]
+                .to_string()
+                .to_uppercase()
+                .contains("COMMUNITY"));
         }
     }
     assert_eq!(lib.archive(), before);
@@ -594,4 +600,125 @@ fn default_one_page_quality_balances_skills_and_experience() {
     let empty_ids = empty["report"]["printed"]["source_ids"].as_array().unwrap();
     assert_eq!(empty_ids.iter().filter(|id| is_skill(id)).count(), 0);
     assert!(empty_ids.iter().filter(|id| is_bullet(id)).count() >= 2);
+}
+
+#[test]
+fn assembly_preview_is_read_only_and_commit_checks_evidence_and_choices() {
+    let lib = Library::new();
+    let role = lib.entry(
+        "experience",
+        json!({"title":"Engineer","organization":"Example"}),
+    );
+    let before = lib.archive();
+    let mut input =
+        json!({"mode":"automatic","label":"Proposal","template_id":"blank","page_target":1});
+    let review = lib.call("resume.assemble", input.clone(), 0);
+    assert_eq!(before, lib.archive());
+    assert_eq!(review["document"]["sections"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        review["document"]["sections"][0]["placements"][0]["source_id"],
+        role
+    );
+    assert_eq!(review["page_count"], 1);
+    input["preview_id"] = review["preview_id"].clone();
+    input["confirm"] = json!(true);
+    let mut altered = input.clone();
+    altered["label"] = json!("Replaced");
+    assert_eq!(lib.call("resume.assemble", altered, 1)["code"], "conflict");
+    assert_eq!(before, lib.archive());
+    let saved = lib.call("resume.assemble", input.clone(), 0);
+    assert_eq!(saved["revision"], 1);
+    assert_eq!(lib.document(&saved), review["document"]);
+    lib.entry("skill", json!({"name":"Rust"}));
+    assert_eq!(lib.call("resume.assemble", input, 1)["code"], "conflict");
+    assert_eq!(
+        lib.call("resume.list", json!({}), 0)["resumes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn assembly_manual_selection_replays_individual_occurrences_without_refitting() {
+    let lib = Library::new();
+    let role = lib.entry(
+        "experience",
+        json!({"title":"Manager","organization":"Example"}),
+    );
+    let mut input = json!({"label":"Hand picked","mode":"manual","page_target":1});
+    let empty = lib.call("resume.assemble", input.clone(), 0);
+    assert_eq!(empty["document"]["sections"], json!([]));
+    let section = &empty["suggestions"][0];
+    assert_eq!(section["title"], "Experience");
+    input["basis_id"] = empty["basis_id"].clone();
+    input["edits"] = json!([
+        {"op":"add_section","id":"work","title":"Employment","sources":["experience"]},
+        {"op":"add_evidence","section_id":"work","source_id":role,"placement_id":"first"},
+        {"op":"add_evidence","section_id":"work","source_id":role,"placement_id":"second"},
+        {"op":"remove_placement","placement_id":"first"},
+        {"op":"set_page_target","page_target":0}
+    ]);
+    let review = lib.call("resume.assemble", input.clone(), 0);
+    let items = &review["document"]["sections"][0]["placements"];
+    assert_eq!(items.as_array().unwrap().len(), 1);
+    assert_eq!(items[0]["id"], "second");
+    assert_eq!(items[0]["manual"], true);
+    input["confirm"] = json!(true);
+    input["preview_id"] = review["preview_id"].clone();
+    let saved = lib.call("resume.assemble", input, 0);
+    assert_eq!(lib.document(&saved), review["document"]);
+}
+
+#[test]
+fn assembly_exact_confirmation_order_limits_and_strict_fit() {
+    let lib = Library::new();
+    let skill = lib.entry("skill", json!({"name":"Python"}));
+    lib.entry(
+        "education",
+        json!({"institution":"University","degree":"BA"}),
+    );
+    lib.entry(
+        "experience",
+        json!({"title":"Engineer","organization":"Example"}),
+    );
+    let mut input = json!({"label":"Target","mode":"automatic","posting":"Python","page_target":0});
+    lib.call("resume.assemble", input.clone(), 2);
+    input["confirmed_skills"] = json!([]);
+    let empty = lib.call("resume.assemble", input.clone(), 0);
+    assert_eq!(empty["document"]["confirmed_skills"], json!([]));
+    let sections = empty["document"]["sections"].as_array().unwrap();
+    assert_eq!(sections.len(), 2);
+    assert_eq!(sections[0]["title"], "Experience");
+    assert_eq!(sections[1]["title"], "Education");
+    input["confirmed_skills"] = json!([skill]);
+    let review = lib.call("resume.assemble", input.clone(), 0);
+    let skills = review["document"]["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["title"] == "Skills")
+        .unwrap();
+    assert_eq!(skills["placements"][0]["children"][0]["source_id"], skill);
+    input["sections"] =
+        json!([{"id":"cap","title":"Technical","sources":["skill"],"max_entries":0}]);
+    let limited = lib.call("resume.assemble", input.clone(), 0);
+    assert_eq!(limited["document"]["sections"][0]["placements"], json!([]));
+    input["strict_fit"] = json!(true);
+    lib.call("resume.assemble", input, 2);
+    lib.entry(
+        "profile",
+        json!({"full_name":"Example","headline":"Line\n".repeat(120)}),
+    );
+    let mut strict = json!({"mode":"manual","label":"Long","page_target":1,"strict_fit":true});
+    let preview = lib.call("resume.assemble", strict.clone(), 0);
+    assert!(preview["page_count"].as_u64().unwrap() > 1);
+    strict["preview_id"] = preview["preview_id"].clone();
+    strict["confirm"] = json!(true);
+    assert_eq!(
+        lib.call("resume.assemble", strict, 1)["code"],
+        "page_overflow"
+    );
+    assert_eq!(lib.call("resume.list", json!({}), 0)["resumes"], json!([]));
 }

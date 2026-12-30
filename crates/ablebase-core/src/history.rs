@@ -4,6 +4,9 @@ use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 
 impl Db {
+    pub fn history_available(&self, id: &str) -> Result<(bool, bool)> {
+        Ok(self.conn().query_row("SELECT EXISTS(SELECT 1 FROM resume_history WHERE resume_id=?1 AND stack='undo'), EXISTS(SELECT 1 FROM resume_history WHERE resume_id=?1 AND stack='redo')",[id], |r| Ok((r.get(0)?,r.get(1)?)))?)
+    }
     pub fn navigate_history(&self, id: &str, expected: u64, redo: bool) -> Result<Resume> {
         self.with_immediate_tx(||{
         let current=self.resume(id)?;

@@ -88,6 +88,8 @@ fn default_site_collections() -> BTreeMap<String, SiteCollection> {
 
 #[derive(Debug, Serialize)]
 pub struct PublicProfile {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<Value>,
     pub full_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub headline: Option<String>,
@@ -110,6 +112,8 @@ pub struct LinkRef {
 
 #[derive(Debug, Default, Serialize)]
 pub struct SiteEntity {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<Value>,
     pub id: String,
     pub collection: String,
     pub slug: String,
@@ -204,7 +208,49 @@ fn collect_bullets(db: &Db, include_excluded: bool) -> Result<BTreeMap<String, V
 }
 
 pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> {
-    let profile = db.get_profile().ok().map(|p| PublicProfile {
+    collect_site_export(db, include_excluded, None)
+}
+
+#[derive(Default)]
+struct Visibility {
+    entries: Vec<Value>,
+    custom_count: usize,
+    omitted_bullets: usize,
+}
+
+pub fn preview_site_export(db: &Db) -> Result<Value> {
+    let tx = db.conn().unchecked_transaction()?;
+    let mut visibility = Visibility::default();
+    let portfolio = collect_site_export(db, false, Some(&mut visibility))?;
+    tx.commit()?;
+    Ok(json!({
+        "preview": true,
+        "preview_id": portfolio.preview_id()?,
+        "entity_count": portfolio.entities.len(),
+        "excluded_count": visibility.entries.len() - portfolio.entities.len(),
+        "has_profile": portfolio.profile.is_some(),
+        "entries": visibility.entries,
+        "custom_count": visibility.custom_count,
+        "omitted_bullets": visibility.omitted_bullets,
+        "portfolio": portfolio,
+    }))
+}
+
+impl SiteExport {
+    fn preview_id(&self) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(self)?)))
+    }
+}
+
+fn collect_site_export(
+    db: &Db,
+    include_excluded: bool,
+    mut visibility: Option<&mut Visibility>,
+) -> Result<SiteExport> {
+    let skip_excluded = !include_excluded && visibility.is_none();
+    let mut profile = db.get_profile().ok().map(|p| PublicProfile {
+        fields: Vec::new(),
         full_name: p.full_name,
         headline: p.headline,
         email: p.email,
@@ -222,7 +268,7 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
 
     for e in db.list_experience()? {
         let exclude_from_portfolio = e.exclude_from_portfolio.unwrap_or(e.exclude);
-        if !include_excluded && exclude_from_portfolio {
+        if skip_excluded && exclude_from_portfolio {
             continue;
         }
         let bullets = bullets_by_entity.get(&e.id).cloned().unwrap_or_default();
@@ -257,7 +303,7 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
 
     for ed in db.list_education()? {
         let exclude_from_portfolio = ed.exclude_from_portfolio.unwrap_or(ed.exclude);
-        if !include_excluded && exclude_from_portfolio {
+        if skip_excluded && exclude_from_portfolio {
             continue;
         }
         let bullets = bullets_by_entity.get(&ed.id).cloned().unwrap_or_default();
@@ -293,7 +339,7 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
 
     for p in db.list_projects()? {
         let exclude_from_portfolio = p.exclude_from_portfolio.unwrap_or(p.exclude);
-        if !include_excluded && exclude_from_portfolio {
+        if skip_excluded && exclude_from_portfolio {
             continue;
         }
         let bullets = bullets_by_entity.get(&p.id).cloned().unwrap_or_default();
@@ -322,7 +368,7 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
 
     for s in db.list_skills()? {
         let exclude_from_portfolio = s.exclude_from_portfolio.unwrap_or(s.exclude);
-        if !include_excluded && exclude_from_portfolio {
+        if skip_excluded && exclude_from_portfolio {
             continue;
         }
         let is_tool = s.skill_kind == "tool" || s.id.starts_with("tools/");
@@ -351,7 +397,7 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
 
     for a in db.list_awards()? {
         let exclude_from_portfolio = a.exclude_from_portfolio.unwrap_or(a.exclude);
-        if !include_excluded && exclude_from_portfolio {
+        if skip_excluded && exclude_from_portfolio {
             continue;
         }
         let bullets = bullets_by_entity.get(&a.id).cloned().unwrap_or_default();
@@ -377,7 +423,7 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
 
     for c in db.list_certifications()? {
         let exclude_from_portfolio = c.exclude_from_portfolio.unwrap_or(c.exclude);
-        if !include_excluded && exclude_from_portfolio {
+        if skip_excluded && exclude_from_portfolio {
             continue;
         }
         let bullets = bullets_by_entity.get(&c.id).cloned().unwrap_or_default();
@@ -407,7 +453,7 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
 
     for cls in db.list_classes()? {
         let exclude_from_portfolio = cls.exclude_from_portfolio.unwrap_or(cls.exclude);
-        if !include_excluded && exclude_from_portfolio {
+        if skip_excluded && exclude_from_portfolio {
             continue;
         }
         let bullets = bullets_by_entity.get(&cls.id).cloned().unwrap_or_default();
@@ -434,7 +480,7 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
 
     for pub_row in db.list_publications()? {
         let exclude_from_portfolio = pub_row.exclude_from_portfolio.unwrap_or(pub_row.exclude);
-        if !include_excluded && exclude_from_portfolio {
+        if skip_excluded && exclude_from_portfolio {
             continue;
         }
         let bullets = bullets_by_entity
@@ -466,6 +512,43 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
         );
     }
 
+    // Keep the legacy preview index separate from the public graph. Remove
+    // excluded parents before resolving fields or either direction of a link.
+    if let Some(summary) = &mut visibility {
+        summary.entries = entities
+            .values()
+            .map(|e| json!({"id":e.id,"kind":e.kind,"name":e.name,"excluded":e.exclude}))
+            .collect();
+        entities.retain(|_, e| !e.exclude);
+    }
+
+    for record in db.records()? {
+        if let Some(summary) = &mut visibility {
+            summary.custom_count += usize::from(record.id.starts_with("custom/"));
+            let published = entities.get(&record.id).map_or(0, |e| e.bullets.len());
+            summary.omitted_bullets += record.bullets.len().saturating_sub(published);
+        }
+        for f in record.published("portfolio") {
+            let (Some(label), Some(value)) = (f["label"].as_str(), f["content"].as_str()) else {
+                continue;
+            };
+            if let Some(entity) = entities.get_mut(&record.id) {
+                if f["kind"] == "link" {
+                    entity.web.insert(label.into(), value.into());
+                } else {
+                    entity.fields.push(json!({"label":label,"value":value}));
+                }
+            } else if record.id == "profile" {
+                if let Some(contact) = profile.as_mut() {
+                    if f["kind"] == "link" {
+                        contact.links[label] = json!(value);
+                    } else {
+                        contact.fields.push(json!({"label":label,"value":value}));
+                    }
+                }
+            }
+        }
+    }
     // Build bidirectional links + backlinks between visible entities
     let refs: BTreeMap<String, LinkRef> = entities
         .iter()
@@ -530,8 +613,26 @@ pub fn build_site_export(db: &Db, include_excluded: bool) -> Result<SiteExport> 
 }
 
 pub fn write_site_export(db: &Db, out_path: &Path, include_excluded: bool) -> Result<SiteExport> {
+    write_reviewed_site_export(db, out_path, include_excluded, None)
+}
+
+pub fn write_reviewed_site_export(
+    db: &Db,
+    out_path: &Path,
+    include_excluded: bool,
+    preview_id: Option<&str>,
+) -> Result<SiteExport> {
     db.check_export_path(out_path)?;
+    let tx = db.conn().unchecked_transaction()?;
     let export = build_site_export(db, include_excluded)?;
+    tx.commit()?;
+    if let Some(expected) = preview_id {
+        if export.preview_id()? != expected {
+            return Err(Error::Conflict(
+                "Portfolio changed. Refresh the preview before exporting.".into(),
+            ));
+        }
+    }
     if let Some(parent) = out_path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)

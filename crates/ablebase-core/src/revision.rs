@@ -27,6 +27,18 @@ pub struct LibraryRevision {
 }
 
 impl LibraryRevision {
+    pub fn can_revert(&self) -> bool {
+        self.old_value.is_some()
+            && match self.action.as_str() {
+                "replace_import" | "entry_update" | "delete" => true,
+                "revert" if self.target_kind == "entry" => self.new_value.is_some(),
+                "upsert" | "resume_edit_library" | "revert" => {
+                    EntityKind::parse(&self.target_kind).is_some()
+                }
+                _ => false,
+            }
+    }
+
     pub(crate) fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
         Ok(LibraryRevision {
             id: r.get(0)?,
@@ -153,7 +165,8 @@ impl Db {
         })
     }
 
-    pub(crate) fn delete_with_revision(&self, preset: &str, id: &str) -> Result<()> {
+    /// Delete inside an existing write transaction, keeping the prior value for recovery.
+    pub fn delete_with_revision(&self, preset: &str, id: &str) -> Result<()> {
         let snap = self.snapshot_delete_json(preset, id)?;
         self.delete_preset(preset, id)?;
         self.record_revision(crate::revision::NewRevision {
@@ -390,40 +403,285 @@ impl Db {
         }
     }
 
-    pub fn revert_revision(&self, id: i64) -> Result<Value> {
+    fn build_revert_plan(&self, id: i64) -> Result<RevertPlan> {
+        let rev = self.get_revision(id)?;
+        if !rev.can_revert() {
+            return Err(Error::InvalidParams(format!(
+                "unsupported revision action for revert: {}",
+                rev.action
+            )));
+        }
+        let old = rev.old_value.as_deref().ok_or_else(|| {
+            Error::InvalidParams(format!("revision {id} has no old_value to revert"))
+        })?;
+        // The incoming library's aliases must never rewrite the destination snapshot.
+        let full = rev.action == "replace_import" && rev.field.as_deref() == Some("full");
+        let aliases = if full {
+            std::collections::HashMap::new()
+        } else {
+            self.conn()
+                .prepare("SELECT legacy,id FROM identity_registry WHERE legacy IS NOT NULL")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<std::collections::HashMap<String, String>>>()?
+        };
+        let rewrite = |raw: &str| -> Result<String> {
+            if full {
+                return Ok(raw.to_owned());
+            }
+            let mut value: Value = crate::store::decode(raw)?;
+            rewrite_ids(&mut value, &aliases);
+            Ok(value.to_string())
+        };
+        let old_str = rewrite(old)?;
+        let new_str = rev.new_value.as_deref().map(rewrite).transpose()?;
+        let mut diffs = Vec::new();
+        let mut has_conflicts = false;
+        let mut legacy_full_snapshot = false;
+        let current_hash;
+        let mut patch = RevertPatch::Full;
+
+        match rev.action.as_str() {
+            "entry_update" | "revert" if rev.target_kind == "entry" => {
+                let old_rec: crate::builder::Record = crate::store::decode(&old_str)?;
+                let cur_rec = self.record(&rev.target_id)?;
+                let old_val = json!(old_rec);
+                let cur_val = json!(cur_rec);
+                current_hash = crate::embed::sha256_hex(cur_val.to_string().as_bytes());
+                if let Some(ns) = &new_str {
+                    let new_rec: crate::builder::Record = crate::store::decode(ns)?;
+                    let new_val = json!(new_rec);
+                    let mut merged = cur_rec.clone();
+                    diff_record(
+                        &old_val,
+                        Some(&new_val),
+                        &cur_val,
+                        &mut diffs,
+                        &mut has_conflicts,
+                        Some(&mut merged),
+                    );
+                    patch = RevertPatch::Entry(merged);
+                } else {
+                    legacy_full_snapshot = true;
+                    diff_record(
+                        &old_val,
+                        None,
+                        &cur_val,
+                        &mut diffs,
+                        &mut has_conflicts,
+                        None,
+                    );
+                    patch = RevertPatch::Entry(old_rec);
+                }
+            }
+            "upsert" | "revert" if rev.target_kind == "bullet" => {
+                let old_b: Bullet = serde_json::from_str(&old_str)
+                    .map_err(|e| Error::Internal(format!("parse bullet snapshot: {e}")))?;
+                let cur_b = self.get_bullet(&rev.target_id)?;
+                let old_val = json!(old_b);
+                let cur_val = json!(cur_b);
+                current_hash = crate::embed::sha256_hex(cur_val.to_string().as_bytes());
+                let new_val = new_str
+                    .as_deref()
+                    .map(serde_json::from_str::<Value>)
+                    .transpose()
+                    .map_err(|e| Error::Internal(format!("parse bullet new snapshot: {e}")))?;
+                if new_val.is_none() {
+                    legacy_full_snapshot = true;
+                }
+                let mut merged = cur_b.clone();
+                for field in ["text", "exclude", "exclude_from_portfolio"] {
+                    let ov = old_val.get(field).unwrap_or(&Value::Null);
+                    let cv = cur_val.get(field).unwrap_or(&Value::Null);
+                    let changed = match &new_val {
+                        Some(nv) => nv.get(field).unwrap_or(&Value::Null) != ov,
+                        None => cv != ov,
+                    };
+                    if !changed {
+                        continue;
+                    }
+                    let conflict = new_val
+                        .as_ref()
+                        .is_some_and(|nv| nv.get(field).unwrap_or(&Value::Null) != cv);
+                    if conflict {
+                        has_conflicts = true;
+                    }
+                    if new_val.is_some() {
+                        match field {
+                            "text" => {
+                                if let Some(s) = ov.as_str() {
+                                    merged.text = s.to_owned();
+                                }
+                            }
+                            "exclude" => {
+                                if let Some(b) = ov.as_bool() {
+                                    merged.exclude = b;
+                                }
+                            }
+                            "exclude_from_portfolio" => {
+                                merged.exclude_from_portfolio = ov.as_bool();
+                            }
+                            _ => {}
+                        }
+                    }
+                    diffs.push(json!({
+                        "field": field,
+                        "current": cv,
+                        "target": ov,
+                        "conflict": conflict,
+                        "privacy": is_privacy_field(field),
+                    }));
+                }
+                patch = RevertPatch::Bullet(if new_val.is_some() { merged } else { old_b });
+            }
+            "delete" => {
+                let snap: DeleteSnapshot = serde_json::from_str(&old_str)
+                    .map_err(|e| Error::Internal(format!("parse delete snapshot: {e}")))?;
+                // A deletion can only be reversed into an empty slot, even with
+                // overwrite_conflicts. Check the parent and all restored children.
+                let mut exists = self.conn().prepare(
+                    "SELECT EXISTS(SELECT 1 FROM entry WHERE id=?1 UNION ALL SELECT 1 FROM bullet WHERE id=?1)",
+                )?;
+                for key in std::iter::once(&rev.target_id).chain(snap.bullets.iter().map(|b| &b.id))
+                {
+                    if exists.query_row([key], |row| row.get::<_, bool>(0))? {
+                        return Err(Error::Conflict(format!(
+                            "{key} already exists. Reverting this deletion would overwrite it."
+                        )));
+                    }
+                }
+                current_hash = crate::embed::sha256_hex(old_str.as_bytes());
+                diffs.push(json!({
+                    "field": "entry",
+                    "current": Value::Null,
+                    "target": snap.entity,
+                    "conflict": false,
+                    "privacy": true,
+                }));
+            }
+            "replace_import" => {
+                // Draft edits, templates and receipts don't advance library_revision.
+                let current = self.export_library_bundle(true)?;
+                current_hash = crate::embed::sha256_hex(&serde_json::to_vec(&current)?);
+                legacy_full_snapshot = true;
+                diffs.push(json!({
+                    "field": "library",
+                    "current": current.revert_summary(),
+                    "target": crate::interchange::replacement_summary(&old_str, full)?,
+                    "conflict": false,
+                    "privacy": true,
+                }));
+                patch = RevertPatch::Replacement(Box::new(current));
+            }
+            _ => {
+                let val: Value = serde_json::from_str(&old_str)
+                    .map_err(|e| Error::Internal(format!("parse entity snapshot: {e}")))?;
+                legacy_full_snapshot = true;
+                let cur_val = if rev.target_kind == "bullet" {
+                    self.get_bullet(&rev.target_id)
+                        .ok()
+                        .and_then(|b| serde_json::to_value(b).ok())
+                        .unwrap_or(Value::Null)
+                } else {
+                    self.record(&rev.target_id)
+                        .ok()
+                        .map(|r| r.data)
+                        .unwrap_or(Value::Null)
+                };
+                current_hash = crate::embed::sha256_hex(cur_val.to_string().as_bytes());
+                diffs.push(json!({
+                    "field": rev.target_kind,
+                    "current": cur_val,
+                    "target": val,
+                    "conflict": false,
+                    "privacy": true,
+                }));
+            }
+        }
+        let preview_id = crate::embed::sha256_hex(
+            json!([rev.id, current_hash, diffs, legacy_full_snapshot])
+                .to_string()
+                .as_bytes(),
+        );
+        Ok(RevertPlan {
+            rev,
+            full,
+            old_str,
+            preview_id,
+            legacy_full_snapshot,
+            has_conflicts,
+            diffs,
+            patch,
+        })
+    }
+
+    pub fn preview_revert(&self, id: i64) -> Result<Value> {
+        let plan = self.build_revert_plan(id)?;
+        Ok(json!({
+            "preview_id": plan.preview_id,
+            "id": plan.rev.id,
+            "action": plan.rev.action,
+            "target_kind": plan.rev.target_kind,
+            "target_id": plan.rev.target_id,
+            "legacy_full_snapshot": plan.legacy_full_snapshot,
+            "has_conflicts": plan.has_conflicts,
+            "diffs": plan.diffs,
+            "applied": false,
+        }))
+    }
+
+    pub fn revert_revision_checked(
+        &self,
+        id: i64,
+        preview_id: &str,
+        overwrite_conflicts: bool,
+    ) -> Result<Value> {
         self.with_immediate_tx(|| {
-            let rev = self.get_revision(id)?;
-            let old = rev.old_value.as_deref().ok_or_else(|| {
-                Error::InvalidParams(format!("revision {id} has no old_value to revert"))
-            })?;
-            // The incoming library's aliases must never rewrite the destination snapshot.
-            let full = rev.action == "replace_import" && rev.field.as_deref() == Some("full");
-            let serialized;
-            let old = if full {
-                old
+            let plan = self.build_revert_plan(id)?;
+            if plan.preview_id != preview_id {
+                return Err(Error::Conflict(
+                    "Library changed since revert preview. Preview again.".into(),
+                ));
+            }
+            if plan.has_conflicts && !overwrite_conflicts {
+                return Err(Error::Conflict(
+                    "Subsequent changes conflict with this revert. Review conflicts before applying."
+                        .into(),
+                ));
+            }
+            let rev = plan.rev;
+            let old = plan.old_str.as_str();
+            let full = plan.full;
+            let mut recorded_old = rev.new_value.clone();
+            let mut recorded_new = if full { None } else { rev.old_value.clone() };
+            let backup = if let RevertPatch::Replacement(current) = &plan.patch {
+                let path = self.conn().path().filter(|p| !p.is_empty())
+                    .ok_or_else(|| Error::InvalidParams("A file-backed library is required for a recovery backup".into()))?;
+                Some(crate::upgrade::recovery_backup(std::path::Path::new(path), current)?)
             } else {
-                let mut old_value: Value = crate::store::decode(old)?;
-                let aliases = self
-                    .conn()
-                    .prepare("SELECT legacy,id FROM identity_registry WHERE legacy IS NOT NULL")?
-                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                    .collect::<rusqlite::Result<std::collections::HashMap<String, String>>>()?;
-                rewrite_ids(&mut old_value, &aliases);
-                serialized = old_value.to_string();
-                serialized.as_str()
+                None
             };
-            match rev.action.as_str() {
-                "replace_import" if full => self.revert_full_import(old)?,
-                "replace_import" => {
+            match (rev.action.as_str(), plan.patch) {
+                ("replace_import", _) if full => self.revert_full_import(old)?,
+                ("replace_import", _) => {
                     let bundle: LibraryBundle = serde_json::from_str(old)
                         .map_err(|e| Error::Internal(format!("parse bundle snapshot: {e}")))?;
                     self.import_library_bundle_inner(&bundle, ImportMode::Replace, false)?;
                 }
-                "entry_update" => {
-                    let snapshot: crate::builder::Record = crate::store::decode(old)?;
-                    self.entry_write_inner(&serde_json::json!(snapshot), false, false)?;
+                (_, RevertPatch::Entry(target)) => {
+                    let before = json!(self.record(&rev.target_id)?).to_string();
+                    self.entry_write_inner(&serde_json::json!(target), false, false)?;
+                    let after = json!(self.record(&rev.target_id)?).to_string();
+                    recorded_old = Some(before);
+                    recorded_new = Some(after);
                 }
-                "delete" => {
+                (_, RevertPatch::Bullet(target)) => {
+                    let before = serde_json::to_string(&self.get_bullet(&rev.target_id)?)?;
+                    let after = serde_json::to_string(&target)?;
+                    self.upsert_bullet(target)?;
+                    recorded_old = Some(before);
+                    recorded_new = Some(after);
+                }
+                ("delete", _) => {
                     let snap: DeleteSnapshot = serde_json::from_str(old)
                         .map_err(|e| Error::Internal(format!("parse delete snapshot: {e}")))?;
                     let restored_id = if rev.target_kind == "custom" {
@@ -453,7 +711,7 @@ impl Db {
                         }
                     }
                 }
-                "upsert" | "resume_edit_library" | "revert" => {
+                ("upsert" | "resume_edit_library" | "revert", _) => {
                     let kind = EntityKind::parse(&rev.target_kind).ok_or_else(|| {
                         Error::InvalidParams(format!("unknown kind: {}", rev.target_kind))
                     })?;
@@ -461,7 +719,7 @@ impl Db {
                         .map_err(|e| Error::Internal(format!("parse entity snapshot: {e}")))?;
                     self.upsert_entity_from_value_with_options(kind, &val, false)?;
                 }
-                other => {
+                (other, _) => {
                     return Err(Error::InvalidParams(format!(
                         "unsupported revision action for revert: {other}"
                     )));
@@ -472,18 +730,226 @@ impl Db {
                 target_kind: &rev.target_kind,
                 target_id: &rev.target_id,
                 field: rev.field.as_deref(),
-                old_value: rev.new_value.as_deref(),
-                new_value: if full { None } else { rev.old_value.as_deref() },
+                old_value: recorded_old.as_deref(),
+                new_value: recorded_new.as_deref(),
                 source: "api",
             })?;
             Ok(json!({
                 "reverted": id,
+                "backup": backup,
                 "action": rev.action,
                 "target_kind": rev.target_kind,
                 "target_id": rev.target_id,
+                "applied": true,
             }))
         })
     }
+}
+
+enum RevertPatch {
+    Full,
+    Replacement(Box<LibraryBundle>),
+    Entry(crate::builder::Record),
+    Bullet(Bullet),
+}
+
+struct RevertPlan {
+    rev: LibraryRevision,
+    full: bool,
+    old_str: String,
+    preview_id: String,
+    legacy_full_snapshot: bool,
+    has_conflicts: bool,
+    diffs: Vec<Value>,
+    patch: RevertPatch,
+}
+
+fn is_privacy_field(field: &str) -> bool {
+    matches!(
+        field,
+        "exclude"
+            | "exclude_from_portfolio"
+            | "data.exclude"
+            | "data.exclude_from_portfolio"
+            | "fields"
+            | "description"
+            | "data.url"
+            | "data.github"
+    ) || field.starts_with("data.links")
+}
+
+fn diff_record(
+    old_val: &Value,
+    new_val: Option<&Value>,
+    cur_val: &Value,
+    diffs: &mut Vec<Value>,
+    has_conflicts: &mut bool,
+    mut merged: Option<&mut crate::builder::Record>,
+) {
+    let mut keys = std::collections::BTreeSet::new();
+    for src in [Some(old_val), new_val, Some(cur_val)]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(obj) = src["data"].as_object() {
+            keys.extend(obj.keys().cloned());
+        }
+    }
+    let is_profile = old_val["preset"] == "profile";
+    for key in keys {
+        // Typed writers maintain these timestamps even on unrelated edits.
+        if matches!(key.as_str(), "created_at" | "updated_at")
+            && !old_val["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("custom/"))
+        {
+            continue;
+        }
+        if is_profile && key == "links" {
+            let mut lkeys = std::collections::BTreeSet::new();
+            for src in [Some(old_val), new_val, Some(cur_val)]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(obj) = src["data"].get("links").and_then(Value::as_object) {
+                    lkeys.extend(obj.keys().cloned());
+                }
+            }
+            for lk in lkeys {
+                let ov = old_val["data"]
+                    .get("links")
+                    .and_then(|m| m.get(&lk))
+                    .unwrap_or(&Value::Null);
+                let cv = cur_val["data"]
+                    .get("links")
+                    .and_then(|m| m.get(&lk))
+                    .unwrap_or(&Value::Null);
+                let nv = new_val
+                    .and_then(|n| n["data"].get("links").and_then(|m| m.get(&lk)))
+                    .unwrap_or(&Value::Null);
+                let changed = if new_val.is_some() {
+                    nv != ov
+                } else {
+                    cv != ov
+                };
+                if !changed {
+                    continue;
+                }
+                let conflict = new_val.is_some() && nv != cv;
+                if conflict {
+                    *has_conflicts = true;
+                }
+                if let Some(rec) = merged.as_deref_mut() {
+                    if let Some(obj) = rec.data.as_object_mut() {
+                        if ov.is_null() {
+                            if let Some(links) = obj.get_mut("links").and_then(Value::as_object_mut)
+                            {
+                                links.remove(&lk);
+                            }
+                        } else {
+                            let links = obj
+                                .entry("links")
+                                .or_insert_with(|| Value::Object(Default::default()));
+                            if let Some(map) = links.as_object_mut() {
+                                map.insert(lk.clone(), ov.clone());
+                            }
+                        }
+                    }
+                }
+                diffs.push(json!({
+                    "field": format!("data.links.{lk}"),
+                    "current": cv,
+                    "target": ov,
+                    "conflict": conflict,
+                    "privacy": true,
+                }));
+            }
+            continue;
+        }
+        let ov = old_val["data"].get(&key).unwrap_or(&Value::Null);
+        let cv = cur_val["data"].get(&key).unwrap_or(&Value::Null);
+        let nv = new_val
+            .and_then(|n| n["data"].get(&key))
+            .unwrap_or(&Value::Null);
+        let changed = if new_val.is_some() {
+            nv != ov
+        } else {
+            cv != ov
+        };
+        if !changed {
+            continue;
+        }
+        let conflict = new_val.is_some() && nv != cv;
+        if conflict {
+            *has_conflicts = true;
+        }
+        if let Some(rec) = merged.as_deref_mut() {
+            if let Some(obj) = rec.data.as_object_mut() {
+                if ov.is_null() {
+                    obj.remove(&key);
+                } else {
+                    obj.insert(key.clone(), ov.clone());
+                }
+            }
+        }
+        let field = format!("data.{key}");
+        diffs.push(json!({
+            "field": field,
+            "current": cv,
+            "target": ov,
+            "conflict": conflict,
+            "privacy": is_privacy_field(&field),
+        }));
+    }
+    for top in ["fields", "description"] {
+        let ov = old_val.get(top).unwrap_or(&Value::Null);
+        let cv = cur_val.get(top).unwrap_or(&Value::Null);
+        let nv = new_val.and_then(|n| n.get(top)).unwrap_or(&Value::Null);
+        let changed = if new_val.is_some() {
+            nv != ov
+        } else {
+            cv != ov
+        };
+        if !changed {
+            continue;
+        }
+        let conflict = new_val.is_some() && nv != cv;
+        if conflict {
+            *has_conflicts = true;
+        }
+        if let Some(rec) = merged.as_deref_mut() {
+            if top == "fields" {
+                rec.fields = ov.clone();
+            } else {
+                rec.description = ov.as_str().map(str::to_owned);
+            }
+        }
+        diffs.push(json!({
+            "field": top,
+            "current": cv,
+            "target": ov,
+            "conflict": conflict,
+            "privacy": true,
+        }));
+    }
+}
+
+#[test]
+fn revert_compares_user_fields_across_timestamp_changes() {
+    let record = |title, time, private| json!({"data": {"title": title, "updated_at": time, "exclude_from_portfolio": private}});
+    let mut diffs = Vec::new();
+    let mut conflicts = false;
+    diff_record(
+        &record("Original", "10:00:00", false),
+        Some(&record("Edited", "10:00:01", false)),
+        &record("Edited", "10:00:02", true),
+        &mut diffs,
+        &mut conflicts,
+        None,
+    );
+    assert!(!conflicts);
+    assert_eq!(diffs.len(), 1);
+    assert_eq!(diffs[0]["field"], "data.title");
 }
 
 pub fn check_skill_slug(id: &str) -> std::result::Result<(), String> {
@@ -616,7 +1082,7 @@ fn merge_entity_json(
     Ok(existing)
 }
 
-fn deserialize_entity(kind: EntityKind, val: Value) -> Result<crate::Entity> {
+pub(crate) fn deserialize_entity(kind: EntityKind, val: Value) -> Result<crate::Entity> {
     let parsed = match kind {
         EntityKind::Profile => {
             let p: Profile =

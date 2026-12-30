@@ -27,6 +27,10 @@
   <label>
     <input type="checkbox" bind:checked={section.hidden} />Hide section
   </label>
+  <label
+    ><input type="checkbox" bind:checked={section.manual_only} />Choose content
+    manually</label
+  >
   <details>
     <summary>Sources, filters and limits</summary>
     <div class="fields">

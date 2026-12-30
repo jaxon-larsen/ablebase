@@ -1,7 +1,8 @@
 <script lang="ts">
   import "../app.css";
   import { onMount } from "svelte";
-  import { page } from "$app/stores";
+  import AppHeader from "$lib/components/AppHeader.svelte";
+  import { LibraryView, provideView } from "$lib/library.svelte";
   import {
     open as openDialog,
     save as saveDialog,
@@ -21,6 +22,13 @@
   let { children } = $props();
 
   let info = $state<Info>();
+  const views = new Map<string, LibraryView>();
+  provideView(() => {
+    const path = info?.db_path ?? "";
+    const view = views.get(path) ?? new LibraryView();
+    views.set(path, view);
+    return view;
+  });
   let error = $state("");
   let notice = $state("");
   let pending = $state<Info & { converted_to?: string }>();
@@ -38,6 +46,16 @@
     }
   }
   let busy = $state(false);
+  async function handleUpdate() {
+    if (busy || changes.busy) return;
+    if (!(await canLeave())) return;
+    changes.busy = true;
+    try {
+      await installAndRestart();
+    } finally {
+      if (updaterState.status !== "installing") changes.busy = false;
+    }
+  }
   guard();
   let dialog: HTMLDialogElement;
   $effect(() => {
@@ -103,52 +121,16 @@
   </div>
 </dialog>
 <div class="shell">
-  <header class="top">
-    <div class="brand" inert={busy}>
-      <a href="/" class="name">Ablebase</a>
-      <span class="tag muted">evidence → resume</span>
-    </div>
-    <nav aria-label="Primary" inert={busy}>
-      <a href="/" class:active={$page.url.pathname === "/"}>Library</a>
-      <a href="/build" class:active={$page.url.pathname.startsWith("/build")}>
-        Résumés
-      </a>
-      <a
-        href="/settings"
-        class:active={$page.url.pathname.startsWith("/settings")}
-      >
-        Settings
-      </a>
-    </nav>
-    <div class="right">
-      <button
-        type="button"
-        disabled={busy || changes.busy}
-        onclick={() => connect(true)}
-      >
-        Open…
-      </button>
-      <button
-        type="button"
-        disabled={busy || changes.busy}
-        onclick={() => connect(true, true)}
-      >
-        New…
-      </button>
-      {#if info}
-        <p class="db muted" title={info.db_path}>
-          DB · {info.db_path.split(/[/\\]/).pop()}
-        </p>
-      {/if}
-    </div>
-  </header>
+  <div inert={busy} class="header-wrap">
+    <AppHeader path={info?.db_path} disabled={busy || changes.busy} {connect} />
+  </div>
 
   {#if error}
-    <p class="err banner">{error}</p>
+    <p class="err banner" role="alert">{error}</p>
   {:else if notice}
     <p role="status" class="banner-info">{notice}</p>
   {:else if !info && !pending}
-    <p class="muted banner-info">Connecting to library…</p>
+    <p role="status" class="muted banner-info">Connecting to library…</p>
   {/if}
   {#if !updaterState.dismissed && updaterState.availableVersion}
     <div class="banner-info row-banner" role="status">
@@ -169,8 +151,10 @@
           type="button"
           class="primary"
           disabled={updaterState.status === "downloading" ||
-            updaterState.status === "installing"}
-          onclick={() => void installAndRestart()}
+            updaterState.status === "installing" ||
+            busy ||
+            changes.busy}
+          onclick={() => void handleUpdate()}
         >
           Update &amp; restart
         </button>
@@ -193,143 +177,42 @@
         />{/key}
     {/if}
     {#if info}
-      {#key info}<div hidden={!!pending} inert={busy || !!pending}>
+      {#key info}<div
+          hidden={!!pending}
+          inert={busy || !!pending || updaterState.status === "installing"}
+        >
           {@render children()}
         </div>{/key}
     {:else if !busy && !pending}
-      <h1>Start your library</h1>
-      <p>
-        Create an empty library to start a résumé, or open an existing library.
-      </p>
-      <button class="primary" onclick={() => connect(true, true)}>
-        Create library
-      </button>
+      <div class="start">
+        <h1>Start your library</h1>
+        <p>Choose a local file or create an empty library.</p>
+        <div class="row">
+          <button class="primary" onclick={() => connect(true, true)}
+            >Create library</button
+          >
+          <button onclick={() => connect(true)}>Open library</button>
+        </div>
+      </div>
     {/if}
   </main>
 </div>
 
 <style>
-  dialog {
-    max-width: min(90vw, 28rem);
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    padding: 1.5rem;
-    background: var(--panel);
-    color: inherit;
+  .header-wrap {
+    display: contents;
   }
-  dialog::backdrop {
-    background: rgb(22 29 24 / 40%);
+  .start {
+    margin-top: 10vh;
   }
-  .shell {
-    min-height: 100vh;
-    display: flex;
-    flex-direction: column;
+  .start p {
+    margin-bottom: 1.2rem;
   }
-
-  @media (min-width: 741px) and (min-height: 491px) {
-    .shell:has(:global(.library)):not(:has(.banner-warn)) {
-      height: 100dvh;
-    }
-    .main:has(:global(.library)) {
-      min-height: 0;
-    }
-  }
-  @media (max-width: 940px) {
-    .brand .tag,
-    .right .db {
-      display: none;
-    }
-  }
-  @media (max-width: 660px) {
-    .shell .top {
-      grid-template-columns: 1fr auto;
-      gap: 0.4rem;
-      padding: 0.5rem;
-    }
-    nav {
-      grid-row: 2;
-      grid-column: 1/-1;
-    }
-  }
-  .top {
-    display: grid;
-    grid-template-columns: 1fr auto 1fr;
-    align-items: center;
-    gap: 1rem;
-    padding: 0.85rem 1.25rem;
-    border-bottom: 1px solid var(--line);
-    background: color-mix(in srgb, var(--panel) 88%, transparent);
-    backdrop-filter: blur(8px);
-    position: sticky;
-    top: 0;
-    z-index: 5;
-  }
-
-  .brand {
-    display: flex;
-    align-items: baseline;
-    gap: 0.65rem;
-  }
-
-  .name {
-    font-family: var(--font-display);
-    font-size: 1.35rem;
-    font-weight: 700;
-    color: var(--ink);
-    text-decoration: none;
-  }
-
-  .name:hover {
-    color: var(--accent);
-    text-decoration: none;
-  }
-
-  .tag {
-    font-size: 0.85rem;
-  }
-
-  nav {
-    display: flex;
-    gap: 0.35rem;
-  }
-
-  nav a {
-    padding: 0.35rem 0.75rem;
-    border-radius: 6px;
-    color: var(--ink-muted);
-    text-decoration: none;
-    font-weight: 600;
-  }
-
-  nav a:hover,
-  nav a.active {
-    color: var(--ink);
-    background: var(--paper-2);
-    text-decoration: none;
-  }
-
-  .right {
-    justify-self: end;
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    min-width: 0;
-  }
-
-  .db {
-    margin: 0;
-    font-size: 0.8rem;
-    max-width: 14rem;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
   .banner {
     margin: 0;
     padding: 0.65rem 1.25rem;
-    background: #f8e8e4;
-    border-bottom: 1px solid #e5c4bc;
+    background: var(--error-surface);
+    border-bottom: 1px solid var(--line);
   }
 
   .banner-info {
@@ -352,10 +235,8 @@
   }
 
   .main {
-    flex: 1;
-    padding: 1.25rem;
-    max-width: 1200px;
-    width: 100%;
+    padding-block: 1.5rem 4rem;
+    width: var(--frame);
     margin: 0 auto;
   }
 </style>

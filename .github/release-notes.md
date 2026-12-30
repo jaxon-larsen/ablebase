@@ -1,13 +1,14 @@
-## What's new in 0.3.2
+## What's new in 0.4.0
 
-- **Balanced 1-page defaults:** automatic generation now keeps eligible skills alongside competing experience bullets on crowded 1-page résumés without requiring manual section limits.
-- **Restored builder polish:** template layout previews (`template.preview`), interactive proof pages with click-to-edit, in-app Word preview, clean design labels (including paper size, GPA, and project type toggles), duplicate-skill warnings, opt-in `linked_only` filtering, and manual **Check for updates** in Settings.
-- **One-click library upgrade:** removed the mandatory `v0.2.2` reader/recovery bundle requirement per Principle 13. Opening a pre-0.3 database opens a simple confirmation card that copies validated evidence into a new file (`<name>-v10.db`) while leaving your original untouched.
-- **Release & CI hardening:** fixed `fieldset.panel` card borders/padding across Desktop, removed raw JSON preview dumps, verified API command parity in CI (`check-docs.mjs`), and enabled Rust cache saving for Linux and macOS release builds.
+- **Redesigned Desktop workspace:** new masthead, grouped editorial Library browser, single-row saved résumés list, focused two-path creation flow (`Build for me` and `Choose entries myself`) with reviewed selection before saving, and a page-centered editor with compact outline, direct wording edits, and narrow `Outline` / `Page preview` switching.
+- **Upgraded résumé typography (PDF & Word):** refreshed all five built-in styles (`Modern`, `Classic`, `Compact`, `Editorial`, `Minimal`) with accent-colored titles, crisp tracked headings and rules, proper section/entry/bullet spacing hierarchy, clean Education field formatting, ordered contact details, and non-redundant skill labels.
+- **Formatting-only fit & strict PDF limits:** separate `Style` and `Layout` tools preview formatting changes on the saved selection without altering chosen evidence, and optional `Require PDF to fit` blocks over-target PDF downloads while keeping Word export available.
+- **Privacy, concurrency & recovery safety:** partial bullet edits with conflict checks, explicit destinations for newly shared links, 3-way conflict-aware Library reverts with detailed previews, reviewed `portfolio.json` preview and export shared by Library and Settings, stale-preview validation across edits/suggestions/reviews/exports, and unsaved-change protection on app updates.
+- **Updated app icon:** Desktop now ships the stacked-A Ablebase mark on a warm cream rounded square.
 
 ### Upgrading an existing library
 
-Existing libraries are **never migrated in place**. Opening a pre-0.3 database prompts you to copy your evidence (entries, bullets, links, identities, exclusions, descriptions and unambiguous skill aliases) into a new file (`<name>-v10.db`), leaving the original untouched with its old drafts, postings, presets, settings and histories.
+Existing libraries using SQLite schema 10 (from 0.3.x) open directly with no conversion. Older libraries (schemas 5–9) are **never migrated in place**: opening one prompts you to copy validated evidence into a new file (`<name>-v10.db`), leaving the original untouched with its old drafts, postings, presets, settings and histories.
 
 From the CLI:
 

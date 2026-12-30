@@ -21,6 +21,12 @@ use std::{
 pub(crate) fn evidence(path: &Path, id: &str, section: Option<&str>) -> Result<Value> {
     let db = Db::read_current(path)?;
     let doc = db.resume(id)?.document;
+    let mut result = candidates(&db, &doc, section)?;
+    result["resume_id"] = json!(id);
+    Ok(result)
+}
+
+pub(crate) fn candidates(db: &Db, doc: &Document, section: Option<&str>) -> Result<Value> {
     let sections: Vec<_> = doc
         .sections
         .iter()
@@ -44,11 +50,16 @@ pub(crate) fn evidence(path: &Path, id: &str, section: Option<&str>) -> Result<V
             }
         }
     }
-    let rules = RuleContext::load(&db)?;
+    let rules = RuleContext::load(db)?;
     let mut candidates = Vec::new();
-    let mut variants = crate::review::variants(&db)?;
+    let mut variants = crate::review::variants(db)?;
     for record in db.records()? {
         let targets: Vec<_> = sections.iter().filter(|s| s.accepts(&record)).collect();
+        let confirmed = record.preset != "skill"
+            || doc
+                .confirmed_skills
+                .as_ref()
+                .is_none_or(|ids| ids.contains(&record.id));
         let reason = if record.excluded() {
             Some("excluded_source")
         } else if targets.is_empty() {
@@ -59,32 +70,26 @@ pub(crate) fn evidence(path: &Path, id: &str, section: Option<&str>) -> Result<V
             } else {
                 "min_course_number"
             })
-        } else if record.preset == "skill"
-            && doc
-                .confirmed_skills
-                .as_ref()
-                .is_some_and(|ids| !ids.contains(&record.id))
-        {
-            Some("not_confirmed")
         } else {
             None
         };
+        let confirmation_reason = (!confirmed).then_some("not_confirmed");
         let ids: Vec<_> = targets
             .iter()
             .filter(|s| s.allowed(&record, &rules))
             .map(|s| &s.id)
             .collect();
-        candidates.push(json!({"source_id":record.id,"kind":record.preset,"title":record.primary(),"eligible":reason.is_none(),"reason":reason,"section_ids":ids}));
+        candidates.push(json!({"source_id":record.id,"kind":record.preset,"title":if record.id=="profile" {record.data["summary"].as_str().unwrap_or_default().to_string()} else {record.primary()},"subtitle":record.data["organization"].as_str().or(record.data["category"].as_str()),"eligible":reason.is_none(),"reason":reason,"confirmed":confirmed,"confirmation_reason":confirmation_reason,"section_ids":ids}));
         for b in record.bullets {
             let why = if b.exclude {
                 Some("excluded_source")
             } else {
                 reason
             };
-            candidates.push(json!({"source_id":b.id,"kind":"bullet","parent_id":record.id,"text":b.text,"eligible":why.is_none(),"reason":why,"section_ids":ids,"variants":variants.remove(&b.id).unwrap_or_default()}));
+            candidates.push(json!({"source_id":b.id,"kind":"bullet","parent_id":record.id,"text":b.text,"eligible":why.is_none(),"reason":why,"confirmed":confirmed,"confirmation_reason":confirmation_reason,"section_ids":ids,"variants":variants.remove(&b.id).unwrap_or_default()}));
         }
     }
-    Ok(json!({"resume_id":id,"selected_ids":selected,"candidates":candidates}))
+    Ok(json!({"selected_ids":selected,"candidates":candidates}))
 }
 
 pub(crate) fn select(
@@ -93,6 +98,7 @@ pub(crate) fn select(
     mut ids: Vec<String>,
     parent_id: Option<String>,
     replace: bool,
+    mut placement_id: Option<String>,
 ) -> Result<()> {
     let selected: HashSet<_> = ids.iter().collect();
     if selected.len() != ids.len() {
@@ -123,7 +129,9 @@ pub(crate) fn select(
         let mut p = catalog
             .source(&id, None)
             .ok_or_else(|| Error::InvalidParams(format!("unknown source_id: {id}")))?;
-        p.id = ablebase_core::store::new_id();
+        p.id = placement_id
+            .take()
+            .unwrap_or_else(ablebase_core::store::new_id);
         p.manual = true;
         if let Some(key) = &parent_id {
             let parent = section
@@ -168,6 +176,7 @@ pub(crate) struct Adjust {
     page_target: Option<f64>,
     #[serde(default)]
     apply: bool,
+    preview_id: Option<String>,
 }
 
 fn refill(db: &Db, doc: &mut Document) -> Result<(Included, Vec<String>)> {
@@ -226,6 +235,9 @@ impl Adjust {
             let doc = &mut r.document;
             if let Some(target) = self.page_target {
                 doc.page_target = template::pages(target)?;
+                if doc.page_target == 0 {
+                    doc.strict_fit = false;
+                }
             }
             let before: HashMap<_, _> =
                 doc.placements().map(|p| (p.id.clone(), p.manual)).collect();
@@ -277,7 +289,37 @@ impl Adjust {
                 .filter(|p| !before.contains_key(&p.id))
                 .map(|p| &p.id)
                 .collect();
-            changes = json!({"added":added,"removed":removed,"fit_warnings":warnings});
+            let mut added_sources: Vec<_> = fitted
+                .placements()
+                .filter(|p| !before.contains_key(&p.id))
+                .map(|p| (p.source_id.clone(), p.kind.clone(), p.fields.clone()))
+                .collect();
+            added_sources.sort();
+            let digest = crate::manual::library_digest(&db)?;
+            let token = ablebase_render::sha256_hex(
+                json!([
+                    self.resume_id,
+                    self.expected_revision,
+                    self.page_target,
+                    add,
+                    removed,
+                    added_sources,
+                    fitted.page_target,
+                    digest
+                ])
+                .to_string()
+                .as_bytes(),
+            );
+            if self.apply {
+                if let Some(expected) = &self.preview_id {
+                    if expected != &token {
+                        return Err(Error::Conflict(
+                            "Proposal changed since preview. Preview again.".into(),
+                        ));
+                    }
+                }
+            }
+            changes = json!({"added":added,"removed":removed,"fit_warnings":warnings,"preview_id":token});
             *doc = fitted;
             Ok(())
         };

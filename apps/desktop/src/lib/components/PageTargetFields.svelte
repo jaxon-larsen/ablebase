@@ -9,9 +9,6 @@
     onchange?: () => void;
   } = $props();
   let custom = $state(pages > 2);
-  $effect(() => {
-    if (pages > 2) custom = true;
-  });
 </script>
 
 <label
@@ -38,8 +35,12 @@
       min="1"
       required
       step="1"
-      bind:value={pages}
-      oninput={() => onchange?.()}
+      value={pages}
+      oninput={(event) => {
+        const input = event.currentTarget;
+        if (input.validity.valid) pages = input.valueAsNumber;
+        onchange?.();
+      }}
     /></label
   >
 {/if}

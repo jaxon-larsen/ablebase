@@ -14,6 +14,12 @@ The fitter searches ranked prefixes and tries up to twelve additional candidates
 
 [Refill and refit](../crates/ablebase-build/src/adjust.rs) preview changes by default. Refill counts current visible choices toward section limits, reserves existing source identities and protects all retained placements during fitting. Refit charges manual choices first, applies explicit section limits even on unlimited drafts and measures the remaining automatic content. Hidden sections and placements are preserved. Editing a cap alone never runs either operation.
 
+## Formatting an existing résumé
+
+[Fit to target](../crates/ablebase-build/src/manual/fit.rs) measures the selected draft with the same PDF renderer as export. It tries progressively narrower margins down to 24 pt, then line spacing and heading gaps down to 2 and 4 pt, then body text in half-point steps down to 9 pt. It leaves smaller manual settings alone. The first fit becomes a preview. An unsuccessful search restores the starting style. No ranking, selection or Library write runs during fitting.
+
+The [PDF requirement](cli.md#layout-and-pdf-limits) is independent of these formatting suggestions.
+
 ## Inputs and order
 
 The [greedy ranker](../crates/ablebase-optimize/src/lib.rs) scores bullet utility as `score × (0.70 + 0.30 × uncovered term fraction) − 0.15 × maximum token Jaccard similarity`. After each pick it updates covered terms and selected tokens. Ties use score, parent ID and bullet position. Section order and per-section display rules determine the printed order.

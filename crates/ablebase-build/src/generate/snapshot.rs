@@ -95,7 +95,7 @@ pub(crate) fn populate(
         if let Some(min) = section.min_course_number {
             for r in records
                 .iter()
-                .filter(|r| selected.accepts(r) && !selected.course_allowed(&r.id, rules))
+                .filter(|r| !selected.manual_only && selected.accepts(r) && !selected.course_allowed(&r.id, rules))
             {
                 warnings.push(format!(
                     "{}: {} below course number {min}",
@@ -161,6 +161,11 @@ pub(crate) fn contact(profile: &Record) -> Contact {
             if let Some(url) = url.as_str().filter(|s| !s.trim().is_empty()) {
                 contact.links.insert(label.clone(), url.into());
             }
+        }
+    }
+    for f in profile.published("resume").filter(|f| f["kind"] == "link") {
+        if let (Some(label), Some(url)) = (f["label"].as_str(), f["content"].as_str()) {
+            contact.links.insert(label.into(), url.into());
         }
     }
     contact

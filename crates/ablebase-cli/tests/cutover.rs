@@ -396,3 +396,310 @@ fn generated_snapshot_is_independent() {
         preview["document_map"]
     );
 }
+
+#[test]
+fn library_editor_batch_is_atomic() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("test.db");
+    let call = |command: &str, params: serde_json::Value, exit| {
+        request(
+            &db,
+            &json!({"schema_version":3,"command":command,"params":params}).to_string(),
+            exit,
+        )["result"]
+            .clone()
+    };
+    call("library.create", json!({}), 0);
+    let mut role = json!({"kind":"experience","title":"Designer","organization":"School","sort_hint":-37,
+      "skills":[{"name":"Design"},{"name":"Testing"}],
+      "changes":{"bullets":[{"text":"First"},{"text":"Second"},{"text":"Third"}],"link":["skills/missing"]}});
+    call("entry.create", role.clone(), 3);
+    assert_eq!(call("entry.list", json!({}), 0)["entries"], json!([]));
+    role["changes"]["link"] = json!([]);
+    let result = call("entry.create", role, 0);
+    let id = &result["entry_id"];
+    let all = call("entry.list", json!({}), 0);
+    assert_eq!(all["entries"].as_array().unwrap().len(), 3);
+    assert_eq!(all["links"].as_array().unwrap().len(), 2);
+    let item = call("entry.get", json!({"entry_id":id}), 0);
+    let bullets = &item["bullets"];
+    assert_eq!(bullets.as_array().unwrap().len(), 3);
+    call(
+        "entry.update",
+        json!({"entry_id":id,"changes":{"bullets":[{"id":bullets[0]["id"],"text":"Changed"}],"delete_bullets":[bullets[1]["id"]],"unlink":[result["skill_ids"][0]]}}),
+        0,
+    );
+    let saved = call("entry.get", json!({"entry_id":id}), 0);
+    assert_eq!(saved["bullets"][0]["text"], "Changed");
+    assert_eq!(saved["bullets"][1]["text"], "Third");
+    assert_eq!(saved["links"].as_array().unwrap().len(), 1);
+    assert_eq!(saved["data"]["sort_hint"], -37);
+    call(
+        "entry.create",
+        json!({"kind":"profile","full_name":"Sample","links":{"github":"https://example.org/sample"}}),
+        0,
+    );
+    call(
+        "entry.update",
+        json!({"entry_id":"profile","links":{"other":"https://example.org/other"}}),
+        0,
+    );
+    let change = call("library.revisions", json!({"target_id":"profile"}), 0)["items"][0].clone();
+    let preview = call("library.revert", json!({"id":change["id"]}), 0);
+    call(
+        "library.revert",
+        json!({"id":change["id"],"confirm":true,"preview_id":preview["preview_id"]}),
+        0,
+    );
+    let profile = call("entry.get", json!({"entry_id":"profile"}), 0);
+    assert_eq!(
+        profile["data"]["links"],
+        json!({"github":"https://example.org/sample"})
+    );
+}
+
+#[test]
+fn library_fields_are_private_and_survive_restore() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("test.db");
+    let call = |command: &str, params: serde_json::Value, exit| {
+        request(
+            &db,
+            &json!({"schema_version":3,"command":command,"params":params}).to_string(),
+            exit,
+        )["result"]
+            .clone()
+    };
+    call("library.create", json!({}), 0);
+    let fields = json!([
+        {"id":"a","kind":"text","label":"Team size","content":"6","destination":"both"},
+        {"id":"b","kind":"text","label":"Team size","content":"Confidential"},
+        {"id":"c","kind":"link","label":"Demo","content":"https://example.org/demo","destination":"both"},
+        {"label":"Existing","value":"Historic"}
+    ]);
+    let mut project =
+        json!({"kind":"project","name":"Example","fields":fields,"notes":"Private memo"});
+    let id = call("entry.create", project.clone(), 0)["entry_id"].clone();
+    project["fields"][2]["content"] = json!("javascript:bad");
+    call("entry.create", project, 2);
+    let mut repeated = fields.clone();
+    repeated.as_array_mut().unwrap().push(json!({"id":"d","kind":"link","label":"Demo","content":"https://example.org/second","destination":"resume"}));
+    call("entry.update", json!({"entry_id":id,"fields":repeated}), 2);
+    assert_eq!(
+        call("entry.get", json!({"entry_id":id}), 0)["fields"],
+        fields
+    );
+    let custom = call(
+        "entry.create",
+        json!({"kind":"research","title":"Study","fields":[fields[1]],"changes":{"link":[id],"bullets":[{"text":"Analysis"}]}}),
+        0,
+    );
+    let path = dir.path().join("test.zip");
+    call("library.backup", json!({"path":path}), 0);
+    let preview = call("library.restore", json!({"mode":"replace","path":path}), 0);
+    call(
+        "library.restore",
+        json!({"mode":"replace","path":path,"confirm":true,"preview_id":preview["preview_id"]}),
+        0,
+    );
+    assert_eq!(
+        call("entry.get", json!({"entry_id":id}), 0)["fields"],
+        fields
+    );
+    assert_eq!(
+        call("entry.get", json!({"entry_id":custom["entry_id"]}), 0)["bullets"][0]["text"],
+        "Analysis"
+    );
+    let public = dir.path().join("site.json");
+    call("portfolio.export", json!({"path":public}), 0);
+    let site = std::fs::read_to_string(public).unwrap();
+    assert!(!site.contains("Private memo") && !site.contains("Confidential"));
+    let site: serde_json::Value = serde_json::from_str(&site).unwrap();
+    let entry = &site["entities"][id.as_str().unwrap()];
+    assert_eq!(entry["web"]["Demo"], "https://example.org/demo");
+    assert_eq!(entry["fields"][0], json!({"label":"Team size","value":"6"}));
+    let history = call("library.revisions", json!({}), 0);
+    assert!(history["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["action"] == "create" && r["can_revert"] == false));
+    let resume = call(
+        "resume.create",
+        json!({"label":"Test","sections":[{"id":"work","title":"Work","sources":["project"]}]}),
+        0,
+    );
+    let rid = &resume["resume_id"];
+    let edit = call(
+        "resume.edit",
+        json!({"resume_id":rid,"expected_revision":1,"edits":[{"op":"set_selection","section_id":"work","source_ids":[id]}]}),
+        0,
+    );
+    let placement = &edit["document"]["sections"][0]["placements"][0];
+    assert_eq!(placement["fields"]["details"], "Team size: 6 Historic");
+    assert_eq!(placement["links"]["Demo"], "https://example.org/demo");
+    assert!(!edit["document"].to_string().contains("Confidential"));
+    call(
+        "resume.edit",
+        json!({"resume_id":rid,"expected_revision":2,"edits":[{"op":"update_placement","placement_id":placement["id"],"links":{"Demo":"https://example.org/revised"}}]}),
+        0,
+    );
+    let mut share = json!({"resume_id":rid,"expected_revision":3,"placement_id":placement["id"],"action":"update","links":["Demo"]});
+    let proposal = call("resume.save_evidence", share.clone(), 0);
+    share["preview_id"] = proposal["preview_id"].clone();
+    share["confirm"] = json!(true);
+    call("resume.save_evidence", share, 0);
+    let saved = call("entry.get", json!({"entry_id":id}), 0);
+    assert_eq!(saved["fields"][2]["content"], "https://example.org/revised");
+    assert_eq!(saved["fields"][1], fields[1]);
+    let revision = call("library.revisions", json!({"target_id":id}), 0)["items"][0].clone();
+    assert_eq!(revision["can_revert"], true);
+    let preview = call("library.revert", json!({"id":revision["id"]}), 0);
+    call(
+        "library.revert",
+        json!({"id":revision["id"],"confirm":true,"preview_id":preview["preview_id"]}),
+        0,
+    );
+    assert_eq!(
+        call("entry.get", json!({"entry_id":id}), 0)["fields"],
+        fields
+    );
+    assert_eq!(
+        call("resume.get", json!({"resume_id":rid}), 0)["document"]["sections"][0]["placements"][0]
+            ["links"]["Demo"],
+        "https://example.org/revised"
+    );
+}
+
+#[test]
+fn disjoint_bullet_and_field_conflicts_preserve_privacy() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("test.db");
+    let call = |command: &str, params: serde_json::Value, exit| {
+        request(
+            &db,
+            &json!({"schema_version":3,"command":command,"params":params}).to_string(),
+            exit,
+        )
+    };
+    call("library.create", json!({}), 0);
+    let created = call(
+        "entry.create",
+        json!({
+            "kind":"project",
+            "name":"Signal",
+            "fields":[{"id":"f1","kind":"text","label":"Note","content":"Private","destination":"library"}],
+            "changes":{"bullets":[{"text":"Original wording"}]}
+        }),
+        0,
+    )["result"]
+        .clone();
+    let id = created["entry_id"].as_str().unwrap();
+    let bullet_id = created["bullet_ids"][0].as_str().unwrap();
+    // Simulate CLI excluding the bullet after Desktop opened the form.
+    call(
+        "entry.update",
+        json!({"entry_id":bullet_id,"exclude_from_portfolio":true}),
+        0,
+    );
+    // Desktop edits only text, sending expected.text.
+    call(
+        "entry.update",
+        json!({"entry_id":id,"changes":{"bullets":[{"id":bullet_id,"text":"Edited wording","expected":{"text":"Original wording"}}]}}),
+        0,
+    );
+    let saved = call("entry.get", json!({"entry_id":id}), 0)["result"].clone();
+    assert_eq!(saved["bullets"][0]["text"], "Edited wording");
+    assert_eq!(saved["bullets"][0]["exclude_from_portfolio"], true);
+    let portfolio = dir.path().join("portfolio.json");
+    call("portfolio.export", json!({"path":portfolio}), 0);
+    let exported = std::fs::read_to_string(&portfolio).unwrap();
+    assert!(!exported.contains("Edited wording"));
+    // Same-field bullet conflict fails loudly.
+    let err = call(
+        "entry.update",
+        json!({"entry_id":id,"changes":{"bullets":[{"id":bullet_id,"text":"Race","expected":{"text":"Original wording"}}]}}),
+        1,
+    );
+    assert_eq!(err["error"]["code"], "conflict");
+    // Stale expected_fields and expected_data fail loudly.
+    let err_fields = call(
+        "entry.update",
+        json!({"entry_id":id,"fields":[],"expected_fields":[]}),
+        1,
+    );
+    assert_eq!(err_fields["error"]["code"], "conflict");
+    let err_data = call(
+        "entry.update",
+        json!({"entry_id":id,"name":"Other","expected_data":{"name":"Wrong"}}),
+        1,
+    );
+    assert_eq!(err_data["error"]["code"], "conflict");
+}
+
+#[test]
+fn revert_preserves_subsequent_privacy_changes_and_blocks_conflicts() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("test.db");
+    let call = |command: &str, params: serde_json::Value, exit| {
+        request(
+            &db,
+            &json!({"schema_version":3,"command":command,"params":params}).to_string(),
+            exit,
+        )
+    };
+    call("library.create", json!({}), 0);
+    let id = call(
+        "entry.create",
+        json!({"kind":"project","name":"Initial"}),
+        0,
+    )["result"]["entry_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call("entry.update", json!({"entry_id":id,"name":"Renamed"}), 0);
+    let title_rev = call("library.revisions", json!({"target_id":id}), 0)["result"]["items"][0]
+        ["id"]
+        .clone();
+    // Subsequent unrelated privacy exclusion.
+    call(
+        "entry.update",
+        json!({"entry_id":id,"exclude_from_portfolio":true}),
+        0,
+    );
+    let preview = call("library.revert", json!({"id":title_rev}), 0)["result"].clone();
+    assert_eq!(preview["has_conflicts"], false);
+    let diffs = preview["diffs"].as_array().unwrap();
+    assert_eq!(diffs.len(), 1);
+    assert_eq!(diffs[0]["field"], "data.name");
+    // Applying with a stale token fails.
+    let stale = call(
+        "library.revert",
+        json!({"id":title_rev,"confirm":true,"preview_id":"stale"}),
+        1,
+    );
+    assert_eq!(stale["error"]["code"], "conflict");
+    // Valid revert restores name while leaving exclude_from_portfolio untouched.
+    call(
+        "library.revert",
+        json!({"id":title_rev,"confirm":true,"preview_id":preview["preview_id"]}),
+        0,
+    );
+    let after = call("entry.get", json!({"entry_id":id}), 0)["result"].clone();
+    assert_eq!(after["data"]["name"], "Initial");
+    assert_eq!(after["data"]["exclude_from_portfolio"], true);
+    // Reverting again after a newer name change detects the conflict.
+    call("entry.update", json!({"entry_id":id,"name":"Third"}), 0);
+    let conflict_preview = call("library.revert", json!({"id":title_rev}), 0)["result"].clone();
+    assert_eq!(conflict_preview["has_conflicts"], true);
+    let blocked = call(
+        "library.revert",
+        json!({"id":title_rev,"confirm":true,"preview_id":conflict_preview["preview_id"]}),
+        1,
+    );
+    assert_eq!(blocked["error"]["code"], "conflict");
+}

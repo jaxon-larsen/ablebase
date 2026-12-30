@@ -329,11 +329,13 @@ pub(crate) fn emit_paragraphs(paragraphs: &[Paragraph], s: &Style) -> String {
         PaperSize::UsLetter => "us-letter",
         PaperSize::A4 => "a4",
     };
+    let par_spacing = (s.leading * 1.35).max(4.);
+    let bullet_spacing = (s.leading * 1.15).max(3.);
     let mut out = format!(
         r##"#set page(paper: "{paper}",margin: {}pt)
-#set text(font: "{font}",size: {}pt,fill: rgb("#111111"),lang: "en")
-#set par(leading: {}pt, spacing: {}pt)
-#set list(marker: [{}], indent: {}pt,body-indent: 0.45em,tight: false,spacing: 0.72em)
+#set text(font: "{font}",size: {}pt,fill: rgb("#1F2326"),lang: "en")
+#set par(leading: {}pt, spacing: {par_spacing}pt)
+#set list(marker: [{}], indent: {}pt,body-indent: 0.45em,tight: false,spacing: {bullet_spacing}pt)
 #let accent = rgb("{}")
 #let block-link(id, body) = link("block:" + id, body)
 #show link: it => {{
@@ -344,16 +346,29 @@ pub(crate) fn emit_paragraphs(paragraphs: &[Paragraph], s: &Style) -> String {
         s.margin,
         s.size,
         s.leading,
-        s.leading,
         escape_typst(&s.marker),
         s.indent,
         s.color
     );
     let name_size = format!("{}pt", s.name_size);
+    let name_weight = if s.serif && !s.centered && s.name_size >= 24. {
+        "regular"
+    } else {
+        "bold"
+    };
     let align = if s.centered { "center" } else { "left" };
     let gap = s.gap;
+    let entry_above = (s.gap * 0.65).round().clamp(5., 10.);
+    let heading_size = if s.uppercase { "0.98em" } else { "1.18em" };
+    let heading_track = if !s.uppercase {
+        "0em"
+    } else if s.size <= 9.5 {
+        "0.09em"
+    } else {
+        "0.055em"
+    };
     let rule = if s.rule {
-        "#v(2pt) #line(length: 100%,stroke: 0.5pt + accent)"
+        "#v(2.5pt) #line(length: 100%,stroke: 0.6pt + accent)"
     } else {
         ""
     };
@@ -362,15 +377,17 @@ pub(crate) fn emit_paragraphs(paragraphs: &[Paragraph], s: &Style) -> String {
         let content: String = p.runs.iter().map(run_content).collect();
         let line = match p.kind {
             ParagraphKind::Title => format!(
-                r#"#align({align})[#text(size: {name_size}, weight: "bold")[{content}]]
-#v(4pt, weak: false)"#
+                r#"#align({align})[#text(size: {name_size}, weight: "{name_weight}", fill: accent)[{content}]]
+#v(6pt, weak: false)"#
             ),
-            ParagraphKind::Contact => format!("#align({align})[{content}]"),
+            ParagraphKind::Contact => format!(
+                r##"#align({align})[#block(above: 0pt, below: 3pt)[#text(size: 0.88em, fill: rgb("#383A3C"))[{content}]]]"##
+            ),
             ParagraphKind::Heading => format!(
-                r#"#v({gap}pt,weak: true) #block(width: 100%,sticky: true,above: 0pt,below: 4pt)[#text(fill: accent, weight: "bold",size: 1.1em)[{content}]{rule}]"#
+                r#"#v({gap}pt,weak: true) #block(width: 100%,sticky: true,above: 0pt,below: 5pt)[#text(fill: accent, weight: "bold",size: {heading_size},tracking: {heading_track})[{content}]{rule}]"#
             ),
             ParagraphKind::Entry => format!(
-                "#block(width: 100%,sticky: true,above: 6pt,below: 3pt)[#strong[{content}]]"
+                "#block(width: 100%,sticky: true,above: {entry_above}pt,below: 3.5pt)[#strong[{content}]]"
             ),
             ParagraphKind::Bullet => {
                 let mut items = format!("[{content}]");
@@ -378,7 +395,7 @@ pub(crate) fn emit_paragraphs(paragraphs: &[Paragraph], s: &Style) -> String {
                     let text: String = next.runs.iter().map(run_content).collect();
                     let _ = write!(items, ", [{text}]");
                 }
-                format!("#list({items})")
+                format!("#block(above: 1.5pt, below: 1.5pt)[#list({items})]")
             }
             ParagraphKind::Body => content,
         };

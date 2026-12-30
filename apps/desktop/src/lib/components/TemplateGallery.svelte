@@ -4,14 +4,19 @@
     templates,
     selected,
     choose,
-  }: { templates: Template[]; selected: string; choose: (id: string) => void } =
-    $props();
+    sampleFor,
+  }: {
+    sampleFor?: (design: Template) => Promise<string | null>;
+    templates: Template[];
+    selected: string;
+    choose: (id: string) => void;
+  } = $props();
   let gallery: HTMLDivElement;
   let width = $state(0);
   let samples = $state<Record<string, string | null>>({});
   let errors = $state<Record<string, string>>({});
   function loadWhenVisible(node: HTMLButtonElement, design: Template) {
-    if (!design.sections.length) return;
+    if (!sampleFor && !design.sections.length) return;
     let active = true;
     const observer = new IntersectionObserver(
       async ([entry]) => {
@@ -19,13 +24,15 @@
         observer.disconnect();
         const id = design.template_id;
         try {
-          const { svg } = await api("template.preview", { template_id: id });
+          const svg = sampleFor
+            ? await sampleFor(design)
+            : (await api("template.preview", { template_id: id })).svg;
           if (active) samples[id] = svg;
         } catch (e) {
           if (active) errors[id] = String(e);
         }
       },
-      { root: gallery },
+      { root: sampleFor ? null : gallery },
     );
     observer.observe(node);
     return {
@@ -51,6 +58,7 @@
 
 <div
   class="gallery"
+  class:compact={!!sampleFor}
   aria-label="Template samples"
   role="group"
   bind:this={gallery}
@@ -62,13 +70,19 @@
     <button
       type="button"
       class="layout"
-      aria-label={"Use " + design.name + " template"}
+      aria-label={sampleFor
+        ? "Preview " +
+          (design.built_in ? design.style.name : design.name) +
+          " style"
+        : "Use " + design.name + " template"}
       aria-pressed={id === selected}
       use:loadWhenVisible={design}
       onclick={() => choose(id)}
     >
       <span class="sheet">
-        {#if !design.sections.length}<span>Start from scratch</span>
+        {#if (!sampleFor && !design.sections.length) || sample === null}<span
+            >Blank sample</span
+          >
         {:else if errors[id]}<span title={errors[id]}>Sample unavailable</span>
         {:else if sample}<img
             alt=""
@@ -77,14 +91,13 @@
           />
         {:else}<span>Preparing sample…</span>{/if}
       </span>
-      <strong>{design.name}</strong>
-      <small>
-        {design.sections.length
-          ? design.style.name +
-            " · " +
-            (design.page_target ? design.page_target + " pg" : "Unlimited")
-          : "No sections"}
-      </small>
+      <strong
+        >{sampleFor && design.built_in
+          ? design.style.name
+          : design.name}</strong
+      >
+      {#if !sampleFor || !design.built_in}<small>{design.style.name}</small
+        >{/if}
     </button>
   {/each}
 </div>
@@ -98,6 +111,19 @@
     min-width: 0;
     scroll-snap-type: x proximity;
     padding: 4px 4px 0.55rem;
+  }
+  .gallery.compact {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.55rem;
+    overflow: visible;
+  }
+  .compact .sheet {
+    height: 90px;
+  }
+  .compact .layout {
+    padding: 0.28rem 0.28rem 0.45rem;
+    font-size: 0.93rem;
   }
   .layout {
     flex: 0 0 max(180px, calc((100% - 1.5rem) / 3));

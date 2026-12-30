@@ -33,29 +33,71 @@ fn visible(item: &Placement) -> bool {
     !item.hidden && (item.kind != "skill_group" || item.children.iter().any(|child| !child.hidden))
 }
 
+fn humanize(raw: &str) -> String {
+    let text = raw.replace(['_', '-'], " ");
+    let mut chars = text.trim().chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+fn format_field(key: &str, value: &str, style: &Style) -> Option<String> {
+    match key {
+        "gpa" => style.show_gpa.then(|| format!("GPA: {value}")),
+        "project_type" => style.show_project_type.then(|| value.to_owned()),
+        "organization" | "location" | "degree" | "graduation" | "issuer" | "code" | "semester"
+        | "venue" => Some(value.to_owned()),
+        "minor" => {
+            if value.to_ascii_lowercase().starts_with("minor") {
+                Some(value.to_owned())
+            } else {
+                Some(format!("Minor in {value}"))
+            }
+        }
+        "status" => Some(humanize(value)),
+        _ => Some(format!("{}: {value}", humanize(key))),
+    }
+}
+
 fn placement_block(item: &Placement, section: &str, parent: Option<&str>, style: &Style) -> Block {
+    const ORDERED: &[&str] = &[
+        "organization",
+        "location",
+        "degree",
+        "minor",
+        "gpa",
+        "graduation",
+        "issuer",
+        "code",
+        "semester",
+        "venue",
+        "project_type",
+        "status",
+    ];
     let primary = match item.kind.as_str() {
         "skill" => "name",
         "bullet" | "paragraph" => "text",
         _ => "title",
     };
     let mut parts = vec![item.fields[primary].clone()];
-    for key in ["organization", "location"] {
-        if let Some(value) = item.fields.get(key).filter(|v| !v.trim().is_empty()) {
-            parts.push(value.clone());
+    for key in ORDERED {
+        if *key != primary {
+            if let Some(value) = item.fields.get(*key).filter(|v| !v.trim().is_empty()) {
+                if let Some(formatted) = format_field(key, value, style) {
+                    parts.push(formatted);
+                }
+            }
         }
     }
     for (key, value) in &item.fields {
-        if !matches!(key.as_str(), "organization" | "location" | "dates")
-            && key != primary
+        if key != primary
+            && key != "dates"
+            && !ORDERED.contains(&key.as_str())
             && !value.trim().is_empty()
         {
-            match key.as_str() {
-                "gpa" if !style.show_gpa => continue,
-                "project_type" if !style.show_project_type => continue,
-                "gpa" => parts.push(format!("GPA: {value}")),
-                "project_type" => parts.push(value.clone()),
-                _ => parts.push(format!("{key}: {value}")),
+            if let Some(formatted) = format_field(key, value, style) {
+                parts.push(formatted);
             }
         }
     }
@@ -98,6 +140,7 @@ impl ResolvedDocument {
         if let Some(name) = document
             .profile
             .get("full_name")
+            .filter(|_| !document.hidden_contact.iter().any(|k| k == "full_name"))
             .filter(|s| !s.trim().is_empty())
         {
             blocks.push(Block {
@@ -110,14 +153,31 @@ impl ResolvedDocument {
                 links: BTreeMap::new(),
             });
         }
-        let contact = document
-            .profile
-            .iter()
-            .filter(|(k, v)| k.as_str() != "full_name" && !v.trim().is_empty())
-            .map(|(_, v)| v.as_str())
-            .collect::<Vec<_>>()
-            .join(" · ");
-        if !contact.is_empty() || !document.profile_links.is_empty() {
+        const CONTACT_ORDER: &[&str] = &["email", "phone", "location", "headline"];
+        let mut contact_parts = Vec::new();
+        for key in CONTACT_ORDER {
+            if let Some(value) = document
+                .profile
+                .get(*key)
+                .filter(|_| !document.hidden_contact.iter().any(|k| k == key))
+                .filter(|v| !v.trim().is_empty())
+            {
+                contact_parts.push(value.as_str());
+            }
+        }
+        for (key, value) in &document.profile {
+            if key != "full_name"
+                && !CONTACT_ORDER.contains(&key.as_str())
+                && !document.hidden_contact.contains(key)
+                && !value.trim().is_empty()
+            {
+                contact_parts.push(value.as_str());
+            }
+        }
+        let contact = contact_parts.join(" · ");
+        let mut links = document.profile_links.clone();
+        links.retain(|k, _| !document.hidden_contact.contains(&format!("links.{k}")));
+        if !contact.is_empty() || !links.is_empty() {
             blocks.push(Block {
                 id: "profile/contact".into(),
                 kind: "contact".into(),
@@ -125,7 +185,7 @@ impl ResolvedDocument {
                 parent_id: None,
                 source_id: None,
                 text: contact,
-                links: document.profile_links.clone(),
+                links,
             });
         }
         for section in document.sections.iter().filter(|s| !s.hidden) {
@@ -205,23 +265,36 @@ impl ResolvedDocument {
 
     fn paragraphs(&self) -> Vec<Paragraph> {
         let mut paragraphs = Vec::new();
+        let mut section_title = "";
         let mut blocks = self.document_map.iter().peekable();
         while let Some(block) = blocks.next() {
             let mut runs = block.runs();
             let kind = match block.kind.as_str() {
                 "header" => ParagraphKind::Title,
                 "contact" => ParagraphKind::Contact,
-                "section" => ParagraphKind::Heading,
+                "section" => {
+                    section_title = block.text.as_str();
+                    ParagraphKind::Heading
+                }
                 "role" | "entry" => ParagraphKind::Entry,
                 "bullet" => ParagraphKind::Bullet,
                 "skill_group" => {
-                    let mut separator = ": ";
+                    let redundant = block.text.trim().eq_ignore_ascii_case(section_title.trim());
+                    let mut separator = if redundant {
+                        runs.clear();
+                        ""
+                    } else {
+                        ": "
+                    };
+                    let item_sep = if redundant { " · " } else { ", " };
                     while let Some(skill) =
                         blocks.next_if(|b| b.parent_id.as_ref() == Some(&block.id))
                     {
-                        runs.push(TextRun::new(separator, None));
+                        if !separator.is_empty() {
+                            runs.push(TextRun::new(separator, None));
+                        }
                         runs.extend(skill.runs());
-                        separator = ", ";
+                        separator = item_sep;
                     }
                     ParagraphKind::Body
                 }
@@ -290,4 +363,121 @@ pub struct Preview {
     pub edit_regions: Vec<Vec<typst::EditRegion>>,
     pub page_count: usize,
     pub overflow_pages: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ablebase_core::document::Section;
+
+    #[test]
+    fn formats_education_and_contact_and_suppresses_redundant_skill_group_label() {
+        let mut doc = Document {
+            contact_baseline: None,
+            version: 1,
+            page_target: 1,
+            strict_fit: false,
+            style: Style::default(),
+            profile: BTreeMap::new(),
+            profile_links: BTreeMap::new(),
+            hidden_contact: Vec::new(),
+            posting: None,
+            confirmed_skills: None,
+            required_skills: Vec::new(),
+            sections: Vec::new(),
+            acknowledgments: Vec::new(),
+        };
+        doc.profile.insert("full_name".into(), "Alex Rivera".into());
+        doc.profile
+            .insert("headline".into(), "Data Engineer".into());
+        doc.profile.insert("location".into(), "Portland, OR".into());
+        doc.profile.insert("phone".into(), "555-0100".into());
+        doc.profile
+            .insert("email".into(), "alex@example.org".into());
+        doc.sections = vec![
+            Section {
+                id: "edu".into(),
+                title: "Education".into(),
+                placements: vec![Placement {
+                    id: "ed1".into(),
+                    kind: "entry".into(),
+                    fields: [
+                        ("title".into(), "Cascade State University".into()),
+                        ("location".into(), "Eugene, OR".into()),
+                        ("degree".into(), "B.S. Computer Science".into()),
+                        ("minor".into(), "Data Analytics".into()),
+                        ("gpa".into(), "3.7".into()),
+                        ("graduation".into(), "Expected May 2027".into()),
+                        ("status".into(), "in-progress".into()),
+                    ]
+                    .into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            Section {
+                id: "skills".into(),
+                title: "Skills".into(),
+                placements: vec![
+                    Placement {
+                        id: "g1".into(),
+                        kind: "skill_group".into(),
+                        fields: [("title".into(), "Skills".into())].into(),
+                        children: vec![
+                            Placement {
+                                id: "s1".into(),
+                                kind: "skill".into(),
+                                fields: [("name".into(), "Python".into())].into(),
+                                ..Default::default()
+                            },
+                            Placement {
+                                id: "s2".into(),
+                                kind: "skill".into(),
+                                fields: [("name".into(), "SQL".into())].into(),
+                                ..Default::default()
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    Placement {
+                        id: "g2".into(),
+                        kind: "skill_group".into(),
+                        fields: [("title".into(), "Languages".into())].into(),
+                        children: vec![Placement {
+                            id: "s3".into(),
+                            kind: "skill".into(),
+                            fields: [("name".into(), "Rust".into())].into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+        ];
+
+        let resolved = ResolvedDocument::resolve(&doc).unwrap();
+        let contact = resolved
+            .document_map
+            .iter()
+            .find(|b| b.kind == "contact")
+            .unwrap();
+        assert_eq!(
+            contact.text,
+            "alex@example.org · 555-0100 · Portland, OR · Data Engineer"
+        );
+        let edu = resolved
+            .document_map
+            .iter()
+            .find(|b| b.id == "ed1")
+            .unwrap();
+        assert_eq!(
+            edu.text,
+            "Cascade State University · Eugene, OR · B.S. Computer Science · Minor in Data Analytics · GPA: 3.7 · Expected May 2027 · In progress"
+        );
+        let paragraphs = resolved.paragraphs();
+        let text_of = |p: &Paragraph| p.runs.iter().map(|r| r.text.as_str()).collect::<String>();
+        assert!(paragraphs.iter().any(|p| text_of(p) == "Python · SQL"));
+        assert!(paragraphs.iter().any(|p| text_of(p) == "Languages: Rust"));
+    }
 }

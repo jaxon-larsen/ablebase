@@ -163,15 +163,13 @@ fn verify(db: &Db) -> Result<()> {
         if r.id.trim().is_empty() || r.data["id"] != r.id || !r.data.is_object() {
             return Err(invalid("invalid entry identity"));
         }
+        r.validate_publication()?;
         for f in r
             .fields
             .as_array()
             .ok_or_else(|| invalid("invalid fields"))?
         {
             crate::builder::required(f, "label")?;
-            if !f["value"].is_string() {
-                return Err(invalid("invalid field value"));
-            }
             if f["role"] == "skills" {
                 for id in f["value"].as_str().unwrap().split(',') {
                     db.get_skill(id.trim())?;
@@ -331,6 +329,7 @@ pub(crate) fn convert(snapshot: &Path) -> Result<(Db, Value)> {
 }
 
 mod restore;
+pub(crate) use restore::recovery_backup;
 pub use restore::Restore;
 
 fn private_dir(parent: &Path) -> Result<tempfile::TempDir> {

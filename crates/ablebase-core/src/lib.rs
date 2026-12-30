@@ -16,6 +16,7 @@ pub mod library;
 pub mod links;
 pub mod matching;
 pub mod models;
+pub mod publication;
 pub mod revision;
 pub mod scoring;
 pub mod self_update;

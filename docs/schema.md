@@ -12,6 +12,10 @@ The [new tables](../crates/ablebase-core/migrations/010_documents.sql) store tem
 
 A generated document owns its posting, explicit confirmation, required skills and section limits. Matching and scoring never create a job. Saving a design copies the style, section definitions and whole-page target. Restoring a custom template validates these fields before committing the replacement.
 
+The optional document flag `strict_fit` requires a positive PDF target. False is omitted, so existing drafts stay unrestricted. The flag follows the document through duplication, history and backup. Saving a template carries style, section rules and target without the draft's export requirement. Older readers that reject unknown fields need upgrading before opening a protected draft or its history.
+
+The document may contain `hidden_contact`, an array of field keys and `links.<label>` keys omitted from rendered pages, PDF and Word. Missing or empty means show all. The values remain in saved snapshots and backups. This adds no SQLite columns. Older clients that reject unknown document fields may fail to open a draft or history snapshot containing this property. Keep Desktop and CLI on matching versions.
+
 The optional `contact_baseline` captures the profile fields and links copied at generation. Earlier drafts without this baseline cannot identify later contact changes. Acknowledgments are scoped to a draft, placement, source, variant, reason, field and compared values. A duplicate starts with independent history and no acknowledgments. A library deletion snapshot includes the affected bullet variants and their original IDs. Reverting a deletion restores them with the parent evidence, including custom entries. Older snapshots without variant data cannot recover those alternatives.
 
 [Undo and redo](../crates/ablebase-core/src/history.rs) move one saved document and label between stacks, advancing the revision even when the restored wording matches a prior revision. A draft undo after a shared save leaves the shared evidence and its library revision intact. Use `resume.exports` to inspect receipts for earlier revisions.
@@ -27,5 +31,9 @@ SQLite schema 10, the API 3 request envelope and the ZIP 3 manifest have indepen
 ## Identity and visibility
 
 Use the IDs returned by [entry commands](cli.md#library-evidence-in-api-3). Entries contain typed data, optional extra fields, tags and separate bullet records. Links connect entries. A bullet keeps its own identity across reordering. A résumé may place the same source several times with separate placement IDs. A receipt refers to a specific revision and does not contain the exported file.
+
+The ordered field list supports legacy label/value records and [labeled links and text](cli.md#library-evidence-in-api-3). New fields store content separately from the legacy printable value. Their IDs distinguish repeated labels. An omitted destination keeps new content in the Library. A converted typed link may carry its old key in `origin`. Portfolio links use the profile links or entry web map. Public text uses an ordered `fields` list of label/value pairs. Only the designated content leaves the Library.
+
+SQLite 10 and ZIP 3 already store the full JSON array. Use a matching Desktop and CLI pair for new fields. Older clients cannot render their destinations or restore archives containing these fields. Custom entries use the storage preset `custom` and keep their user-defined type inside the data.
 
 `exclude` controls automatic generation. `exclude_from_portfolio` controls the portfolio view. Hiding a placement changes that draft alone.

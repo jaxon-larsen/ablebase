@@ -346,6 +346,19 @@ pub(crate) fn attach(
     let review = inspect(sources, r, view, pages, check_links)?;
     result["warning_count"] = json!(review.warnings.len());
     result["warnings"] = json!(review.warnings);
+    // Display names can change without changing warning identity or source IDs.
+    for (issue, warning) in review.warnings.iter().enumerate() {
+        if warning.code == "omitted_required_skill" {
+            if let Some(name) = warning
+                .source_id
+                .as_ref()
+                .and_then(|id| sources.get().ok()?.items.get(id))
+                .and_then(|skill| skill.fields.get("name"))
+            {
+                result["warnings"][issue]["source_name"] = json!(name);
+            }
+        }
+    }
     result["differences"] = json!(review.differences);
     Ok(())
 }
@@ -366,6 +379,29 @@ pub(crate) fn review(path: &Path, id: &str, check_links: bool) -> Result<Value> 
         &mut result,
     )?;
     Ok(result)
+}
+
+pub(crate) fn verify_use_library(
+    sources: &mut Sources,
+    r: &Resume,
+    placement_id: &str,
+    field: &str,
+    expected_issue_id: &str,
+) -> Result<()> {
+    let view = ResolvedDocument::resolve(&r.document)?;
+    let review = inspect(sources, r, &view, 0, false)?;
+    let matched = review.differences.iter().chain(&review.warnings).any(|i| {
+        i.placement_id.as_deref() == Some(placement_id)
+            && i.field == field
+            && i.allowed_actions.contains(&"use_library")
+            && i.id == expected_issue_id
+    });
+    if !matched {
+        return Err(Error::Conflict(
+            "Library content changed since comparison. Refresh review before applying.".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn acknowledge(path: &Path, id: &str, expected: u64, ids: Vec<String>) -> Result<Value> {

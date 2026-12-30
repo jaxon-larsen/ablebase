@@ -118,6 +118,19 @@ fn read(path: &Path) -> Result<(LibraryBundle, Value, Value)> {
     Ok((bundle, report, json!(archive_hash)))
 }
 
+pub(crate) fn recovery_backup(destination: &Path, current: &LibraryBundle) -> Result<PathBuf> {
+    let dir = private_dir(
+        destination
+            .parent()
+            .ok_or_else(|| invalid("missing parent"))?,
+    )?;
+    let backup = dir.path().join("before.zip");
+    interchange::write_zip(current, &backup)?;
+    read(&backup)?;
+    let _ = dir.keep();
+    Ok(backup)
+}
+
 impl Restore {
     pub fn run(self, destination: &Path) -> Result<Value> {
         let destination = absolute(destination)?;
@@ -138,16 +151,7 @@ impl Restore {
             report["replaces_documents"] =
                 json!(self.mode == ImportMode::Replace && bundle.format_version == FORMAT_VERSION);
             if self.confirm && self.mode == ImportMode::Replace {
-                let dir = private_dir(
-                    destination
-                        .parent()
-                        .ok_or_else(|| invalid("missing parent"))?,
-                )?;
-                let backup = dir.path().join("before.zip");
-                interchange::write_zip(&current, &backup)?;
-                read(&backup)?;
-                let _ = dir.keep();
-                report["backup"] = json!(backup);
+                report["backup"] = json!(recovery_backup(&destination, &current)?);
             }
             let n = db.import_library_bundle_inner(&bundle, self.mode, true)?;
             verify(&db)?;

@@ -5,23 +5,31 @@
 ## How a draft becomes a document
 
 1. Core owns [SQLite](schema.md), typed evidence, revisions, [templates](../crates/ablebase-core/src/template.rs) and [documents](../crates/ablebase-core/src/document.rs).
-2. Build creates an empty outline or [generates a snapshot](../crates/ablebase-build/src/generate.rs). A posting goes through [matching and scoring](scoring.md) with explicit confirmation. Optimize [ranks and fits](packer.md) eligible evidence using a measurement callback. Each build gets a new ID.
+2. Build creates an empty outline or [generates a snapshot](../crates/ablebase-build/src/generate.rs). A posting goes through [matching and scoring](scoring.md) with explicit confirmation. Optimize [ranks and fits](packer.md) eligible evidence using a measurement callback. [Assembly](../crates/ablebase-build/src/generate/assembly.rs) reuses generation, document edits and PDF preview to review a draft in memory. It rebuilds the proposal in an immediate transaction, checks the inputs and measured result against the reviewed version and writes only on confirmation. Each saved build gets a new ID.
 3. [Edits](../crates/ablebase-build/src/manual.rs) target stable placement IDs. Documents own the copied content and retain optional source and variant IDs. A revision check guards mutations. [Review](../crates/ablebase-build/src/review.rs) compares sources with the saved version. An explicit, previewed shared change creates a separate library revision.
 4. Render [resolves the document](../crates/ablebase-render/src/resolved.rs) into ordered paragraphs, attribution and printed IDs. Preview, PDF and Word share this representation. Template cards use the same renderer with fictional placements. The preview maps Typst link rectangles to placement IDs. The PDF excludes those editing links. Export computes a receipt over the published bytes. Desktop can open the most recent Word export by receipt ID after checking its path and digest against the live export.
 
 ## Portfolio and application workflows
 
-`portfolio.export` writes a separate JSON view of library evidence. Portfolio visibility is independent of résumé exclusion. Keep private backups separate from published content. External tools own application records, submission status and the mapping between applications, draft IDs, revisions and files. Keep exported files alongside the receipts if exact reproduction matters.
+`portfolio.export` writes a separate JSON view of library evidence. Desktop previews the filtered graph from the [site exporter](../crates/ablebase-core/src/site_export.rs). The exporter reads a consistent snapshot and checks the preview ID against the graph it will write atomically. The visibility summary stays outside that graph. Portfolio visibility is independent of résumé exclusion. Keep private backups separate from published content. External tools own application records, submission status and the mapping between applications, draft IDs, revisions and files. Keep exported files alongside the receipts if exact reproduction matters.
 
 ## Configuration and host discovery
 
-The host remembers the last successful Desktop selection and the [ranking tier](scoring.md#available-ranking-tiers). Models stay on this machine. A fresh installation can create a library with **New…** or `library create`.
+The host remembers the last successful Desktop selection and the [ranking tier](scoring.md#available-ranking-tiers). Models stay on this machine. A fresh installation can create a library with **Create library** or `library create`. Desktop follows the system theme until a light or dark theme is chosen. The selection is stored in the local WebView profile. The Library and Résumés views keep separate searches, sort orders and positions in memory per database for the session.
+
+The [saved browser](../apps/desktop/src/routes/build/+page.svelte) reads `resume.list`. Opening a row loads the saved document. **New résumé** opens [setup](../apps/desktop/src/routes/build/new/+page.svelte). Both the browser and the editor use the [download handler](../apps/desktop/src/lib/download.svelte.ts), which calls `resume.export` only after a destination is chosen.
+
+The [editor](../apps/desktop/src/lib/components/Editor.svelte) targets placement IDs from the renderer or [outline](../apps/desktop/src/lib/components/DocumentOutline.svelte). The picker submits explicit placement operations. [Shared saves](../crates/ablebase-build/src/evidence/save.rs) apply a related pending document edit to a temporary copy and validate Library writes in a scratch database. Confirmation rechecks the preview in the draft transaction and commits both histories together. [Contact sharing](../crates/ablebase-build/src/evidence/save/profile.rs) copies only selected fields and links. Draft undo leaves the Library intact.
+
+The [layout tools](../apps/desktop/src/lib/components/LayoutTools.svelte) preview the actual document through `resume.edit` dry runs. [Formatting suggestions](../crates/ablebase-build/src/manual/fit.rs) use the PDF measurement path. Both download menus check protected drafts before asking for a file path. The [exporter](../crates/ablebase-build/src/manual.rs) enforces the saved requirement again using the generated PDF before any file or receipt write.
+
+The [Library form](../apps/desktop/src/lib/entryForm.ts) sends changed facts and explicit bullet and association operations. The [evidence writer](../crates/ablebase-build/src/evidence.rs) commits the whole request in one immediate transaction. [Field publication](../crates/ablebase-core/src/publication.rs) validates destinations, identities and output labels. Draft creation and source review use the same snapshot projection. Public portfolio data goes through the site exporter.
 
 ### Active DB Resolution Order
 
 Desktop and CLI use the first applicable source.
 
-1. Explicit override: `--db <path>` (CLI) or **Open…** / **New…** (Desktop)
+1. Explicit override: `--db <path>` (CLI) or **Open library…** / **New library…** in the Desktop library menu
 2. `ABLEBASE_DB` environment variable
 3. Host pointer `%LOCALAPPDATA%\ablebase\state.json` (`last_db_path`, used only when that database file still exists)
 4. Platform app-data default (`%APPDATA%\ablebase\library.db` on Windows)

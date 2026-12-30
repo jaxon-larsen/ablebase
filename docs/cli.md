@@ -30,7 +30,7 @@ Omit `template_id` to use the library default. Omit `sections` for the template 
 
 Each edit batch saves once and returns the updated document with assigned IDs. Use the latest revision for the next batch. Supply `dry_run: true` in the params for a preview without saving. A stale revision or invalid edit leaves the whole batch unsaved.
 
-- `set_profile` and `update_placement` merge supplied string fields and replace the links map when supplied. Use `placement_id` to target an item and `hidden` to hide or restore it and its children. All field values are printable. Keep private information out of these fields.
+- `set_profile` and `update_placement` merge supplied string fields and replace the links map when supplied. Use `placement_id` to target an item and `hidden` to hide or restore it and its children. An optional `hidden_contact` array on `set_profile` replaces the hidden keys, for example `["phone","links.Work"]`. Omit it to preserve existing visibility or send `[]` to show all. Hidden values remain in the document. All field values are printable. Keep private information out of these fields.
 - `add_section` takes a title and optional ID. `add_placement` takes a section ID and a placement. A role or entry requires a title and accepts bullet children with text. A skill group (`skill_group`) requires a title and accepts skill children with a name. Standalone skills, bullets and paragraphs are also supported. Paragraphs require text. Use `add_child` with `parent_id` and `placement` to append a child.
 - Preview returns SVG, page counts, the ordered `document_map` and `printed` IDs. Export returns the same map and IDs with the saved revision, receipt ID, path and SHA-256. Use `docx` with a `.docx` path for Word. Only PDF reports pagination.
 
@@ -49,6 +49,13 @@ These requests write shared data. Replace `<role-id>` with the first response's 
 
 - `entry.list` takes an optional `kind`. Use `entry.get` or `entry.delete` with `entry_id`. A bullet lookup includes its variants. Updates patch supplied data and preserve other fields.
 - Supply `skills` on creation or update to link evidence. A name or alias with one match reuses that skill. An unmatched name creates one. Resolve ambiguity with `{"skill_id":"<id>"}`. The parent, skills and links commit together. Use `entry.link` and `entry.unlink` with `from_id` and `to_id` to change a relationship separately.
+- On a parent, optional `changes` groups bullet and relationship operations in the same transaction. `bullets` contains objects with `text` (required on create, optional on update), optional `exclude`, `exclude_from_portfolio` and `expected` (`text`, `exclude`, `exclude_from_portfolio` values loaded by the client), and an `id` only for an existing bullet of this parent. Omitted bullet properties stay unchanged; mismatched `expected` values return `conflict`. The response includes `bullet_ids` in input order. `delete_bullets`, `link` and `unlink` are arrays of bullet IDs, other entry IDs and other entry IDs respectively. Omitted or empty arrays leave existing associations alone. A failed operation rolls back the request.
+- `fields` replaces the complete ordered list. Pass `expected_fields` with the loaded array to reject concurrent overwrites, `expected_data` with loaded values for patched keys and `expected_description` with the original public description. Explicit `null` expects no description. Omitting an expectation skips that check. Preserve unedited objects, legacy `value` and `role` keys, labels and IDs. For a new object supply an ID unique within the entry, `kind` of `link` or `text`, `label`, `content` and optional `destination` of `library` (default), `resume`, `portfolio` or `both`. Labels must not have leading or trailing whitespace. Links require HTTP or HTTPS (case-insensitive) and distinct labels within each output map. See [publication limits](builder.md#edit-library-entries). Clear a legacy profile link with a null value at its key.
+- Desktop maps negative, zero and positive `sort_hint` to Prefer, Automatic and Deprioritize. A deliberate change writes −1, 0 or 1. Omit it to retain the exact stored number.
+
+```json
+{"schema_version":3,"command":"entry.create","params":{"kind":"experience","title":"Engineer","organization":"Northwind","skills":[{"name":"Python"}],"fields":[{"id":"team","kind":"text","label":"Team size","content":"6","destination":"resume"}],"changes":{"bullets":[{"text":"Built a reporting dashboard"},{"text":"Automated release checks"}]}}}
+```
 
 ### Generation in API 3
 
@@ -66,6 +73,20 @@ The last example deliberately confirms no skills. To select specific matches, su
 The `resume.match` response includes a `skills` map keyed by eligible library skill ID. Each value has `name`, `aliases`, `category`, `linked`, `possible_duplicates` (other IDs) and `general_score`. Shared normalized names or aliases are advisory. General scores allow sorting additional choices without expanding the confirmed set.
 
 Match and score are read-only. Build returns a new `resume_id`, revision 1 and a `report` with ranking, selection, warnings and omitted required skills. PDF builds measure the actual template and report page count, fill ratio and trimmed source IDs. Zero pages means unlimited. Strict fit requires a positive whole PDF target and saves nothing on overflow. Set `format` to `docx` to leave pagination to Word. Use `resume.preview` or `resume.export` with the returned ID to inspect or write the saved copy.
+
+### Review a draft before saving
+
+Use `resume.assemble` for the same selection workflow as Desktop. The first call reads the current Library and renders a proposal in memory. A manual proposal starts with available contact details. An automatic one uses the existing scoring and packing engine. A posting requires an explicit `confirmed_skills` array, which can be empty. Keep the initial inputs fixed when sending edits. A different posting, Library or set of generation rules needs a new proposal.
+
+```json
+{"schema_version":3,"command":"resume.assemble","params":{"mode":"automatic","label":"General","template_id":"professional","page_target":1}}
+{"schema_version":3,"command":"resume.assemble","params":{"mode":"manual","label":"Portfolio","page_target":0}}
+```
+
+- Supply `mode` and `label`. A template supplies style and a default page target. Omitting `sections` suggests headings from Library types, with experience before education. Only populated suggestions appear. Explicit section definitions preserve order, repeated and empty sections. An explicit empty array starts without sections. Direct `resume.create` and `resume.build` keep their original template defaults.
+- The reply includes `document`, `page_count`, `overflow_pages`, `svg`, `report`, `suggestions`, `candidates`, `basis_id` and `preview_id`. To refine the selection, repeat the initial inputs with the returned `basis_id` and the complete ordered `edits` array. Use `add_section` with an explicit ID before adding evidence to a new section. Give each `add_evidence` a unique `placement_id`. Reference the specific placement in `remove_placement` or `move_placement`. Section updates, moves and removals, `set_style` and `set_page_target` are supported. Edits run after initial packing and never trigger a second automatic selection.
+- Repeat the reviewed request with `confirm: true` and its latest `preview_id` to save revision 1. Stale evidence or a changed proposal requires another review. `strict_fit: true` allows an overlong preview and rejects saving it. Strict fit requires a positive PDF target.
+- For flags use `ablebase resume assemble --mode automatic --label General --page-target 1`, then repeat with `--confirm --preview-id <id>`. Use `--params-file` for edits. Each confirmed invocation creates a separate résumé.
 
 ### Templates and limits in API 3
 
@@ -95,21 +116,35 @@ For a new generated draft, replace the placeholders below with the returned IDs.
 | Operation in `resume.edit` | Parameters and behavior |
 | --- | --- |
 | `rename`, `set_style`, `set_page_target` | Supply `label`, a complete `style` or a whole `page_target`. Changing a limit leaves existing content in place. |
-| `update_section` | Supply `section_id` and the title, hidden flag, sources, tags, exclude_tags, order or limits to change. Omit a limit to preserve it or use null to clear it. |
+| `update_section` | Supply `section_id` and the title, hidden flag, `manual_only`, sources, tags, exclude_tags, order or limits to change. Set `manual_only: true` to skip automatic additions. Omit a limit to preserve it or use null to clear it. |
 | `move_section`, `remove_section` | Supply `section_id`. Moves use zero-based `index`. Preview a populated removal with `dry_run`, then supply `remove_placements: true` to apply. |
 | `duplicate_placement`, `remove_placement`, `move_placement` | Supply `placement_id`. Duplicates have independent child IDs. Moves take an `index` and optionally a destination `section_id` or `parent_id`. A sourced bullet can move under another placement of its original employer or entry. To attribute wording elsewhere, explicitly add a local bullet and remove the old placement. |
-| `add_evidence`, `set_selection` | Read `resume.evidence` with `resume_id` and optional `section_id` for candidates, reasons, variants and `selected_ids`. Add one `source_id` to a section or set its `source_ids` array. Explicit choices keep their placement IDs and wording and are protected during refit. An empty array clears that section's evidence selection. Choose a specific parent placement with `parent_id` for a repeated role. |
-| `use_library`, `select_variant` | Copy a current `field` into one placement, including `links.url` or a profile field on `profile`. Select alternative bullet wording with `placement_id` and `variant_id`. Null selects primary wording. |
+| `add_evidence`, `set_selection` | Read `resume.evidence` with `resume_id` and optional `section_id` for candidates, reasons, `confirmed`/`confirmation_reason`, variants and `selected_ids`. `manual_only: true` sections remain eligible for manual selection. Add one `source_id` to a section or set its `source_ids` array. Explicit choices keep their placement IDs and wording and are protected during refit. An empty array clears that section's evidence selection. Choose a specific parent placement with `parent_id` for a repeated role. For incremental changes send only named `remove_placement` and `add_evidence` edits, optionally assigning a unique `placement_id` to each addition. Skip empty batches. Bulk `set_selection` replaces sourced content including hidden occurrences and marks retained sources manual. Pass `preview_id` returned by `dry_run: true` when applying to reject intervening Library edits. |
+| `use_library`, `select_variant` | Copy a current `field` into one placement, including `links.url` or a profile field on `profile` (pass optional `expected_issue_id` from `resume.review` to reject changed Library wording). Select alternative bullet wording with `placement_id` and `variant_id`. Null selects primary wording. |
 
-**Preview.** Each page in `resume.preview` has a corresponding array in `edit_regions`. Rectangles carry the document map `id` and page-relative `x`, `y`, `width` and `height` from the top left, as fractions of the page. A wrapped line can have multiple rectangles.
+**Preview.** The saved `resume.preview` reply includes `can_undo` and `can_redo`. Each page has a corresponding array in `edit_regions`. Rectangles carry the document map `id` and page-relative `x`, `y`, `width` and `height` from the top left, as fractions of the page. A wrapped line can have multiple rectangles.
 
 **Draft design.** For `set_style`, take `document.style` from `resume.get` and send the complete object with your changes. `paper_size` accepts `us-letter` (default) or `a4`. `show_gpa` defaults to true and `show_project_type` to false. Both control display of the saved fields across preview, PDF and Word. `name` labels the design. Sizes, margins, spacing and indent use points. Save a template to reuse the design. Each draft keeps its own fields and visibility choices.
 
 **Review.** Preview, review and export return `warnings`, `warning_count` and separate `differences`. A deliberate wording change stays out of the warning count. Acknowledge only issues offering `acknowledge` in `allowed_actions`. One stale, foreign or ineligible ID rejects the entire batch. A new comparison reopens the issue. Overflow, missing required skills and failed link checks cannot be dismissed. Set `check_links: true` to request HTTP checks on visible links. Export uses saved wording even if a source has disappeared.
 
-**History and fitting.** Use `resume.undo` or `resume.redo` with `resume_id` and `expected_revision`. Both return a new revision and leave shared records unchanged. `resume.refill` adds eligible content and `resume.refit` proposes removals while protecting manual choices. Both take the same IDs and an optional `page_target`. They preview by default. Repeat with `apply: true` to save. Read `added` and `removed` as placement IDs. Use the saved response for newly assigned IDs.
+**History and fitting.** Use `resume.undo` or `resume.redo` with `resume_id` and `expected_revision`. Both return a new revision and leave shared records unchanged. `resume.refill` adds eligible content and `resume.refit` proposes removals while protecting manual choices. Both take the same IDs and an optional `page_target`. They preview by default and return `preview_id`. Repeat with `apply: true` (and optional `preview_id` to reject stale proposals) to save. Read `added` and `removed` as placement IDs. Use the saved response for newly assigned IDs. Pass optional `expected_revision` to `resume.export` to reject exporting a revision other than the one displayed.
 
 Use `resume.duplicate` with a new `label` and the original `resume_id` for an independent copy. Use `resume.exports` with `resume_id` for receipts. `resume.delete` requires the ID and expected revision and removes the draft, its history and receipts. Previously exported files stay on disk.
+
+### Layout and PDF limits
+
+`resume.build`, `resume.assemble` and `resume.create` accept `strict_fit: true` with a positive PDF page target. The choice stays with the saved document. Strict build and assembly confirmation reject overflow. Later edits can exceed the target. If the saved PDF exceeds a required target, `resume.export` returns `page_overflow` (exit 1) before replacing a file or recording a receipt. A Word export still works.
+
+For an existing draft use `set_page_target` with `page_target` and optional `strict_fit`. A positive target preserves the flag when omitted. Zero means unlimited and clears the flag. A request for zero with explicit strict fit is invalid. For assembly use the top-level flag.
+
+To preview a formatting change, end a `resume.edit` dry run with `fit_to_target`. The request can include pending style and page target edits.
+
+```jsonl
+{"schema_version":3,"command":"resume.edit","params":{"resume_id":"<id>","expected_revision":2,"dry_run":true,"edits":[{"op":"set_page_target","page_target":1,"strict_fit":true},{"op":"fit_to_target"}]}}
+```
+
+Inspect `fit.before`, `page_count`, `document.style` and `fit.status`. The status is `already_fits`, `fitted` or `overflow`. An impossible fit returns the original input style. To accept a suggestion, send the same revision and intended target edits with a final `set_style` containing the complete returned style. Omit `fit_to_target` and `dry_run`. One undo restores the prior document. Use `resume.refill` and `resume.refit` separately for content changes.
 
 ### Saving draft evidence in API 3
 
@@ -120,7 +155,19 @@ Choose `create` for a new source, `update` for selected fields on an existing so
 {"schema_version":3,"command":"resume.save_evidence","params":{"resume_id":"<id>","expected_revision":2,"placement_id":"<bullet-placement>","action":"alternative","fields":["text"],"preview_id":"<preview-id>","confirm":true}}
 ```
 
-Use field names in `fields`, supported link keys in `links` and inline skill choices in `skills`. For a new bullet, save its parent first or supply a library `parent_id`. A new generic entry needs its library `kind`. A stale preview fails without changing either side. Saving an alternative returns the original `source_id` and a new `variant_id`. Only the primary text participates in automatic selection.
+Use field names in `fields`, supported link keys in `links` and inline skill choices in `skills`. A new bullet uses its sourced parent. For a standalone bullet supply a Library `parent_id`. For an unsourced parent, select a compatible Library parent explicitly or create the local parent and selected bullets together. A new generic entry needs its library `kind`. A stale preview fails without changing either side. Saving an alternative returns the original `source_id` and a new `variant_id`. Only the primary text participates in automatic selection.
+
+For a role or entry, `links` can also name labeled HTTP or HTTPS links from the placement. Review `shared_links` and `link_destinations` alongside the typed `patch`. Shared link labels must be distinct after trimming and lowercasing, including for contact links. Updating an existing link (matched case-insensitively) retains its existing storage and destination. Newly shared links are always saved in `fields` with `destination: "resume"` (résumé-only), even when named `github` or `url`. Existing bullets also bind their current Library parent into `preview_id`. Private fields with the same label stay private.
+
+To save an unsaved edit with its Library change, include one `pending` operation. Use `add_placement`, `add_child`, `update_placement` without a visibility change or `set_profile`. Supply stable IDs for new placements and children. The edit must target the shared item or one of its selected local bullets. For example, given a section named by ID `jobs`, this preview shares one of two new bullets.
+
+```jsonl
+{"schema_version":3,"command":"resume.save_evidence","params":{"resume_id":"<id>","expected_revision":2,"action":"create","placement_id":"role-1","fields":["title","organization"],"child_ids":["public-1"],"pending":{"op":"add_placement","section_id":"jobs","placement":{"id":"role-1","kind":"role","fields":{"title":"Planner","organization":"Metro"},"children":[{"id":"public-1","kind":"bullet","fields":{"text":"Analyzed three routes."}},{"id":"local-1","kind":"bullet","fields":{"text":"Reviewed a budget."}}]}}}}
+```
+
+- Review `before`, `patch`, `parent`, `children`, `shared_links`, and any `reuse` or `skill_changes`. An optional `mapped_fields` object supplies explicit string values keyed by supported typed destinations such as start and end dates. Keep formatted or unmapped values local unless you can supply a valid destination. New entries and bullets default to portfolio inclusion.
+- Repeat the identical request with `confirm: true` and the returned `preview_id`. The transaction rechecks revision, pending document, target, selected children and relevant skill choices. On success inspect `revision`, `source_id`, `variant_id` and any `created_children`. Undo affects the résumé only. A conflict requires a fresh preview.
+- For contact sharing use `kind: "profile"`, `placement_id: "profile"`, explicit `fields` and/or `links` and optionally a pending `set_profile`. Choose `create` only if no profile exists. Supported keys are `full_name`, `headline`, `email`, `location` and `phone`. To update an existing profile summary instead, supply the paragraph placement ID and `fields: ["text"]`. Contact visibility stays local.
 
 ## Invocation
 
@@ -167,9 +214,13 @@ Replace the entire v2 envelope. There is no compatibility mode. Store the return
 
 ### Library settings and site export
 
-`library open` validates the selected current database and returns `db_path` and `schema_version`. The CLI uses the requested path for that invocation. Desktop remembers successful explicit opens and creations. `library revisions` returns `items` with optional `target_id` and `limit` filters. Supply a numeric `id` to `library revert` using `--params`. Reverting shared data leaves saved draft wording intact.
+`library open` validates the selected current database and returns `db_path` and `schema_version`. The CLI uses the requested path for that invocation. Desktop remembers successful explicit opens and creations. `library revisions` returns `items` with optional `target_id` and `limit` filters. Check `can_revert` for a supported action with a prior value. Call `library revert` with `id` first to preview field-level diffs, privacy flags, and conflicts (`preview_id`), then repeat with `confirm: true` and `preview_id` (plus optional `overwrite_conflicts: true` if newer edits overlap the reverted fields). Newer revisions record `new_value` so unrelated subsequent edits (such as a later privacy exclusion) stay untouched. Reverting an entry edit leaves saved drafts intact. Reversing a deletion fails with `conflict` if the record or one of its children already exists, even with `overwrite_conflicts`.
 
-`portfolio.export` writes library JSON filtered by portfolio visibility. Review profile, links and descriptions before publication. It contains no résumé file. Keep full backups private.
+For `replace_import`, the preview compares the current and incoming library, including résumé names, revisions and template and receipt counts. The preview ID covers the full backup state. Any intervening draft or Library change requires another preview. Applying the revert replaces saved documents and history and returns the path to a verified pre-revert ZIP in `backup`.
+
+Send `portfolio.export` with `{"preview":true}` and no path. For the CLI, put that object in `preview.json` and run `ablebase portfolio export --params-file preview.json`. The result includes the filtered public graph in `portfolio` and a `preview_id`. The separate `entries` index includes names of excluded built-in entries for review. Keep the response private. Only the graph goes into the file. `excluded_count` counts hidden built-in entries, `custom_count` counts unsupported entries and `omitted_bullets` includes bullets of omitted parents.
+
+Pass the returned ID with `ablebase portfolio export --path portfolio.json --preview-id <id>` to require the same public content and generation date. A mismatch returns `conflict` without touching the destination. Direct CLI export without an ID still writes the current graph. Neither form includes a résumé file.
 
 ### Host ML ranking tiers
 
