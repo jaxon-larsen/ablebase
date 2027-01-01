@@ -1,5 +1,12 @@
 import { primary, type Entry, type Placement } from "./api";
 
+export const eventDates: Record<string, string> = {
+  project: "Project date",
+  award: "Award date",
+  certification: "Issue date",
+  publication: "Publication date",
+};
+
 export const fold = (s: string) =>
   s.trim().normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
 

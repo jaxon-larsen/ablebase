@@ -2,14 +2,15 @@
   import "../app.css";
   import { onMount } from "svelte";
   import AppHeader from "$lib/components/AppHeader.svelte";
-  import { LibraryView, provideView } from "$lib/library.svelte";
+  import { LibraryView, provideView, provideInitialLibrary } from "$lib/library.svelte";
+  import { page } from "$app/state";
   import {
     open as openDialog,
     save as saveDialog,
   } from "@tauri-apps/plugin-dialog";
   import { isTauri } from "@tauri-apps/api/core";
   import Upgrade from "$lib/Upgrade.svelte";
-  import { atPath, openDb, type Info } from "$lib/api";
+  import { atPath, openDb, type Info, type Library } from "$lib/api";
   import { guard, changes, canLeave, decide } from "$lib/changes.svelte";
   import { goto } from "$app/navigation";
   import {
@@ -21,7 +22,13 @@
 
   let { children } = $props();
 
-  let info = $state<Info>();
+  let info = $state.raw<Info & { library?: Library }>();
+  // Consume the validated snapshot once. Later visits read fresh CLI and shared edits.
+  provideInitialLibrary(() => {
+    const library = info?.library;
+    if (info) delete info.library;
+    return library;
+  });
   const views = new Map<string, LibraryView>();
   provideView(() => {
     const path = info?.db_path ?? "";
@@ -36,6 +43,7 @@
     try {
       const opened = await openDb(path);
       changes.dirty = false;
+      info = undefined;
       await goto("/");
       info = opened;
       pending = undefined;
@@ -94,10 +102,14 @@
           return;
         }
       }
-      const opened = await openDb(path, create);
+      const opened = await openDb(path, create, select || page.url.pathname === "/");
       pending = undefined;
       changes.dirty = false;
-      if (select) await goto("/");
+      if (select) {
+        // Avoid mounting the destination with the previous library's view.
+        info = undefined;
+        await goto("/");
+      }
       info = opened;
     } catch (e) {
       error = String(e);
@@ -116,7 +128,10 @@
     <h2 id="question">{changes.prompt}</h2>
     <div class="row">
       <button onclick={() => decide(false)}>Cancel</button>
-      <button class="danger" onclick={() => decide(true)}>Continue</button>
+      <button
+        class={changes.confirmLabel ? "primary" : "danger"}
+        onclick={() => decide(true)}>{changes.confirmLabel || "Continue"}</button
+      >
     </div>
   </div>
 </dialog>

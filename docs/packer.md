@@ -1,5 +1,7 @@
 # Packing and page budgets
 
+**Fit page** and **Fit width** only change the scale of the Desktop preview. [Fit to target](builder.md#design-and-page-size) tries formatting changes on the saved selection. **Suggest cuts** previews removing eligible automatic choices. The page target applies to PDF. Word can paginate differently.
+
 ## Generation
 
 [API 3 generation](cli.md#generation-in-api-3) ranks eligible candidates with the shared greedy packer. [Optimize](../crates/ablebase-optimize/src/generation.rs) applies section rules before measuring. An item goes to the first eligible section with room. Hidden and manual-only sections receive no automatic content. A grouped skill counts as one entry. Unnumbered courses remain eligible when a course floor is set.

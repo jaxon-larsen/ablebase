@@ -12,7 +12,7 @@ Desktop restore reads Ablebase ZIPs. Scripts can create records using the [JSON 
 
 ## Job Coverage and Resume Review
 
-The [scoring engine](scoring.md#scoreresult) ranks evidence and reports matched and missing terms. **Review** separates warnings from quiet wording differences and supports opt-in link checks. Consider these additions.
+The [scoring engine](scoring.md#scoreresult) ranks evidence and reports matched and missing terms. **Compare with Library** separates warnings from quiet wording differences and supports opt-in link checks. Consider these additions.
 
 - **Map coverage to JD excerpts.** Link each job-description excerpt to the supporting bullet, skill, or credential in the draft (or available in the library), and let users jump to or pin evidence directly from the coverage view. [Teal Job Matcher](https://help.tealhq.com/en/articles/12060992-using-the-job-matcher) · [Huntr keyword matching](https://help.huntr.co/en/articles/11030569-keyword-extraction-matching)
 - **Explain draft inclusion decisions.** Surface practical reasons per item—such as a matching term, linked project, pinned status, or page-budget trim—alongside [packer](packer.md) output.
@@ -32,12 +32,11 @@ The [schema](schema.md) and desktop Library already cover skills, projects, cour
 
 ## Layout, Export, and Sharing
 
-The [builder](builder.md) already supports starter layouts, custom sections, section order and title changes, and PDF and editable Word exports.
+The [builder](builder.md) supports starter layouts, custom sections, reordering and PDF and editable Word exports. [Portfolio preview](builder.md#preview-a-portfolio) shows the public JSON before export.
 
 - **Evaluate locale-aware formatting.** Test date conventions, page sizes and section labels for different application markets. Preserve the original library values when formatting them for a draft.
 
 - **Add portable output formats.** Explore HTML for browser viewing, plain text or Markdown for application forms, and JSON Resume for structured interchange. [Reactive Resume export options](https://rxresu.me/)
-- **Preview the portfolio export.** Show the evidence and relationships that will appear in the local JSON file before saving it from Settings.
 
 ## Ideas for external companion tools
 

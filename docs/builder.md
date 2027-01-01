@@ -2,27 +2,66 @@
 
 Choose the library name beside Ablebase to open or create a library, access Settings, back up, restore or review shared changes. With no library open, choose **Create library** or **Open library**. Opening a pre-0.3.0 library launches the side-by-side upgrade flow, leaving the original intact. An unsuccessful open leaves your current library available.
 
+[Library entries](#edit-library-entries) · [Change history](#review-shared-changes) · [Portfolio](#preview-a-portfolio) · [New résumé](#start-a-draft) · [Editing](#what-happens-to-a-saved-draft) · [Downloads](#before-sharing)
+
 ## Browse the Library
 
-Choose a type to filter the list, or select a section heading to collapse it. Press `/` to search titles, organizations, aliases, keywords, tags, linked skills and bullet text. **More filters** includes tag, exclusion and unlinked-entry filters. The sort menu changes only the view. Sorting by résumé preference uses previously saved sort values without changing future drafts.
+Choose a type to filter the list, or select a section heading to collapse it. Press `/` to search titles, organizations, aliases, keywords, tags, linked skills and bullet text. **More filters** includes tag, exclusion and unlinked-entry filters. Search and counts include entries farther down the list. Scrolling loads more rows. You can also choose **Show more entries**. The sort menu changes only the view. Sorting by résumé preference uses previously saved sort values without changing future drafts.
 
 Choose **New entry** or select an entry title to open its form. Select a bullet to edit its wording or **Add bullet** to create one under that entry. Follow a linked skill to see its connections. Use **Back to** to return to the previous entry and filters.
 
 ## Edit Library entries
 
-- Choose the type before entering details. The type and a saved bullet’s parent are fixed. Paste several lines into a new bullet to review each one separately. Save once for the entry, bullets and connections. If a link fails, correct it and retry with the same form. **Reset** discards pending edits.
-- Under **Skills**, choose a name or alias, or select **Create** to queue a new skill. If several skills match, choose the intended record. Use **Related** for other connections and **Supporting evidence** on a skill. Remove a connection using its × button. Saving with an empty search preserves existing links.
-- **Add field** creates a labeled link or text value. A new field starts in **Library only**. Choose **Résumé**, **Portfolio** or **Both** where available. New résumé text includes its label, for example “Team size: 6”. Existing text retains its formatting. Use different labels for links going to the same destination. Older structured fields with a role keep their original behavior.
-- In **Résumé & portfolio**, choose **Automatic**, **Prefer** or **Deprioritize** to guide general ranking. Exclusion is separate. It keeps evidence out of automatic drafts. Existing drafts keep their wording. Tags filter sections and keywords help matching.
-- New entries and bullets are included in portfolio exports by default. A parent exclusion also hides its bullets. Public descriptions can appear in that export. Private notes stay in the Library. Custom types are absent from portfolio exports. Skill fields and profile text extras cannot be placed on résumés. Profile links can.
+Choose **New entry**. When you filter by an entry type, the form starts with that type. You can change it before filling in details. A profile is unique, so the Profile filter starts a new Experience entry. A saved entry keeps its type, and a saved bullet keeps its parent. **Start date** and **End date** describe a period of employment. Use **First used** on a skill for when you began using it and **Years of experience** for how long you used it. A single event uses a specific label such as **Issue date** or **Graduation date**.
 
-In **Settings → Recent shared changes**, choose **Review revert** to see what will change. Entry edits, bullet edits and deletions have separate history records. Reverting these leaves saved drafts alone. Ablebase blocks a second restore of an entry or bullet that already exists.
+Paste several lines into a new bullet to review them separately. **Save entry** saves the entry, bullets and connections together. If a link fails, correct it and retry in the same form. **Reset** discards pending edits.
 
-Reverting a **library replacement** also replaces saved résumés and their history. Check the current and restored drafts before applying. Ablebase saves a verified ZIP beside your library and shows its path after the revert. If anything changes after preview, review the replacement again.
+### Connect evidence and skills
+
+- **Skills** finds a skill by name or alias. Select the intended record if more than one matches. **Create** queues a new skill for the next save.
+- **Related entries** searches existing evidence by title, organization, bullet text and other Library terms. On a skill this field is called **Used in**. Use the arrow keys and Enter to select a result. Escape clears the search. Typing alone leaves connections unchanged.
+- Use the × beside a connection to remove it. Following a link in the Library browser takes you to the related entry.
+
+### Control job matching
+
+On a skill, open **Job matching**. These choices affect how Ablebase recognizes the skill in a posting.
+
+| Control | Example |
+| --- | --- |
+| **Other names for this skill** | Add K8s to Kubernetes so either spelling can match. |
+| **Require a nearby word** | For R, enter “statistics, statistical”. At least one of those words must occur within 40 characters of the match. Leave this blank to remove the restriction. |
+| **Match exact case** | Match Go with a capital G. The same rule applies to other names you entered. |
+
+**Tags** help organize entries and filter sections. **Job keywords** help with [matching and scoring](scoring.md#matching). In **Résumé preferences**, choose **Automatic**, **Prefer** or **Deprioritize** for general ranking. **Exclude from automatic drafts** keeps the entry out of automatic selection. Saved drafts keep their wording.
+
+### Choose what goes public
+
+| Content | Where it goes |
+| --- | --- |
+| **Private notes** | A reminder for you, such as “Verify the final count.” These stay in the Library and its private backups. |
+| **Portfolio description** | An optional public introduction for the entry. It can appear in portfolio JSON when the entry is visible. |
+| Bullets | Individual accomplishments you can choose for a résumé. Open the bullet’s options to change **Show this bullet in portfolio** independently of automatic selection. |
+| **Add field** | A labeled link or text value starts in **Library only**. Choose **Résumé**, **Portfolio** or **Both** where available. New résumé text includes its label, for example “Team size: 6”. Use distinct link labels for each destination. |
+
+New entries and bullets default to portfolio inclusion. Clear **Show this entry in portfolio** to hide the entire entry, including its description, fields and bullets. Turning it back on restores the individual choices. The portfolio JSON key `notes` contains the public description. Your private notes stay out of this export. You can keep a private note and a public description on the same entry.
+
+Portfolio export skips custom types. The profile includes email and omits phone. Skill fields and extra profile text cannot be placed on résumés. Profile links can. Older structured fields retain their original behavior.
+
+## Review shared changes
+
+Choose **Change history** from the Library, the library name menu or Settings. The page shows up to 50 recent changes. Open **Details** for the stored ID and source. For a saved résumé edit, use **Undo** in that résumé.
+
+1. Choose **Review revert** on an eligible change. Adding an entry has no previous value to restore.
+2. Compare each current value with its proposed replacement, especially privacy settings. If the same fields changed again, review the newer values before choosing **Overwrite newer changes**.
+3. Choose **Apply revert**. If the preview is stale, choose **Refresh preview** and check again.
+
+Entry edits, bullet edits and deletions have separate records. Reverting one leaves saved drafts alone. An entry or bullet that already exists cannot be restored a second time.
+
+**Reverting a library replacement also replaces saved résumés and their history.** Compare the current and restored drafts first. Ablebase saves a verified ZIP beside your library and shows its path after the revert.
 
 ## Preview a portfolio
 
-Choose **Portfolio preview** in the Library or **Preview and export** in Settings. The preview covers the entire Library, even when search or filters are active. Review the profile, including email, public descriptions, bullets, fields and relationships. **What’s left out** explains omissions. **View JSON** shows the exact data, including identifiers.
+Choose **Portfolio preview** in the Library or Settings. The preview covers the entire Library, even when search or filters are active. Review the profile, including email, public descriptions, bullets, fields and relationships. **What’s left out** explains omissions. **View JSON** shows the exact data, including identifiers.
 
 Choose **Export JSON** to save a local file. If the public data or generation date changes, **Refresh preview** and review it again. To change visibility, close the preview and edit the Library entry. Use **Back up library** for a private ZIP.
 
@@ -36,15 +75,40 @@ The same menu offers **Rename**, **Duplicate** and **Delete**. Duplicating opens
 
 ## Start a draft
 
-In **Résumés**, choose **New résumé**. Name the draft, choose a style and set the PDF page target. **Require PDF to fit** blocks creating an overlong draft and remembers the requirement for future PDF downloads. **Unlimited** turns that requirement off.
+Choose **New résumé** beside **New entry** in the Library toolbar or open it from **Résumés**. Name your draft and choose how to start.
 
-- **Build for me** proposes entries and bullets for a general résumé. Ablebase suggests sections from the Library, putting eligible work experience before education. It leaves out empty suggestions.
-- To tailor the proposal, paste a posting and choose **Review skills**. Check uncertain matches under **Needs your call**. Search **Add skills from your library** by name, category or alias. **Review selection** confirms exactly the checked skills, even if you cleared them all. Editing the posting requires another review.
-- **Choose entries myself** starts with saved contact details and no checked items. **Choose entries** opens Library entries grouped by type. Selecting a bullet also includes its parent when needed. Sections appear as you choose content. You can create an empty draft and add the first section and item in the editor.
+| Goal | Steps |
+| --- | --- |
+| General résumé | Choose **Build for me**, leave the posting empty and select **Start draft**. Eligible work experience comes before education. Empty suggested sections drop out. |
+| Tailor to a posting | Under **Build for me**, paste the posting and choose **Review skills**. Check **Needs your call** and **Add skills from your library**. **Start draft** uses exactly the skills you checked, even if you cleared them all. Editing the posting requires another review. |
+| Pick entries or start empty | Select **Choose entries myself**, then **Start draft**. Your contact details carry over. Use **Add from Library**, add an empty section or save a blank draft. |
 
-Search or filter the Library to refine the selection. Choose **Update preview** to see the revised PDF and page count. **Order** lets you move sections, entries and bullets. **Back to setup** lets you change the style or page target without refilling the draft. A template’s recommended sections and target are a separate choice under **Sections**. Review replacements before saving. Only **Create résumé** saves a new document.
+### Choose style, sections and length
 
-Open **Sections** before building to change source kinds, order, tags or optional limits. Turn on **Choose content manually** to prevent automatic additions to that section. An empty limit leaves the count open. A zero cap blocks automatic additions of that kind. A skill target reserves room for eligible skills. To restrict automatic selection, turn on **Only skills linked to evidence** in a section that accepts skills. Possible duplicates are suggestions to review. The builder keeps each skill separate. The [packing guide](packer.md) explains shortages.
+The style gallery changes appearance. To reuse more of the selected template, open **Start from a template**. Review its headings and page count. **Use this section order** copies the section definitions, including their rules. **Use this page target** applies the length separately.
+
+Open **Customize sections** to add, remove, repeat or move sections. Expand a heading to rename it. **Order within section** controls how entries are sorted inside it. **Choose content manually** prevents automatic additions there.
+
+Under **Selection rules**, open **Entry types** to choose what belongs in the section. Select **All custom types** or enter individual names in **Specific custom types**. Removing **Coursework** clears the minimum course number. Removing **Skills** clears the skill limits and linked-skill filter.
+
+Use tags and limits to narrow the selection. An empty limit leaves the count open. Zero blocks automatic additions of that kind. A skill target reserves room for eligible skills. **Only skills linked to evidence** narrows the eligible pool. The [packing guide](packer.md) explains shortages.
+
+Set a PDF page target or choose **Unlimited**. **Require PDF to fit** lets you review an overlong preview but blocks saving until it fits. The requirement carries over to PDF downloads. **Unlimited** turns it off.
+
+### Review and save the first draft
+
+Both paths open the same editor. **Unsaved draft** means the résumé exists only in this session. The outline lists sections in page order. On narrow windows switch between **Outline** and **Page preview**.
+
+1. Expand a section to see its entries and bullets. Use **Add section** to insert a heading. Drag a handle or focus it and use the up and down arrow keys to reorder sections and entries.
+2. **Add from Library** opens the picker for the whole résumé. Inside a section or entry, **Choose from Library** limits the choices to that destination. Selecting a bullet includes its parent when needed. Search and filter without losing choices.
+3. Check the added and removed counts, choose **Preview changes** and review the pages. **Apply selection** returns to the outline. **Cancel** discards pending choices after confirmation. With no changes, **Done** closes the picker.
+4. Use **Fit page** for a whole sheet or **Fit width** for larger text. Scroll inside the preview to read later pages. Zoom changes only the view.
+
+**Undo** and **Redo** work before the first save. Applying several picker changes counts as one step. **Back to setup** lets you change the style or page target while keeping the selection. A return from setup starts a new undo history. Changing the starting method, posting, confirmed skills or section rules can require a new proposal. Review the replacement prompt before proceeding.
+
+**Save draft** creates revision 1. Your expanded sections, page position and zoom carry over. Saved drafts gain **Download**, **Style**, **Layout** and Library comparison tools. Undo after saving applies to subsequent changes.
+
+To write before you have saved, select a line on the page or in the outline, choose **Contact details**, or open **Create here** inside a section. Confirm **Save draft and edit** to save and open that item. Canceling the prompt leaves the proposal unsaved. Editing shared evidence always requires a separate confirmation.
 
 ## What happens to a saved draft
 
@@ -54,7 +118,7 @@ Use **Create here** to write an entry or **Add bullet** under a role to add evid
 
 **Add from Library** opens the full picker. **Choose from Library** narrows it to a section, entry or skill group. Searches preserve your choices. Preview the removals and page count before applying them. Unchecking a copy removes that occurrence and its children from the résumé. Other copies keep their wording. Use **Hidden items** to restore hidden content.
 
-Choose **Edit** beside **Sections** to add or reorder sections. Drag a handle or focus it and use the up and down arrow keys. The row menu offers moving, duplicating, hiding and removing an item. Review affected children before removing a parent. **Undo** and **Redo** apply to this résumé. Each operation advances its revision. The résumé actions menu contains **Build details**, duplication, template saving and deletion.
+When at least two sections are visible, handles appear beside them in the outline. Choose **Add section** below the list to add another. Drag a handle or focus it and use the up and down arrow keys. You can also expand a section and use **More** to move it up or down. An item’s menu offers moving, duplicating, hiding and removing it. Review affected children before removing a parent. **Undo** and **Redo** apply to this résumé. Each operation advances its revision. The résumé actions menu contains **Build details**, duplication, template saving and deletion.
 
 Under **Content suggestions**, **Suggest additions** looks for evidence that fits. **Suggest cuts** proposes removing automatic selections. Check the proposed items and rendered pages before applying either.
 
@@ -82,7 +146,7 @@ For a sourced bullet, **Save as alternative** adds another wording and uses it h
 
 For contacts, **Update profile** starts with no fields selected. Choose exactly which values or links to share. Other changes stay on the résumé. A paragraph can replace an existing profile summary only when you explicitly select that mapping.
 
-A confirmed shared edit saves the résumé and Library together. Other drafts keep their copies. If the source changed, review the updated preview before retrying. **Back to edit** preserves your text. If another client changed the draft itself, copy pending wording before reloading. Résumé Undo leaves Library changes in place. Find Library revisions in **Settings**.
+A confirmed shared edit saves the résumé and Library together. Other drafts keep their copies. If the source changed, review the updated preview before retrying. **Back to edit** preserves your text. If another client changed the draft itself, copy pending wording before reloading. Résumé Undo leaves Library changes in place. Find Library revisions in [Change history](#review-shared-changes).
 
 ## Before sharing
 

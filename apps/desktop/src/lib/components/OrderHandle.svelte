@@ -24,6 +24,14 @@
       return;
     clear();
     if (Math.abs(e.clientY - start) < 5) return;
+    const panel = (e.currentTarget as HTMLElement).closest<HTMLElement>("[data-order-scroll]");
+    if (panel && panel.scrollHeight > panel.clientHeight) {
+      const box = panel.getBoundingClientRect();
+      if (e.clientY < box.top + 36) panel.scrollBy(0, -18);
+      else if (e.clientY > box.bottom - 36) panel.scrollBy(0, 18);
+    } else if (e.clientY > window.innerHeight - 44 || e.clientY < 98) {
+      window.scrollBy(0, e.clientY < 98 ? -18 : 18);
+    }
     const list = document.elementsFromPoint(e.clientX, e.clientY);
     const target = list.find(
       (el): el is HTMLElement =>
@@ -35,8 +43,6 @@
       indicator = target;
       indicator.dataset.drop = dest < index ? "above" : "below";
     }
-    if (e.clientY > window.innerHeight - 44 || e.clientY < 98)
-      window.scrollBy(0, e.clientY < 98 ? -18 : 18);
   }
   function drop() {
     const el = indicator;

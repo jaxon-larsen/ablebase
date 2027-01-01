@@ -108,7 +108,7 @@
           <div class="group">
             <a href="/settings#backup" onclick={closeMenu}>Back up library</a>
             <a href="/settings#restore" onclick={closeMenu}>Restore from ZIP</a>
-            <a href="/settings#history" onclick={closeMenu}>Change history</a>
+            <a href="/history" onclick={closeMenu}>Change history</a>
           </div>
           <div class="group">
             <a

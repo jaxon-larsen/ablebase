@@ -2,14 +2,23 @@
   import { primary, type Entry } from "$lib/api";
   import { fold, skillMatches } from "$lib/text";
   import { changes } from "$lib/changes.svelte";
+  import { searchTerms, type LibraryRow } from "$lib/library.svelte";
   import type { EntryForm } from "$lib/entryForm";
   let {
     draft = $bindable(),
     entries,
+    rows,
     selected,
-  }: { draft: EntryForm; entries: Entry[]; selected?: Entry } = $props();
+  }: {
+    draft: EntryForm;
+    entries: Entry[];
+    rows: LibraryRow[];
+    selected?: Entry;
+  } = $props();
+  let search: HTMLInputElement;
+  let results = $state<HTMLDivElement>();
   const term = $derived(fold(draft.skill));
-  const related = $derived(fold(draft.related));
+  const terms = $derived(searchTerms(draft.related));
   const names = (s: Entry) =>
     [
       primary(s),
@@ -27,19 +36,27 @@
       .map((id) => entries.find((e) => e.id === id))
       .filter((e): e is Entry => !!e),
   );
-  const evidence = $derived(
-    entries.filter(
-      (e) =>
-        e.preset !== "skill" &&
-        e.id !== selected?.id &&
-        !draft.linked.includes(e.id) &&
-        fold(
-          [primary(e), e.preset, e.data.organization, e.data.issuer, e.id].join(
-            " ",
-          ),
-        ).includes(related),
-    ),
-  );
+  const evidence = $derived.by(() => {
+    const excluded = new Set(draft.linked);
+    const counts = new Map<string, number>();
+    const candidates = rows
+      .filter(({ entry, searchable }) =>
+        entry.preset !== "skill" &&
+        entry.id !== selected?.id &&
+        !excluded.has(entry.id) &&
+        terms.every((t) => searchable.includes(t) || entry.id.toLowerCase().includes(t)),
+      )
+      .map(({ entry, title, subtitle, label, period }) => {
+        const caption = [label, subtitle, period].filter(Boolean).join(" · ");
+        const key = title + " · " + caption;
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+        return { entry, title, caption, key };
+      });
+    return candidates.map((item) => ({
+      ...item,
+      duplicate: (counts.get(item.key) ?? 0) > 1,
+    }));
+  });
   const support = $derived(linked.filter((e) => e.preset !== "skill"));
   function link(e: Entry) {
     if (!draft.linked.includes(e.id)) {
@@ -47,7 +64,10 @@
       changes.dirty = true;
     }
     if (e.preset === "skill") draft.skill = "";
-    else draft.related = "";
+    else {
+      draft.related = "";
+      search.focus();
+    }
   }
   function create() {
     if (!term || matches.length) return;
@@ -56,10 +76,22 @@
     draft.skill = "";
     changes.dirty = true;
   }
-  function pick(event: KeyboardEvent, query: string, results: Entry[]) {
-    if (event.key === "Enter") {
+  function navigate(event: KeyboardEvent) {
+    if (event.isComposing) return;
+    if (event.key === "Enter" && event.target === search) {
       event.preventDefault();
-      if (query && results.length === 1) link(results[0]);
+      if (terms.length && evidence.length === 1) link(evidence[0].entry);
+    } else if (event.key === "Escape" && draft.related) {
+      event.preventDefault();
+      draft.related = "";
+      search.focus();
+    } else if (results && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      event.preventDefault();
+      const buttons = Array.from(results.querySelectorAll("button"));
+      const current = buttons.findIndex((button) => button === event.target);
+      const next = event.key === "ArrowDown" ? current + 1
+        : current === -1 ? buttons.length - 1 : current - 1;
+      (buttons[next] ?? search).focus();
     }
   }
 </script>
@@ -84,7 +116,12 @@
         placeholder="Find or create a skill"
         autocomplete="off"
         bind:value={draft.skill}
-        onkeydown={(e) => pick(e, term, matches)}
+        onkeydown={(e) => {
+          if (e.key === "Enter" && !e.isComposing) {
+            e.preventDefault();
+            if (matches.length === 1) link(matches[0]);
+          }
+        }}
       /></label
     >
     {#if term}
@@ -131,46 +168,63 @@
     {/if}
   </div>
 {/if}
-<details open={draft.kind === "skill" || support.length > 0}>
-  <summary
-    >{draft.kind === "skill" ? "Supporting evidence" : "Related"}{support.length
-      ? " (" + support.length + ")"
-      : ""}</summary
-  >
-  <div class="stack">
-    {#if support.length}<div class="row">
-        {#each support as e}{@render association(e)}{/each}
-      </div>{/if}
-    <label
-      >Find related entries<input
-        bind:value={draft.related}
-        onkeydown={(e) => pick(e, related, evidence)}
-      /></label
-    >
-    {#if related}
-      <div class="results">
-        {#each evidence as e}
-          <button type="button" onclick={() => link(e)}
-            >{primary(e)} · {String(e.data.organization || e.preset)}<small
-              >{e.id}</small
-            ></button
-          >
-        {:else}<p class="muted">No matching entries</p>{/each}
-      </div>
-    {/if}
-  </div>
-</details>
+<div class="stack">
+  <label>
+    {draft.kind === "skill" ? "Used in" : "Related entries"}
+    <input
+      type="search"
+      aria-label={draft.kind === "skill" ? "Used in" : "Find related entries"}
+      placeholder="Find related entries"
+      autocomplete="off"
+      bind:this={search}
+      bind:value={draft.related}
+      oninput={(event) => event.stopPropagation()}
+      onkeydown={navigate}
+    />
+  </label>
+  {#if terms.length}
+    <div class="results" bind:this={results}>
+      {#each evidence as row (row.entry.id)}
+        <button type="button" onkeydown={navigate} onclick={() => link(row.entry)}>
+          {row.title}
+          <small>{row.caption}{row.duplicate ? " · " + row.entry.id.slice(-8) : ""}</small>
+        </button>
+      {:else}
+        <p role="status" class="muted">No matching entries</p>
+      {/each}
+    </div>
+  {/if}
+  {#if support.length}
+    <div class="row">
+      {#each support as e}{@render association(e)}{/each}
+    </div>
+  {/if}
+</div>
 
 <style>
   .results {
     display: grid;
-    max-height: 12rem;
+    grid-auto-rows: max-content;
+    grid-template-columns: minmax(0, 1fr);
+    max-height: min(16rem, 35dvh);
     overflow: auto;
-    gap: 0.25rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--panel);
     padding: 3px;
+    scroll-padding: 3px;
   }
   .results button {
+    border: none;
     text-align: left;
+    overflow-wrap: anywhere;
+  }
+  .results button:focus-visible {
+    background: var(--selected);
+    outline-offset: -2px;
+  }
+  .results p {
+    padding: 0.55rem 0.85rem;
   }
   small {
     display: block;

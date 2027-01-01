@@ -94,11 +94,12 @@
           {#if !custom}<label
               ><input
                 type="checkbox"
-                bind:checked={b.exclude_from_portfolio}
-              />Exclude from portfolio</label
+                checked={!b.exclude_from_portfolio}
+                onchange={(event) => (b.exclude_from_portfolio = !event.currentTarget.checked)}
+              />Show this bullet in portfolio</label
             >
             {#if parentHidden}<small class="muted"
-                >The parent entry is off portfolio.</small
+                >Hidden while the entry is off the portfolio.</small
               >{/if}
           {/if}
           {#if b.id && !direct}<button

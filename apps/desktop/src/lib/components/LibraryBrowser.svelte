@@ -3,20 +3,60 @@
   import BrowseToolbar from "./BrowseToolbar.svelte";
   import { onMount, tick } from "svelte";
   import { beforeNavigate } from "$app/navigation";
-  import { primary, type Library, type Entry, type Bullet } from "$lib/api";
-  import { indexLibrary, browseLibrary, getView } from "$lib/library.svelte";
+  import { primary, type Entry, type Bullet } from "$lib/api";
+  import { batchSize, type indexLibrary, browseLibrary, getView } from "$lib/library.svelte";
   import { changes } from "$lib/changes.svelte";
 
   let {
-    library,
+    index,
     edit,
   }: {
-    library: Library;
+    index: ReturnType<typeof indexLibrary>;
     edit: (entry?: Entry, bullet?: Bullet | "new") => void;
   } = $props();
   const view = getView()();
-  const index = $derived(indexLibrary(library));
   const result = $derived(browseLibrary(index, view));
+  // Search and counts use the complete index. Mount only the rows approached
+  // so far, retaining the same extent when returning to a saved scroll position.
+  const groups = $derived.by(() => {
+    let remaining = view.limit;
+    const visible = [];
+    for (const group of result.groups) {
+      if (view.folded.includes(group.key)) {
+        visible.push({ ...group, rows: [] });
+        continue;
+      }
+      if (remaining === 0) return { visible, more: true };
+      visible.push({ ...group, rows: group.rows.slice(0, remaining) });
+      remaining -= group.rows.length;
+      if (remaining < 0) break;
+    }
+    return { visible, more: remaining < 0 };
+  });
+  function loadMore() {
+    view.limit += batchSize;
+  }
+  function observeEnd(node: HTMLElement) {
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) loadMore();
+    }, { rootMargin: "800px" });
+    observer.observe(node);
+    return { destroy: () => observer.disconnect() };
+  }
+  function reveal(id: string) {
+    let offset = 0;
+    for (const group of result.groups) {
+      if (view.folded.includes(group.key)) continue;
+      const position = group.rows.findIndex((row) => row.entry.id === id);
+      if (position !== -1) {
+        if (view.limit <= offset + position) view.limit = offset + position + batchSize;
+        return true;
+      }
+      offset += group.rows.length;
+    }
+    return false;
+  }
+  let openLinks = $state<Record<string, boolean>>({});
   const filtered = $derived(
     view.query.trim() || view.type || view.tag || view.scope,
   );
@@ -52,6 +92,7 @@
     if (view.type && !index.kinds.some(([key]) => key === view.type))
       view.type = "";
     if (view.tag && !index.tags.includes(view.tag)) view.tag = "";
+    if (view.selected) reveal(view.selected.slice("record-".length));
     const frame = requestAnimationFrame(() => {
       if (view.scroll) window.scrollTo(0, view.scroll);
       if (view.selected)
@@ -61,6 +102,7 @@
   });
 
   function top() {
+    view.limit = batchSize;
     view.folded = [];
     view.selected = "";
     trail = [];
@@ -87,7 +129,10 @@
       }
     }
     const key = "record-" + id;
-    if (!document.getElementById(key)) view.clear();
+    if (!reveal(id)) {
+      view.clear();
+      reveal(id);
+    }
     await tick();
     const target = document.getElementById(key);
     target?.focus({ preventScroll: true });
@@ -121,6 +166,7 @@
   <button class="primary" disabled={changes.busy} onclick={() => edit()}
     >New entry</button
   >
+  <a href="/build/new" class="new-resume">New résumé</a>
 </BrowseToolbar>
 
 <div class="reading">
@@ -169,8 +215,7 @@
       >
     </details>
     <div class="utilities">
-      <a href="/build/new">Create résumé</a>
-      <a href="/settings#history">Change history</a>
+      <a href="/history">Change history</a>
       <PortfolioPreview compact />
     </div>
   </aside>
@@ -205,7 +250,7 @@
     {:else if !result.count}
       <h2>No matching entries</h2>
     {/if}
-    {#each result.groups as group (group.key)}
+    {#each groups.visible as group (group.key)}
       <section>
         {#if group.key}
           <h2>
@@ -290,6 +335,7 @@
                 {#if skill}
                   <details
                     class="links"
+                    ontoggle={(event) => (openLinks[entry.id] = event.currentTarget.open)}
                     open={result.terms.some((t) =>
                       connections.some((e) =>
                         primary(e).toLowerCase().includes(t),
@@ -301,7 +347,7 @@
                         ? "entry"
                         : "entries"}</summary
                     >
-                    {@render links()}
+                    {#if openLinks[entry.id]}{@render links()}{/if}
                   </details>
                 {:else}
                   <div class="skills">{@render links()}</div>
@@ -346,6 +392,9 @@
         {/if}
       </section>
     {/each}
+    {#if groups.more}
+      <button class="text" use:observeEnd onclick={loadMore}>Show more entries</button>
+    {/if}
   </div>
 </div>
 
@@ -422,8 +471,26 @@
   .utilities {
     display: grid;
   }
-  .utilities a:first-child {
-    color: var(--accent);
+  .new-resume {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 2.7rem;
+    border-radius: var(--radius);
+    padding-inline: 0.85rem;
+    border: 1px solid var(--stroke);
+    font-weight: 500;
+    color: var(--ink);
+    white-space: nowrap;
+  }
+  .new-resume:hover {
+    background: var(--paper-2);
+    text-decoration: none;
+  }
+  @media (max-width: 560px) {
+    .new-resume {
+      padding-inline: 0.45rem;
+    }
   }
   .feed {
     min-width: 0;

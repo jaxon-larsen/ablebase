@@ -4,7 +4,10 @@ Start with the [installation and demo](../README.md) or go straight to the guide
 
 | Task | Guide |
 | --- | --- |
-| Create a résumé, edit entries, and export to PDF or Word | [Résumé builder](builder.md) |
+| Add evidence, link entries or configure skill matching | [Library entries](builder.md#edit-library-entries) and [matching](scoring.md#matching) |
+| Create a résumé, choose sections and review the first save | [Start a draft](builder.md#start-a-draft) |
+| Edit wording, reorder sections and export PDF or Word | [Saved drafts](builder.md#what-happens-to-a-saved-draft) and [before sharing](builder.md#before-sharing) |
+| Revert a shared edit or check what will be public | [Change history](builder.md#review-shared-changes) and [portfolio preview](builder.md#preview-a-portfolio) |
 | Edit drafts, review differences and save shared evidence | [API 3 editing and review](cli.md#editing-and-review-in-api-3) |
 | Automate a draft edit and verify the result | [Bot walkthrough](bot-cli.md) |
 | Find a command, JSON parameter, or exit code | [CLI and JSON API](cli.md) |
@@ -19,9 +22,10 @@ Run `node scripts/check-docs.mjs` from the repository root to check local inline
 
 ## Decisions and plans
 
+- [Desktop simplification plan](desktop-simplification.md) records the unified workspace and remaining usability checks and records separate Library measurements.
 - [Product and engineering principles](principles.md) guide design decisions across Desktop and CLI.
-- [Functionality inventory](functionality-inventory.md) maps the current Desktop workflows, Library fields, automation coverage and verified gaps for the redesign.
-- [Desktop design specification](workflow-proposal.md) defines the target experience, what changes or goes away, and how inline résumé items can stay local or become Library evidence.
+- [Functionality inventory](functionality-inventory.md) records the 0.3.2 baseline used to design the 0.4 cutover. For current controls use the [builder guide](builder.md).
+- [Desktop design specification](workflow-proposal.md) records the decisions behind the cutover and later changes to creation, sharing and recovery.
 - [Desktop redesign migration plan](migration-plan.md) maps existing workflows, commands and edits to implementation phases, compatibility decisions, acceptance checks and rollback.
 - [Architecture cutover record](architecture-cutover.md) documents the completed 0.3 cutover decisions, historical measurements, and API command table checked by `scripts/check-docs.mjs`. For current behavior and future work, use the guides above and [builder review](builder-review.md).
 - [Release and CI improvement plan](release-ci-plan.md) records timing evidence, implemented workflow changes, and remaining release verification.

@@ -1,10 +1,16 @@
 # Desktop redesign migration plan
 
-**The 0.4.0 redesign implements phases 1–6 and the portfolio preview in phase 7.** See [release evidence](#release-evidence) for remaining checks. Use the [design specification](workflow-proposal.md) for intended behavior, the [functionality inventory](functionality-inventory.md) for the `a5f2fe8` baseline and the [principles](principles.md) for constraints.
+**The 0.4 redesign covered phases 1–6 and the portfolio preview in phase 7.** The phase notes preserve their original build numbers. The [release notes](../.github/release-notes.md) identify 0.4.1 as the first published redesign. See [release evidence](#release-evidence) for remaining checks. Use the [design specification](workflow-proposal.md) for intended behavior, the [functionality inventory](functionality-inventory.md) for the `a5f2fe8` baseline and the [principles](principles.md) for constraints.
 
 [Delivery phases](#delivery-phases) · [Shared contracts](#shared-contracts-and-migration-decisions) · [Editor test cases](#selection-and-save-cases) · [Automation](#automation-coverage) · [Rollback](#data-rehearsal-and-rollback) · [Release checks](#release-evidence)
 
 Start with the shared shell and a real, read-only Library slice. Move one workflow at a time behind the existing Desktop routes. Keep the working path available until the replacement passes its checks, then remove the superseded controls and tests for obsolete presentation. Keep tests for behavior. Do not ship two engines, import prototype data or replace the native bridge with browser storage.
+
+## After the cutover
+
+The [current Desktop guide](builder.md) covers the separate history page, direct related-entry search, portfolio choices and first-save behavior. Both starting paths and saved drafts now share one editor, outline and picker. See the [remaining usability checks](desktop-simplification.md). These UI changes leave saved libraries, drafts and backups on the existing formats.
+
+The [Windows smoke suite](releases.md#windows-desktop-smoke-test) exercises the save boundary against stored IDs. It also checks A4 sheet dimensions, the last page after saving, keyboard section order, focus and Undo. The opt-in Library benchmark runs separately.
 
 ## What changes where
 
@@ -62,7 +68,7 @@ The [Windows test](../apps/desktop/scripts/saved-resumes.mjs) exercised search, 
 
 ### 4. Creation and selection
 
-**Implemented for review on Windows, 0.3.2, working tree based on `a5f2fe8049923e408d602207bc1f6a3d1f46c267`.** The [creation screen](../apps/desktop/src/routes/build/new/+page.svelte) and [shared picker](../apps/desktop/src/lib/components/SelectionPicker.svelte) use [reviewed assembly](cli.md#review-a-draft-before-saving). Manual proposals start with contact details and unchecked Library entries grouped by type. Choosing items adds sections as needed. Fresh automatic proposals put eligible experience before education. Style changes preserve the reviewed selection. Applying template recommendations is explicit.
+**Implemented for review on Windows, 0.3.2, working tree based on `a5f2fe8049923e408d602207bc1f6a3d1f46c267`.** The [creation screen](../apps/desktop/src/routes/build/new/+page.svelte) and [shared picker](../apps/desktop/src/lib/components/SelectionPicker.svelte) use [reviewed assembly](cli.md#review-a-draft-before-saving). Manual proposals start with contact details. Opening **Add from Library** reveals unchecked entries grouped by type. Choosing items adds sections as needed. Fresh automatic proposals put eligible experience before education. Style changes preserve the reviewed selection. Applying template recommendations is explicit.
 
 [Assembly](../crates/ablebase-build/src/generate/assembly.rs) reuses [scoring](scoring.md), [generation](../crates/ablebase-build/src/generate.rs), [packing](../crates/ablebase-optimize/src/generation.rs) and [document edits](../crates/ablebase-build/src/manual.rs). The [generation suite](../crates/ablebase-cli/tests/generation.rs) checks read-only preview, stale input, exact skill confirmation, duplicate occurrences, limits and strict fitting. The [Windows workflow](../apps/desktop/scripts/smoke-windows.mjs) exercises both paths, cancel, Back, manual choices across searches, ordering and template reuse. The [selection test](../apps/desktop/scripts/selection.mjs) checks a no-op, removes one of two copies, verifies local and hidden content on reopen and restores the original document with Undo. Existing scripts can still intentionally replace a whole section with `set_selection`. Desktop uses only explicit changes.
 
@@ -74,7 +80,7 @@ The [Windows editor checks](../apps/desktop/scripts/editor.mjs) cover wrapped oc
 
 ### 6. Layout, fitting and export
 
-**Implemented for review on Windows.** The [editor](../apps/desktop/src/lib/components/Editor.svelte) uses the study's compact section list, wider page and separate Style and Layout tools. Section handles appear under Edit. The page scrolls with the window. Long tool panels scroll independently. Direct wording edits and the keyboard-accessible outline stay available. The editor keeps the real PDF and precise placement targets. The study's floating edits could cover neighboring lines, so fields and sharing decisions stay beside the page.
+**Implemented for review on Windows.** The [editor](../apps/desktop/src/lib/components/Editor.svelte) uses the study's compact section list, wider page and separate Style and Layout tools. Section handles appear when multiple sections are visible. The page stack scrolls independently. Long tool panels scroll independently. Direct wording edits and the keyboard-accessible outline stay available. The editor keeps the real PDF and precise placement targets. The study's floating edits could cover neighboring lines, so fields and sharing decisions stay beside the page.
 
 [Style](../apps/desktop/src/lib/components/TemplateGallery.svelte) shows each built-in appearance once in the editor plus saved designs. Creation retains all nine starters and their optional setup recommendations. [Layout](../apps/desktop/src/lib/components/LayoutTools.svelte) owns the page target, export requirement, display choices and typography. [Fit to target](packer.md#formatting-an-existing-résumé) changes formatting only. Content suggestions remain explicit and separate.
 
@@ -155,7 +161,7 @@ The [current command reference](cli.md) remains authoritative. The disposition b
 
 | Commands | Disposition |
 | --- | --- |
-| `library.info`, `library.open`, `library.create`, `library.upgrade` | Keep inspection, database selection, environment overrides and side-by-side conversion. |
+| `library.info`, `library.open`, `library.create`, `library.upgrade` | Keep inspection, database selection, environment overrides and side-by-side conversion. The optional [initial snapshot](cli.md#library-evidence-in-api-3) adds entries to the open response on request. |
 | `library.backup`, `library.restore`, `library.settings`, `library.revisions`, `library.revert` | Keep preview, confirmation and recovery. Extend serialization for new durable choices and expose supported reversals. |
 | `entry.list`, `entry.get`, `entry.create`, `entry.update`, `entry.delete`, `entry.link`, `entry.unlink` | Keep typed patches, relationships, aliases and IDs. Extend field handling and safe capture. Preserve direct bullet and alternative inspection. |
 | `template.list`, `template.get`, `template.sections`, `template.preview`, `template.save`, `template.delete` | Keep discovery, reusable definitions, samples and deletion. Extend layouts and separate optional recommendations. |

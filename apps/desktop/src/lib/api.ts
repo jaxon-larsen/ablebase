@@ -379,6 +379,8 @@ type Replies = {
       id: number;
       action: string;
       can_revert: boolean;
+      source: string;
+      target_kind: string;
       target_id: string;
       created_at: string;
     }[];
@@ -418,9 +420,13 @@ function unwrap<T>(reply: Response<T>) {
   return reply.result;
 }
 let path: string | undefined;
-export async function openDb(target?: string, create = false) {
+export async function openDb(target?: string, create = false, includeEntries = true) {
   const info = unwrap(
-    await invoke<Response<Info>>("open_db", { path: target, create }),
+    await invoke<Response<Info & { library?: Library }>>("open_db", {
+      path: target,
+      create,
+      includeEntries,
+    }),
   );
   path = info.db_path;
   return info;

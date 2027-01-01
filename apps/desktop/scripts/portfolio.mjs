@@ -95,7 +95,7 @@ export async function verifyPortfolio({
   await page.locator('header a[href="/settings"]').click();
   await page.getByRole("heading", { name: "Settings" }).waitFor();
   await capture("settings");
-  await button("Preview and export").click();
+  await button("Portfolio preview").click();
   await dialog.locator("summary").click();
   assert.match(await dialog.innerText(), /Internal survey/);
   assert.match(await dialog.innerText(), /custom types/);

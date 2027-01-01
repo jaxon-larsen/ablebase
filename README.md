@@ -16,7 +16,9 @@ Download the installer for your platform from [GitHub Releases](https://github.c
 
 Ablebase uses SQLite schema 10, API 3 and backup format 3. Opening an older library copies your evidence into a new file and leaves the original untouched. See the [release notes](.github/release-notes.md) for upgrade details.
 
-Open **Résumés** to create a draft or generate from the library. You can paste a posting and review skills before building. Edit the [saved draft](docs/builder.md) and export to PDF or Word. Settings includes template defaults, local ranking, backup, restore and portfolio export.
+Choose **New résumé** in **Library** or **Résumés**. Use **Build for me** for a general draft or paste a job posting and review skills. **Choose entries myself** lets you pick individual entries or start empty. Both paths open the same editor. Arrange sections, add evidence and choose **Save draft**. The [builder guide](docs/builder.md#start-a-draft) covers section order, wording changes and PDF or Word downloads.
+
+Open [Change history](docs/builder.md#review-shared-changes) for shared Library edits. [Portfolio preview](docs/builder.md#preview-a-portfolio) shows what a public JSON export would contain. Settings includes template defaults, local ranking, private backup and restore.
 
 For command-line use, extract the `ablebase-cli-*` archive for your platform. Keep the executable and ONNX Runtime library together. Use `ablebase --version` and `ablebase update --check` to inspect the installation. See the [CLI reference](docs/cli.md).
 

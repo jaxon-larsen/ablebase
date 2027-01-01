@@ -402,6 +402,15 @@ impl Record {
     }
 }
 impl Db {
+    /// Keep entries, their bullets and both ends of links on the same SQLite snapshot.
+    pub fn library_snapshot(&self) -> Result<(Vec<Record>, Vec<crate::EntityLink>)> {
+        let tx = self.conn().unchecked_transaction()?;
+        let entries = self.records()?;
+        let links = self.list_entity_links(None)?;
+        tx.commit()?;
+        Ok((entries, links))
+    }
+
     pub fn records(&self) -> Result<Vec<Record>> {
         self.load_records(None)
     }

@@ -2,6 +2,7 @@ import { tick } from "svelte";
 import {
   api,
   ApiError,
+  type Assembly,
   type Candidate,
   type Params,
   type Placement,
@@ -11,12 +12,21 @@ import {
 } from "./api";
 import { ask, changes } from "./changes.svelte";
 import { Download } from "./download.svelte";
+import type { AssemblyDraft } from "./assemblyDraft.svelte";
 import { placementTitle } from "./text";
 
 export class EditorSession {
   readonly download = new Download();
-  view = $state<Preview>();
-  preview = $state<Preview>();
+  private saved = $state<Preview>();
+  get view() {
+    return this.draft?.proposal ?? this.saved;
+  }
+  sectionDirty = $state(false);
+  stale = $state(false);
+  get pending() {
+    return this.draft ? this.sectionDirty || !!this.selection.length : changes.dirty;
+  }
+  preview = $state<Preview | Assembly>();
   receipts = $state<Receipt[]>([]);
   choices = $state<Section[]>([]);
   suggestions = $state<Section[]>([]);
@@ -25,7 +35,6 @@ export class EditorSession {
   notice = $state("");
   name = $state("");
   label = $state("");
-  expanded = $state(false);
   section = $state<Section>();
   item = $state<Placement>();
   kind = $state("");
@@ -47,6 +56,7 @@ export class EditorSession {
       focusForm: (id?: string) => Promise<void>;
       scrollPanelTop: () => void;
     },
+    readonly draft?: AssemblyDraft,
   ) {}
 
   get revision() {
@@ -85,7 +95,8 @@ export class EditorSession {
     this.proposal = [];
     this.download.clear();
     this.notice = "";
-    changes.dirty = false;
+    this.sectionDirty = false;
+    changes.dirty = !!this.draft;
     this.error = "";
     this.trigger = null;
     if (restoreFocus) {
@@ -105,6 +116,8 @@ export class EditorSession {
     try {
       await action();
     } catch (e) {
+      if (this.draft && e instanceof ApiError && e.code === "conflict")
+        this.stale = true;
       this.error = e instanceof Error ? e.message : String(e);
     } finally {
       changes.busy = false;
@@ -129,19 +142,25 @@ export class EditorSession {
         api("resume.preview", params),
         api("resume.exports", params),
       ]);
-      this.view = draft;
+      this.saved = draft;
       this.receipts = history.exports;
       if (comparing) this.mode = "review";
       if (showStart) window.scrollTo(0, 0);
       else if (focusId) requestAnimationFrame(() => this.hooks.jump(focusId));
     } catch (e) {
-      this.view = undefined;
+      this.saved = undefined;
       this.error = "Could not load the saved résumé. " + String(e);
     }
   }
 
   edit(op: Params, dry = false) {
     return this.run(async () => {
+      if (this.draft) {
+        const result = await this.draft.preview([op]);
+        this.draft.accept([op], result);
+        this.close();
+        return;
+      }
       const result = await api("resume.edit", {
         ...this.revision,
         edits: [op],
@@ -159,6 +178,10 @@ export class EditorSession {
     extra: Params = {},
   ) {
     return this.run(async () => {
+      if (this.draft) {
+        await this.draft.move(command === "resume.redo");
+        return;
+      }
       await api(command, { ...this.revision, ...extra });
       await this.reload();
     });
@@ -170,6 +193,13 @@ export class EditorSession {
       return Promise.resolve();
     }
     return this.run(async () => {
+      if (this.draft) {
+        if (this.preview && "basis_id" in this.preview) {
+          this.draft.accept(this.selection, this.preview);
+          this.close(true);
+        } else this.preview = await this.draft.preview(this.selection);
+        return;
+      }
       try {
         const result = await api("resume.edit", {
           ...this.revision,
@@ -256,26 +286,25 @@ export class EditorSession {
     this.hooks.jump(p.id);
   }
 
-  async leaveForm(action: () => void) {
+  async leaveForm(action: () => void | Promise<void>) {
     if (!this.mode) {
-      action();
-      return;
+      return action();
     }
-    if (changes.dirty && !(await ask("Discard unsaved changes?"))) return;
+    if (this.pending && !(await ask("Discard unsaved changes?"))) return;
     this.close();
     await tick();
-    action();
+    return action();
   }
 
   async cancel(restoreFocus = true) {
-    if (changes.dirty && !(await ask("Discard unsaved changes?"))) return;
+    if (this.pending && !(await ask("Discard unsaved changes?"))) return;
     this.close(restoreFocus);
   }
 
   pick(s?: Section, p?: Placement) {
     this.captureTrigger();
     return this.run(async () => {
-      const result = await api("resume.evidence", {
+      const result = this.draft?.proposal ?? await api("resume.evidence", {
         resume_id: this.id,
         section_id: s?.id,
       });
@@ -286,7 +315,7 @@ export class EditorSession {
       this.item = p;
       this.suggestions = s
         ? []
-        : this.choices
+        : this.draft?.proposal.suggestions ?? this.choices
             .filter((t) => t.sources.length)
             .map((t) => ({ ...t, id: crypto.randomUUID() }));
       this.mode = "picker";
@@ -360,7 +389,7 @@ export class EditorSession {
     if (!s.placements.length) return this.edit(action);
     this.captureTrigger();
     await this.run(async () => {
-      this.preview = (await api("resume.edit", {
+      if (!this.draft) this.preview = (await api("resume.edit", {
         ...this.revision,
         dry_run: true,
         edits: [action],

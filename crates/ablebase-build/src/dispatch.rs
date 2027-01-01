@@ -123,7 +123,10 @@ enum ApiCommand {
     #[serde(rename = "resume.get")]
     Get { resume_id: String },
     #[serde(rename = "library.open")]
-    Open {},
+    Open {
+        #[serde(default)]
+        include_entries: bool,
+    },
     #[serde(rename = "library.revisions")]
     Revisions {
         target_id: Option<String>,
@@ -157,6 +160,18 @@ enum ApiCommand {
     Prepare { tier: Option<String> },
     #[serde(other)]
     Unknown,
+}
+
+fn library_entries(db: &ablebase_core::Db, kind: Option<&str>) -> ablebase_core::Result<Value> {
+    let (mut entries, links) = db.library_snapshot()?;
+    if let Some(kind) = kind {
+        entries.retain(|r| r.preset == kind);
+    }
+    Ok(json!({
+        "kinds": ablebase_core::form_schema::library_kind_descriptors(),
+        "links": links,
+        "entries": entries,
+    }))
 }
 
 /// Decode the entire public request before discovery, SQLite initialization or repairs.
@@ -202,12 +217,17 @@ pub fn dispatch_json(input: &[u8], db_path: Option<&Path>) -> (Response, i32) {
         use ablebase_core::Db;
         match command {
             ApiCommand::Unknown => Err(Error::UnknownCommand(request.command)),
-            ApiCommand::Open {} => {
+            ApiCommand::Open { include_entries } => {
                 let db = Db::read_current(&path)?;
                 db.default_template_id()?;
                 db.resume_list()?;
-                db.records()?;
-                Ok(json!({"db_path":path,"schema_version":db.schema_version()?}))
+                let mut info = json!({"db_path":path,"schema_version":db.schema_version()?});
+                if include_entries {
+                    info["library"] = library_entries(&db, None)?;
+                } else {
+                    db.records()?;
+                }
+                Ok(info)
             }
             ApiCommand::Revisions { target_id, limit } => {
                 let revisions = Db::read_current(&path)?
@@ -326,9 +346,7 @@ pub fn dispatch_json(input: &[u8], db_path: Option<&Path>) -> (Response, i32) {
                 if kind.as_deref() == Some("bullet") {
                     Ok(json!({"entries":db.list_bullets(None)?}))
                 } else {
-                    Ok(
-                        json!({"kinds":ablebase_core::form_schema::library_kind_descriptors(),"links":db.list_entity_links(None)?,"entries":db.records()?.into_iter().filter(|r|kind.as_ref().is_none_or(|k|k==&r.preset)).collect::<Vec<_>>()}),
-                    )
+                    library_entries(&db, kind.as_deref())
                 }
             }
             ApiCommand::EntryDelete { entry_id } => crate::evidence::delete(&path, &entry_id),

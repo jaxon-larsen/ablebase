@@ -92,6 +92,11 @@ export async function verifyEditor({
     (await rows())[0].children.map((c) => c.fields.text),
     [text, replacement],
   );
+  const work = await experience();
+  await work.locator(".child .wording").filter({ hasText: replacement }).click();
+  assert.equal(await inline.inputValue(), replacement);
+  assert.equal(await field("Text").count(), 0);
+  await click("Discard");
   await experience();
   await button("Reorder Data analyst").press("ArrowDown");
   await revision(4);
@@ -339,7 +344,7 @@ export async function verifyRecovery({
     .locator("summary")
     .filter({ has: page.locator(".db") })
     .click();
-  await page.locator('header a[href="/settings#history"]').click();
+  await page.locator('header a[href="/history"]').click();
   const row = page
     .locator("#history .row")
     .filter({ hasText: entry_id })

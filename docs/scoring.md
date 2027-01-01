@@ -40,14 +40,16 @@ Term JD weight = max weight across passages containing a word-boundary/alias mat
 
 **Word boundaries (all terms).** A hit needs a non-alphanumeric neighbor on both sides. `&` between letters joins a word (`R&D` does not name `R`). A term ending in a letter or digit rejects a following `+` / `#` (`C` does not match `C++` or `C#`). Terms of 1–2 characters also reject hyphen / dot / apostrophe compounds (`go-to`, `AI-FOO`, `x.r`). Matching is case-insensitive unless a skill sets `case_sensitive`.
 
-**Skill flags** (on each skill entry; see [schema.md](schema.md)):
+### Skill matching controls
 
-| Flag | Effect |
-|---|---|
-| `aliases` | Extra JD spellings for this skill (e.g. `K8s`, `Golang`). |
-| `case_sensitive` | The name and the skill's own `aliases` match only with the exact case written (`Go` matches `Go`, not `go`). |
-| `needs_context` | Neighbor words; a hit counts only when one appears within 40 characters of it (e.g. `R` with `statistics`, `statistical`). |
-| `exclude` | Never proposed and never scored. |
+Edit a skill in [Library](builder.md#control-job-matching) and expand **Job matching** for the first three settings. The exclusion setting lives in **Résumé preferences**.
+
+| Desktop control | Stored key | Effect |
+| --- | --- | --- |
+| Other names for this skill | `aliases` | Additional spellings count as the same skill. Kubernetes can match K8s. |
+| Require a nearby word | `needs_context` | A match requires at least one listed neighbor within 40 characters. For R, try statistics or statistical. An empty list removes the restriction. |
+| Match exact case | `case_sensitive` | The name and all aliases must match their stored capitalization. Go requires a capital G. |
+| Exclude from automatic drafts | `exclude` | Excluded skills are never proposed or scored. |
 
 A skill whose spelling appears in the JD but whose flags reject every occurrence is **unresolved**: it is reported in the match proposal with the reason, and it does not count unless confirmed. Wrong matches cost a click (uncheck) or a flag edit, never a code change. Embeddings never decide whether a word names a skill.
 

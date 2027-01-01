@@ -43,8 +43,41 @@
   });
 </script>
 
+{#if draft.kind !== "profile" && !custom}
+  <details open={!!draft.values.notes}>
+    <summary>Private notes</summary>
+    <small class="muted">For your reference only. Never included in a résumé or portfolio.</small>
+    <textarea aria-label="Private notes" placeholder="Reminders or details to verify"
+      bind:value={draft.values.notes}></textarea>
+  </details>
+  <div class="portfolio stack">
+    <label>
+      <input type="checkbox" bind:checked={draft.portfolio} />
+      Show this entry in portfolio
+    </label>
+    {#if !draft.portfolio}
+      <small class="muted">The entry, description, fields and bullets are hidden. Your choices are saved.</small>
+    {/if}
+    {#if draft.portfolio || draft.description}
+      <details open={!!draft.description}>
+        <summary>Portfolio description</summary>
+        <small class="muted">An introduction for your portfolio only. Use bullets for achievements you want on a résumé.</small>
+        <textarea aria-label="Portfolio description" placeholder="A public introduction for this entry"
+          bind:value={draft.description}></textarea>
+      </details>
+    {/if}
+  </div>
+{:else if custom}
+  <p class="muted">Portfolio export skips custom types.</p>
+  {#if draft.description}
+    <label>Saved description<textarea bind:value={draft.description}></textarea></label>
+  {/if}
+{:else}
+  <p class="muted">Portfolio includes your profile and email. Phone is omitted.</p>
+{/if}
+
 <details class="publication">
-  <summary>Résumé &amp; portfolio</summary>
+  <summary>{draft.kind === "profile" ? "Résumé preview" : "Résumé preferences"}</summary>
   <div class="stack">
     {#if draft.kind !== "profile"}
       <div class="fields">
@@ -63,47 +96,35 @@
       </div>
     {/if}
     {#if printable.length}
-      <div class="sample">
-        <strong>Résumé content</strong>
+      <details class="sample" open={draft.kind === "profile"}>
+        <summary>Preview résumé content</summary>
         <p>{printable.join(" · ")}</p>
         {#each draft.bullets.filter((b) => !b.exclude && b.text.trim()) as b}<p>
             • {b.text}
           </p>{/each}
-      </div>
+      </details>
     {/if}
     {#if hidden.length}<small class="muted"
         >Omitted from automatic drafts · {hidden.join(", ")}</small
       >{/if}
-    {#if custom}
-      <p class="muted">Portfolio export skips custom types.</p>
-      {#if draft.description}<label
-          >Saved description<textarea bind:value={draft.description}
-          ></textarea></label
-        >{/if}
-    {:else if draft.kind !== "profile"}
-      <label
-        ><input type="checkbox" bind:checked={draft.portfolio} />Include in
-        portfolio</label
-      >
-      <label
-        >Public description<textarea bind:value={draft.description}
-        ></textarea></label
-      >
-    {:else}
-      <p class="muted">
-        Portfolio includes your profile and email. Phone is omitted.
-      </p>
-    {/if}
   </div>
 </details>
 
 <style>
-  .sample {
-    border-left: 2px solid var(--line);
-    padding-left: 0.85rem;
-    overflow-wrap: anywhere;
+  .portfolio {
+    border-top: 1px solid var(--line);
+    padding-top: 0.85rem;
   }
-  .sample strong {
-    font-size: 0.92rem;
+  .portfolio details {
+    padding: 0 0 0 1.55rem;
+    border: 0;
+  }
+  .portfolio summary,
+  .sample summary {
+    font-size: 0.93rem;
+    font-weight: 500;
+  }
+  .sample {
+    overflow-wrap: anywhere;
   }
 </style>

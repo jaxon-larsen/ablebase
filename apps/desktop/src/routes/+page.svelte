@@ -9,6 +9,7 @@
   } from "$lib/api";
   import { ask, canLeave, changes } from "$lib/changes.svelte";
   import { initForm, entryPatch } from "$lib/entryForm";
+  import { getInitialLibrary, getView, indexLibrary } from "$lib/library.svelte";
   import LibraryBrowser from "$lib/components/LibraryBrowser.svelte";
   import EntryFacts from "$lib/components/EntryFacts.svelte";
   import EntryFields from "$lib/components/EntryFields.svelte";
@@ -17,13 +18,18 @@
   import EntryPublication from "$lib/components/EntryPublication.svelte";
   let editor: HTMLDialogElement;
   const empty: Library = { entries: [], kinds: [], links: [] };
-  let library = $state<Library>(empty);
-  let loaded = $state(false),
+  const initial = getInitialLibrary()();
+  const view = getView()();
+  // Library data is immutable between reads. Only the form needs deep reactivity.
+  let library = $state.raw<Library>(initial ?? empty);
+  const index = $derived(indexLibrary(library));
+  let loaded = $state(!!initial),
     error = $state(""),
     note = $state("");
   let selected = $state<Entry>(),
     action = $state<Bullet | "new">();
   let draft = $state(initForm(empty));
+  let initialKind = "experience";
   const descriptor = $derived(library.kinds.find((d) => d.kind === draft.kind));
   const hidden = $derived(
     descriptor?.fields
@@ -59,12 +65,12 @@
     }
   }
   onMount(() => {
-    void load();
+    if (!loaded) void load();
   });
   async function edit(
     entry?: Entry,
     bullet?: Bullet | "new",
-    kind = entry?.preset ?? "experience",
+    kind = entry?.preset ?? (view.type && view.type !== "profile" ? view.type : "experience"),
   ) {
     if (changes.busy) return;
     changes.dirty = false;
@@ -72,7 +78,10 @@
     error = "";
     selected = entry;
     action = bullet;
-    draft = initForm(library, entry, kind, bullet);
+    initialKind = kind;
+    const custom = !entry && !library.kinds.some((k) => k.kind === kind);
+    draft = initForm(library, entry, custom ? "custom" : kind, bullet);
+    if (custom && kind !== "custom") draft.custom = kind;
     await tick();
     if (!editor.open) editor.showModal();
     editor.scrollTop = 0;
@@ -113,8 +122,6 @@
     try {
       if (draft.skill.trim())
         throw Error("Select a skill or confirm its creation first.");
-      if (draft.related.trim())
-        throw Error("Select a related entry or clear the search.");
       const data = entryPatch(library, draft, selected, !!action);
       if (selected && Object.keys(data).length === 1) {
         close();
@@ -194,7 +201,7 @@
 
 {#if note}<p class="notice" role="status">{note}</p>{/if}
 {#if loaded}
-  <LibraryBrowser {library} {edit} />
+  <LibraryBrowser {index} {edit} />
 {:else if error}
   <p role="alert" class="err">{error}</p>
   <button onclick={load}>Retry</button>
@@ -278,13 +285,14 @@
         {#if !action}
           <EntryFields
             bind:rows={draft.rows}
+            parentHidden={draft.kind !== "profile" && !draft.portfolio}
             kind={draft.kind}
             custom={!descriptor}
           />
         {/if}
       </div>
       {#if !action}
-        <EntryConnections bind:draft entries={library.entries} {selected} />
+        <EntryConnections bind:draft entries={library.entries} rows={index.rows} {selected} />
         {#if draft.kind !== "profile"}
           <div class="fields">
             <label
@@ -294,20 +302,12 @@
               /></label
             >
             <label
-              >Keywords<input
+              >Job keywords<input
                 bind:value={draft.values.keywords}
                 placeholder="Separate with commas"
               /></label
             >
           </div>
-          {#if descriptor}
-            <details open={!!draft.values.notes}>
-              <summary>Private notes</summary><textarea
-                aria-label="Private notes"
-                bind:value={draft.values.notes}
-              ></textarea>
-            </details>
-          {/if}
         {/if}
         <EntryPublication
           bind:draft
@@ -331,7 +331,7 @@
           class="text reset"
           disabled={!changes.dirty}
           onclick={async () => {
-            if (await canLeave()) await edit(selected, action, draft.kind);
+            if (await canLeave()) await edit(selected, action, initialKind);
           }}>Reset</button
         >
         <button class="primary"

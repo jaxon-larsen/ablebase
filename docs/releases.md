@@ -16,7 +16,9 @@ node scripts/check-docs.mjs --verify --expect-head $tested
 
 `check:tracked` checks strict local documentation links, API parity, staged whitespace and local imports in tracked JavaScript, TypeScript and Svelte scripts. It checks literal relative and `$lib/` imports in both the working tree and the index. Review computed paths, assets and new files separately. If HEAD moves, compare the changes and repeat affected checks. Record uncommitted changes alongside the SHA. Recheck the exact candidate in CI before publishing.
 
-For each candidate, record the SHA, platform, versions and fixture. Keep four entries in the report.
+For Desktop reviews, lead with the task a person tried and the visible outcome. For example, record whether the last page was readable and whether saving kept the selected line in view. Report optional Library timings separately, with the fixture and build used.
+
+Record the SHA, platform, versions and fixture for each candidate. Keep four entries in the report.
 
 | Status | Evidence to include |
 | --- | --- |
@@ -45,17 +47,23 @@ cargo build --locked -p ablebase-desktop -p ablebase-cli
 npm --prefix apps/desktop run smoke:windows
 ```
 
-To rerun one workflow, append `editor`, `layout`, `recovery` or `portfolio` to the smoke command. For example, `npm --prefix apps/desktop run smoke:windows recovery` starts with a fresh demo database. Run one at a time. The command without a name runs the full suite and is the release check.
+To rerun one workflow, append `editor`, `layout`, `recovery`, `portfolio` or `preview` to the smoke command. For example, `npm --prefix apps/desktop run smoke:windows recovery` starts with a fresh demo database. Run one at a time. The command without a name runs the full suite and is the release check.
+
+Run `npm --prefix apps/desktop run smoke:windows loading` separately to measure the Library. This opt-in benchmark uses the demo and then adds 1,000 synthetic projects with two bullets and one skill link each. It reports median and 95th percentile times over 20 runs after a warm-up. Open starts at the connecting banner on reload, return starts at the Library navigation click, and save starts at the profile save click. Each ends on the frame following detection of the first entry or the revised profile. Compare like builds on the same machine. WebView startup and fixture creation fall outside these timings.
 
 In both themes, the full suite checks the Library and saved Résumés at 390, 900 and 1280 pixels wide. It checks horizontal overflow and uses the search shortcut and Tab to verify accessible names, focus visibility and clearance below the header. It checks rendered text contrast at 4.5:1 and borders and focus rings at 3:1 on the sampled controls. Check increased text size, reduced motion and the remaining keyboard paths manually.
 
 For a visual comparison, set `$env:ABLEBASE_SMOKE_CAPTURE = "1"` before running the smoke test. The test prints its unique `dogfood/desktop-captures-*` directory. It covers both themes, the file menu, compact and full Library views, custom types, linked skills, search, sorting, discard guards and returning from other routes. It compares entries and shared revisions before and after browsing.
 
-The Library editing pass adds synthetic records for all nine built-in types, checks unrelated edits against the original values, and exercises duplicate labels, ambiguous aliases, batch paste, independent exclusions, link validation and explicit unlinking. The smoke test also checks adding text to an existing entry, the revert dialog, custom page targets, duplicate link labels and narrow layout previews. Run the `library_` cases in [cutover](../crates/ablebase-cli/tests/cutover.rs) for rollback, ZIP restore and field publication checks.
+The Library editing pass adds synthetic records for all nine built-in types, checks unrelated edits against the original values, and exercises duplicate labels, ambiguous aliases, batch paste, independent exclusions, link validation and explicit unlinking. The test checks related-entry rows at 390 and 1,280 pixels, searching by bullet text, keyboard selection and closing a form after typing only a query. It opens **Change history** directly and checks that creations have no **Review revert** action. It also exercises custom page targets, duplicate link labels and narrow layout previews. Run the `library_` cases in [cutover](../crates/ablebase-cli/tests/cutover.rs) for rollback, ZIP restore and field publication checks.
 
 The [saved résumé checks](../apps/desktop/scripts/saved-resumes.mjs) exercise twelve fictional drafts, search, sorting, rename, duplication, editing a copy, download cancellation and deletion. The test supplies paths in place of the native save dialog, runs the real PDF and Word exporters and verifies file hashes against receipts. With Poppler installed, it compares the text of PDFs downloaded from the list and editor. Check **Open in default app** with a word processor separately.
 
-The creation pass checks manual and automatic proposals, selection across searches, ordering, review after changing style, canceling before creation, explicit section recommendations, posting changes and ambiguous skills. Run the [generation tests](../crates/ablebase-cli/tests/generation.rs) for stale reviews, exact confirmation, manual protection, zero limits and strict overflow. On memory-constrained Windows machines use `cargo test --locked --workspace --all-features -j 1` to link one target at a time.
+The creation pass exercises manual and automatic proposals, selection across searches, ordering, style changes, independent template sections and page targets, posting changes and ambiguous skills. Selecting a line opens the first-save prompt. The test compares saved IDs before preview and after Cancel, then checks that confirmation adds exactly the ID opened for editing. It verifies focus on the selected line. The creation checks verify that the picker opens on request, preview and apply a selection, reorder unsaved items with Undo and Redo and verify expanded sections survive the first save. The saved outline also checks section movement, focus and Undo.
+
+Run `npm --prefix apps/desktop run smoke:windows preview` to isolate the [multi-page A4 check](../apps/desktop/scripts/layout.mjs). It also runs in the full suite. The fixture adds 30 roles and uses an unlimited page target. At 390, 900 and 1,280 pixels wide, the check measures each sheet in **Fit page** and **Fit width**, scrolls to the last margin and checks that saving preserves the last page and zoom choice.
+
+Run the [generation tests](../crates/ablebase-cli/tests/generation.rs) for stale reviews, exact confirmation, manual protection, zero limits and strict overflow. On memory-constrained Windows machines use `cargo test --locked --workspace --all-features -j 1` to link one target at a time.
 
 The [editor checks](../apps/desktop/scripts/editor.mjs) exercise a repeated wrapped bullet, caret position, drag and keyboard ordering, hidden recovery, undo and redo, scoped selection, new shared evidence, alternatives and a profile conflict. Run the [dispatcher tests](../crates/ablebase-cli/tests/editing.rs) for stale preview rejection, contact visibility, source identity and atomic writes.
 

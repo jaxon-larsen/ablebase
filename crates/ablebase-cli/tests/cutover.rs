@@ -422,6 +422,9 @@ fn library_editor_batch_is_atomic() {
     let all = call("entry.list", json!({}), 0);
     assert_eq!(all["entries"].as_array().unwrap().len(), 3);
     assert_eq!(all["links"].as_array().unwrap().len(), 2);
+    assert!(call("library.open", json!({}), 0).get("library").is_none());
+    let opened = call("library.open", json!({"include_entries":true}), 0);
+    assert_eq!(opened["library"], all);
     let item = call("entry.get", json!({"entry_id":id}), 0);
     let bullets = &item["bullets"];
     assert_eq!(bullets.as_array().unwrap().len(), 3);

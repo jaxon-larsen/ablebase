@@ -1,10 +1,16 @@
 // Exercise the native Tauri bridge and real renderer in an isolated WebView2.
 import { parseArgs } from "node:util";
-import { installDialogQueue, verifyBrowserAccess } from "./smoke-helpers.mjs";
+import {
+  apiCaller,
+  installDialogQueue,
+  resumeIdFromUrl,
+  verifyBrowserAccess,
+} from "./smoke-helpers.mjs";
 import { verifyPortfolio } from "./portfolio.mjs";
-import { verifyLayout } from "./layout.mjs";
+import { verifyLayout, verifyPagePreview } from "./layout.mjs";
 import { verifyEditor, verifyRecovery } from "./editor.mjs";
 import { verifySelection } from "./selection.mjs";
+import { measureLibrary } from "./library-loading.mjs";
 import { seed } from "../../../scripts/demo.mjs";
 import { verifySavedResumes, destinationPicker } from "./saved-resumes.mjs";
 import { createHash } from "node:crypto";
@@ -23,6 +29,7 @@ const suites = new Map([
   ["layout", verifyLayout],
   ["recovery", verifyRecovery],
   ["portfolio", verifyPortfolio],
+  ["preview", verifyPagePreview],
 ]);
 const { values, positionals } = parseArgs({
   options: { suite: { type: "string" } },
@@ -31,9 +38,9 @@ const { values, positionals } = parseArgs({
 const suite = values.suite ?? positionals[0];
 if (
   positionals.length > (values.suite === undefined ? 1 : 0) ||
-  (suite !== undefined && !suites.has(suite))
+  (suite !== undefined && suite !== "loading" && !suites.has(suite))
 ) {
-  throw Error("Expected one smoke suite: " + [...suites.keys()].join("|"));
+  throw Error("Expected one smoke suite: " + [...suites.keys(), "loading"].join("|"));
 }
 
 assert.equal(
@@ -185,6 +192,11 @@ async function exercise(page) {
     field,
     capture,
   };
+  if (suite === "loading") {
+    await measureLibrary(workflow);
+    assert.deepEqual(errors, []);
+    return;
+  }
   if (suite) {
     await suites.get(suite)({
       ...workflow,
@@ -229,7 +241,12 @@ async function exercise(page) {
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   );
-  await page.getByRole("combobox", { name: "Filter by type" }).selectOption("");
+  const filterType = page.getByRole("combobox", { name: "Filter by type" });
+  await filterType.selectOption("project");
+  await click("New entry");
+  assert.equal(await page.getByRole("combobox", { name: "Entry type" }).inputValue(), "project");
+  await click("Close");
+  await filterType.selectOption("");
   await page.setViewportSize({ width: 1280, height: 840 });
   await page.keyboard.press("/");
   assert.ok(await search.evaluate((el) => el === document.activeElement));
@@ -292,6 +309,33 @@ async function exercise(page) {
     .first()
     .click();
   await capture("edit-experience");
+  const related = field("Find related entries");
+  const results = find("dialog[open] .results button");
+  await related.fill("a");
+  assert.ok(await results.count() > 3);
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 840 });
+    await related.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await capture("related-" + width);
+    assert.ok(await results.evaluateAll((buttons) => buttons.every((b) =>
+      b.scrollHeight <= b.clientHeight + 1 && b.scrollWidth <= b.clientWidth + 1,
+    )), "Related entries overlap or clip");
+  }
+  await related.press("ArrowUp");
+  assert.ok(await results.last().evaluate((el) => el === document.activeElement));
+  await page.keyboard.press("Escape");
+  assert.equal(await related.inputValue(), "");
+  await related.fill("Mentored");
+  assert.match(await results.innerText(), /Teaching Assistant/);
+  await related.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await button("Unlink Teaching Assistant").waitFor();
+  await click("Unlink Teaching Assistant");
+  await click("Reset");
+  await click("Continue");
+  await related.fill("just a query");
+  await page.getByRole("dialog").getByText("No matching entries").waitFor();
+  assert.ok(await button("Reset").isDisabled());
   await click("Close");
   await field("Search library").fill("pyth");
   await page
@@ -359,10 +403,10 @@ async function exercise(page) {
     });
     await capture("templates-" + width);
     if (width === 1280) {
-      const action = await button("Review selection").boundingBox();
+      const action = await button("Start draft").boundingBox();
       assert.ok(
         action && action.y + action.height <= 760,
-        "Review selection falls below the setup viewport",
+        "Start draft falls below the setup viewport",
       );
     }
     assert.ok(
@@ -385,7 +429,11 @@ async function exercise(page) {
   await page.getByRole("combobox", { name: "Page target", exact: true })
     .selectOption({ label: "Unlimited" });
   assert.ok(await field("Require PDF to fit").isDisabled());
-  await click("Choose entries");
+  await click("Start draft");
+  await page.getByText("Unsaved draft", { exact: true }).waitFor();
+  assert.equal(await find(".picker").count(), 0);
+  await capture("manual-empty");
+  await click("Add from Library");
   const checkbox = (text) => page.getByRole("checkbox", { name: text });
   const roleCheck = checkbox(/Software Engineering Intern/);
   await roleCheck.waitFor();
@@ -396,11 +444,30 @@ async function exercise(page) {
   await checkbox(/Mentored 40/).check();
   await field("Search evidence").fill("");
   assert.ok(await roleCheck.isChecked());
-  await click("Update preview");
-  await button("Create résumé").waitFor();
+  const applyChoices = async () => {
+    await click("Preview changes");
+    await button("Apply selection").waitFor();
+    await click("Apply selection");
+    await button("Save draft").waitFor();
+  };
   await capture("manual-picking");
+  await applyChoices();
+  const checkSheets = async () => {
+    await page.waitForFunction(() => document.querySelector(".sheets img")?.naturalWidth > 0);
+    assert.ok(await find(".sheets .sheet").evaluateAll((sheets) =>
+      sheets.length > 0 && sheets.every((sheet) =>
+        sheet.scrollHeight <= sheet.clientHeight + 1 && sheet.clientHeight > 0,
+      )), "A rendered PDF page is clipped");
+  };
+  await checkSheets();
+  await click("Fit width");
+  await checkSheets();
   await click("Use dark theme");
   await page.setViewportSize({ width: 390, height: 800 });
+  assert.equal(await button("Fit page").count(), 0);
+  await click("Page preview");
+  assert.ok(await button("Fit page").isVisible());
+  await checkSheets();
   await capture("selection-narrow");
   assert.ok(
     await page.evaluate(
@@ -409,39 +476,48 @@ async function exercise(page) {
   );
   await page.setViewportSize({ width: 1280, height: 840 });
   await click("Use light theme");
+  await click("Add from Library");
   await roleCheck.uncheck();
   await checkbox(/Teaching Assistant/).uncheck();
-  await click("Update preview");
-  await button("Create résumé").waitFor();
+  await applyChoices();
+  await click("Add from Library");
   await checkbox(/Built a Python ETL/).check();
   await checkbox(/Mentored 40/).check();
-  await click("Update preview");
-  await button("Create résumé").waitFor();
-  await click("Order");
-  await click("Move Teaching Assistant up");
-  await page.waitForFunction(
-    () =>
-      document.querySelector(".line:not(.heading) span")?.textContent.trim() ===
-      "Teaching Assistant",
+  await applyChoices();
+  const previewExperience = await experience();
+  const firstTitle = async (title) => page.waitForFunction(
+    (name) => document.querySelector(".section[open] .item .wording")?.getAttribute("aria-label") === name,
+    title,
   );
+  await button("Reorder Teaching Assistant").press("ArrowUp");
+  await firstTitle("Teaching Assistant");
+  await click("Undo");
+  await firstTitle("Software Engineering Intern");
+  await click("Redo");
+  await firstTitle("Teaching Assistant");
+  assert.ok(await previewExperience.evaluate((el) => el.open));
   await capture("selection-order");
-  await button("Library").click();
   await click("Back to setup");
   await click("Use Professional template");
-  await click("Choose entries");
+  await click("Start draft");
+  await click("Add from Library");
   await roleCheck.waitFor();
   assert.ok(await roleCheck.isChecked());
+  await click("Done");
   await page.getByRole("link", { name: "Cancel" }).click();
   await page.getByRole("dialog").getByText("Continue").click();
   await page.getByText("No saved résumés", { exact: false }).first().waitFor();
   await newResume.click();
   await click("Choose entries myself");
-  await page.getByText("Sections", { exact: true }).click();
-  await click("Use Professional sections and target");
+  await page.getByText("Start from a template", { exact: true }).click();
+  await click("Use this section order");
 
   await field("Résumé name").fill("First manual draft");
-  await click("Choose entries");
-  await click("Create résumé");
+  await click("Start draft");
+  await experience();
+  await click("Save draft");
+  await ready();
+  assert.ok(await find(".section").filter({ hasText: "Experience" }).first().evaluate((el) => el.open));
   await click("Contact details");
   await field("Full name").fill("Alex Rivera");
   await click("Just this résumé");
@@ -510,7 +586,11 @@ async function exercise(page) {
   await page.getByRole("dialog").getByText("Continue").click();
   await newResume.click();
   await click("Build for me");
-  const posting = field("Posting (optional)");
+  const call = apiCaller(page, db);
+  const savedIds = async () =>
+    (await call("resume.list")).resumes.map((row) => row.resume_id).sort();
+  const beforePreview = await savedIds();
+  const posting = field("Job posting (optional)");
   await posting.fill("Python and R required");
   await click("Review skills");
   await page.getByText("1 skill selected").waitFor();
@@ -530,20 +610,47 @@ async function exercise(page) {
   await capture("match-review");
   await click("Clear selection");
   await page.getByText("0 skills selected").waitFor();
-  assert.ok(await button("Review selection").isEnabled());
+  assert.ok(await button("Start draft").isEnabled());
   await posting.fill(
     readFileSync(join(root, "fixtures/demo/posting.txt"), "utf8"),
   );
-  assert.ok(await button("Review selection").isDisabled());
+  assert.ok(await button("Start draft").isDisabled());
   await click("Review skills");
   await click("Use Technical template");
-  assert.ok(await button("Review selection").isEnabled());
+  assert.ok(await button("Start draft").isEnabled());
   await click("Use Professional template");
-  await click("Review selection");
-  await button("Create résumé").waitFor();
+  await click("Start draft");
+  await button("Save draft").waitFor();
+  assert.equal(await find(".picker").count(), 0);
+  await experience();
   await capture("tailored-selection");
-  await click("Create résumé");
+  const line = find(".sheets [data-placement]");
+  const bulletId = await line.evaluateAll((buttons) =>
+    buttons.find((b) => /^pick-\d+-\d+-\d+$/.test(b.dataset.placement))?.dataset.placement,
+  );
+  assert.ok(bulletId);
+  const bulletHit = find('.sheets [data-placement="' + bulletId + '"]').first();
+  const prompt = page.getByRole("dialog", { name: "Save this draft to start editing?" });
+  await bulletHit.click();
+  await prompt.getByRole("button", { name: "Cancel" }).click();
+  await page.getByText("Unsaved draft", { exact: true }).waitFor();
+  assert.deepEqual(await savedIds(), beforePreview, "Cancel created a draft");
+  await bulletHit.click();
+  await prompt.getByRole("button", { name: "Save draft and edit" }).click();
+  const activeLine = find('.proof textarea[data-placement="' + bulletId + '"]');
+  await activeLine.waitFor();
+  assert.ok(await activeLine.evaluate((el) => el === document.activeElement));
+  const createdId = resumeIdFromUrl(page);
+  assert.ok(!beforePreview.includes(createdId));
+  assert.deepEqual(
+    await savedIds(),
+    [...beforePreview, createdId].sort(),
+    "Confirmation must create only the draft opened for editing",
+  );
+  await click("Discard");
   await ready();
+  assert.ok(await find(".section").filter({ hasText: "Experience" }).first().evaluate((el) => el.open));
+  await capture("tailored-editor");
   await click("Layout");
   await page.getByText("Paper, type and spacing", { exact: true }).click();
   const paper = page.getByRole("combobox", { name: "Paper size", exact: true });
@@ -599,8 +706,8 @@ async function exercise(page) {
   await drafts();
   await newResume.click();
   await click("Build for me");
-  await click("Review selection");
-  await click("Create résumé");
+  await click("Start draft");
+  await click("Save draft");
   await ready();
   await experience();
   await button("Updated role").waitFor();
@@ -657,7 +764,7 @@ async function exercise(page) {
   // A failed open cannot replace the active library.
   const result = await page.evaluate(
     (path) =>
-      window.__TAURI_INTERNALS__.invoke("open_db", { path, create: false }),
+      window.__TAURI_INTERNALS__.invoke("open_db", { path, create: false, includeEntries: true }),
     join(dir, "missing.db"),
   );
   assert.equal(result.ok, false);
@@ -682,8 +789,9 @@ async function exercise(page) {
   await newResume.click();
   await click("Choose entries myself");
   await click("Use Blank template");
-  await page.getByText("Sections", { exact: true }).click();
-  await click("Use Blank sections and target");
+  await page.getByText("Start from a template", { exact: true }).click();
+  await click("Use this section order");
+  await page.getByText("Customize sections", { exact: true }).click();
   const targetSelect = page.getByRole("combobox", {
     name: "Page target",
     exact: true,
@@ -703,28 +811,35 @@ async function exercise(page) {
   const course = find("form details details")
     .filter({ has: find("summary").filter({ hasText: /Coursework/ }) })
     .first();
-  await course.getByText("Sources, filters and limits").click();
+  await course.getByText("Selection rules").click();
+  await course.getByText("Entry types · Coursework", { exact: true }).click();
+  const coursework = course.getByRole("checkbox", { name: "Coursework" });
+  assert.ok(await coursework.isChecked());
   const minimum = course.getByLabel("Minimum course number");
   assert.equal(await minimum.inputValue(), "");
   await minimum.fill("300");
-  await minimum.fill("");
-  await course.getByText("Move up").click();
+  await coursework.uncheck();
+  assert.equal(await minimum.count(), 0);
+  await coursework.check();
+  assert.equal(await minimum.inputValue(), "");
+  await course.getByText("Entry types · Coursework", { exact: true }).click();
+  await button("Reorder Coursework").press("ArrowUp");
   await course.getByLabel("Section title").fill("Selected Studies");
   await addSection("Custom section");
   await addSection("Experience");
   await addSection("Experience");
-  const roles = find("form details > details").filter({
+  const roles = find("form .rule > details").filter({
     has: find("summary").filter({ hasText: /Experience/ }),
   });
   for (let i = 0; i < 2; i++) {
     const group = roles.nth(i);
     await group.locator("summary").first().click();
-    await group.getByText("Sources, filters and limits").click();
+    await group.getByText("Selection rules").click();
     await group.getByLabel("Max entries").fill(String(i + 1));
     await group.getByLabel("Bullets per entry").fill("2");
   }
-  await click("Choose entries");
-  await click("Create résumé");
+  await click("Start draft");
+  await click("Save draft");
   await ready();
   assert.deepEqual(
     await find(".section > summary").evaluateAll((nodes) =>
@@ -738,6 +853,17 @@ async function exercise(page) {
       "Experience",
     ],
   );
+  const firstSection = (title) => page.waitForFunction(
+    (title) => document.querySelector(".section > summary")?.textContent.trim() === title,
+    title,
+  );
+  await button("Reorder Education").press("ArrowUp");
+  await firstSection("Education");
+  await ready();
+  assert.ok(await button("Reorder Education").evaluate((el) => el === document.activeElement));
+  await click("Undo");
+  await firstSection("Selected Studies");
+  await ready();
   await click("Résumé actions");
   await page.getByText("Save a copy or template").click();
   await field("Name").fill("Study layout");
@@ -746,11 +872,14 @@ async function exercise(page) {
   await drafts();
   await newResume.click();
   await click("Use Study layout template");
-  await page.getByText("Sections · Automatic", { exact: true }).click();
+  await page.getByText("Start from a template", { exact: true }).click();
+  await targetSelect.selectOption("2");
+  await click("Use this section order");
+  assert.equal(await targetSelect.inputValue(), "2");
   for (const value of ["2", "0"]) {
     await targetSelect.selectOption("custom");
     await field("Pages").fill(value);
-    await click("Use Study layout sections and target");
+    await click("Use this page target");
     assert.equal(await targetSelect.inputValue(), "1");
     assert.equal(await field("Pages").count(), 0);
   }
@@ -760,8 +889,8 @@ async function exercise(page) {
       String(i + 1),
     );
   await click("Build for me");
-  await click("Review selection");
-  await click("Create résumé");
+  await click("Start draft");
+  await click("Save draft");
   await ready();
   await page.getByText("Content suggestions", { exact: true }).click();
   await click("Suggest additions");
@@ -770,8 +899,8 @@ async function exercise(page) {
   await drafts();
   await newResume.click();
   await click("Choose entries myself");
-  await click("Choose entries");
-  await click("Create résumé");
+  await click("Start draft");
+  await click("Save draft");
   await ready();
   assert.equal(await find(".section > summary").count(), 0);
   // Custom records have no built-in type descriptor. Exercise them last so
@@ -815,7 +944,7 @@ async function exercise(page) {
   await page.getByRole("button", { name: /^Water survey/ }).click();
   assert.equal(await field("Value").inputValue(), "North");
   await field("Title").fill("Water survey report");
-  await page.getByText("Résumé & portfolio", { exact: true }).click();
+  await page.getByText("Résumé preferences", { exact: true }).click();
   const preference = page.getByRole("combobox", { name: "Résumé preference" });
   assert.equal(await preference.inputValue(), "0");
   await preference.selectOption("-1");
@@ -899,6 +1028,11 @@ async function exercise(page) {
   assert.deepEqual(updated.fields, report.fields);
   await click("Use light theme");
   await click("New entry");
+  assert.equal(await field("Custom type").inputValue(), "research");
+  await field("Custom type").fill("other");
+  await click("Reset");
+  await click("Continue");
+  assert.equal(await field("Custom type").inputValue(), "research");
   await page
     .getByRole("combobox", { name: "Entry type" })
     .selectOption("project");
@@ -908,9 +1042,19 @@ async function exercise(page) {
   await field("Text label").fill("Team size");
   await field("Value").fill("6");
   await destination.selectOption("both");
-  await page.getByText("Résumé & portfolio", { exact: true }).click();
+  await page.getByText("Résumé preferences", { exact: true }).click();
   await preference.selectOption("1");
-  await field("Public description").fill("Interactive maps for commuters.");
+  await page.getByText("Private notes", { exact: true }).click();
+  await field("Private notes").fill("Internal planning notes");
+  await page.getByText("Portfolio description", { exact: true }).click();
+  await field("Portfolio description").fill("Interactive maps for commuters.");
+  const publish = field("Show this entry in portfolio");
+  await publish.uncheck();
+  const hiddenField = dialog.getByText("Hidden from the portfolio while this entry is off.");
+  assert.ok(await hiddenField.isVisible());
+  assert.equal(await field("Portfolio description").inputValue(), "Interactive maps for commuters.");
+  await publish.check();
+  assert.equal(await hiddenField.count(), 0);
   await dialog.locator("footer").scrollIntoViewIfNeeded();
   await capture("publication");
   await click("Save entry");
@@ -918,22 +1062,24 @@ async function exercise(page) {
   const project = (await libraryState())[0].entries.find(
     (e) => e.data.name === "Transit ridership",
   );
+  assert.equal(project.data.notes, "Internal planning notes");
   assert.equal(project.data.sort_hint, 1);
   assert.equal(project.fields[0].destination, "both");
   assert.equal(project.fields[0].content, "6");
   assert.equal(project.description, "Interactive maps for commuters.");
   assert.equal(project.data.exclude_from_portfolio, false);
   await menu.click();
-  await find('header a[href="/settings#history"]').click();
-  await find("#history[open]").waitFor();
-  const review = find("#history .row").filter({ hasText: /^entry_update/ })
+  await find('header a[href="/history"]').click();
+  await page.getByRole("heading", { name: "Change history" }).waitFor();
+  await find("#history .row").filter({ hasText: "Transit ridership" }).first().waitFor();
+  await capture("history");
+  const review = find('#history [data-action="entry_update"]')
     .getByRole("button", { name: "Review revert" }).first();
   await review.click();
   await page.getByRole("dialog").getByRole("button", { name: "Apply revert" }).waitFor();
   await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
   assert.equal(
-    await find("#history .row")
-      .filter({ hasText: /^create/ })
+    await find('#history [data-action="create"]')
       .getByRole("button", { name: "Review revert" })
       .count(),
     0,
@@ -951,8 +1097,8 @@ async function exercise(page) {
   await click("Clear filters");
   // A public description can change in a second client while the form is open.
   await page.locator('[id="record-' + project.id + '"] .title').click();
-  await page.getByText("Résumé & portfolio", { exact: true }).click();
-  await field("Public description").fill("Draft text");
+  await page.getByText("Résumé preferences", { exact: true }).click();
+  await field("Portfolio description").fill("Draft text");
   const concurrent = await page.evaluate(
     ({ path, entry_id }) => window.__TAURI_INTERNALS__.invoke("api", {
       path,
@@ -967,7 +1113,7 @@ async function exercise(page) {
   assert.ok(concurrent.ok, JSON.stringify(concurrent.error));
   await click("Save entry");
   await dialog.getByRole("alert").filter({ hasText: /description changed/i }).waitFor();
-  assert.equal(await field("Public description").inputValue(), "Draft text");
+  assert.equal(await field("Portfolio description").inputValue(), "Draft text");
   assert.equal(
     (await libraryState())[0].entries.find((e) => e.id === project.id).description,
     "New public text",
@@ -980,7 +1126,6 @@ async function exercise(page) {
   await click("Reset");
   await click("Continue");
   assert.equal(await field("Title").inputValue(), "Water survey report");
-  await dialog.getByText("Related", { exact: true }).click();
   await field("Find related entries").fill("Transit ridership");
   await dialog.getByRole("button", { name: /^Transit ridership/ }).click();
   await click("Save entry");

@@ -1,19 +1,28 @@
 <script lang="ts">
   import { type Descriptor, type Fields } from "$lib/api";
   import { linkKeys, type EntryForm } from "$lib/entryForm";
+  import { eventDates } from "$lib/text";
   let {
     draft = $bindable(),
     descriptor,
   }: { draft: EntryForm; descriptor?: Descriptor } = $props();
   const labels: Fields = {
-    start_date: "Start",
-    end_date: "End",
-    aliases: "Aliases",
-    needs_context: "Match near",
+    start_date: "Start date",
+    end_date: "End date",
+    started: "First used",
+    years: "Years of experience",
+    expires: "Expiration date",
+    graduation: "Graduation date",
+    aliases: "Other names for this skill",
+    needs_context: "Require a nearby word",
     coauthors: "Coauthors",
     code: "Course code",
     notes: "Private notes",
     project_type: "Project type",
+  };
+  const hints: Fields = {
+    aliases: "For Kubernetes, add K8s to match either spelling in job postings.",
+    needs_context: "For R, add statistics to require it within 40 characters of R. Leave blank to match R anywhere.",
   };
   const fields = $derived(
     (descriptor?.fields ?? [{ name: "title", label: "Title" }])
@@ -47,7 +56,7 @@
     class:wide={f.multiline ||
       ["aliases", "coauthors", "needs_context"].includes(key)}
   >
-    {labels[key] ?? f.label}
+    {key === "date" ? eventDates[draft.kind] ?? f.label : labels[key] ?? f.label}
     {#if f.multiline}
       <textarea rows="3" bind:value={draft.values[key]}></textarea>
     {:else if key === "skill_kind"}
@@ -73,22 +82,30 @@
           ? "YYYY-MM"
           : key === "end_date"
             ? "YYYY-MM or Present"
+            : key === "started" ? "YYYY or YYYY-MM"
             : ["aliases", "coauthors", "needs_context"].includes(key)
               ? "Separate with commas"
               : undefined}
+        aria-describedby={hints[key] ? "hint-" + key : undefined}
         bind:value={draft.values[key]}
       />
     {/if}
   </label>
+  {#if hints[key]}
+    <small class="wide muted" id={"hint-" + key}>{hints[key]}</small>
+  {/if}
 {/snippet}
 <div class="facts">
   {#each fields.filter((f) => !more.includes(f)) as f}{@render field(f)}{/each}
 </div>
 {#if more.length}
-  <details open>
-    <summary>Experience and matching</summary>
+  <div class="facts">
+    {#each more.filter((f) => !hints[f.name]) as f}{@render field(f)}{/each}
+  </div>
+  <details open={!!(draft.exact || draft.values.aliases || draft.values.needs_context)}>
+    <summary>Job matching</summary>
     <div class="facts">
-      {#each more as f}{@render field(f)}{/each}
+      {#each more.filter((f) => hints[f.name]) as f}{@render field(f)}{/each}
       {#if draft.kind === "skill"}<label
           ><input type="checkbox" bind:checked={draft.exact} />Match exact case</label
         >{/if}
@@ -97,6 +114,10 @@
 {/if}
 
 <style>
+  small {
+    margin-top: -0.65rem;
+    font-size: 0.87rem;
+  }
   .facts {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));

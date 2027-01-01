@@ -114,9 +114,7 @@
   }
 </script>
 
-<button type="button" class:compact onclick={refresh}
-  >{compact ? "Portfolio preview" : "Preview and export"}</button
->
+<button type="button" class:compact onclick={refresh}>Portfolio preview</button>
 <dialog
   bind:this={dialog}
   aria-labelledby="portfolio-heading"

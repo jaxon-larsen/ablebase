@@ -38,7 +38,15 @@ Run `ablebase json --help` for the current command list. An unrecognized command
 
 ### Library evidence in API 3
 
-These requests write shared data. Replace `<role-id>` with the first response's `result.entry_id`. Use the bullet's own returned ID for future updates.
+By default, `library.open` validates the selected database and returns `db_path` and `schema_version`. To load the Library in the same request, send this API 3 envelope.
+
+```json
+{"schema_version":3,"command":"library.open","params":{"include_entries":true}}
+```
+
+The response adds `result.library` with the same `entries`, `links` and `kinds` as an unfiltered `entry.list`. Entries, bullets and links share one SQLite read transaction. Use a fresh `entry.list` to see subsequent changes. Treat both responses as private Library data.
+
+The following example creates, updates and reads shared data. Replace `<role-id>` with the first response's `result.entry_id`. Use the bullet's own returned ID for future updates.
 
 ```jsonl
 {"schema_version":3,"command":"entry.create","params":{"kind":"experience","title":"Engineer","organization":"Example","skills":[{"name":"Kubernetes","aliases":["K8s"]}]}}
@@ -85,13 +93,13 @@ Use `resume.assemble` for the same selection workflow as Desktop. The first call
 ```
 
 - Supply `mode` and `label`. A template supplies style and a default page target. Omitting `sections` suggests headings from Library types, with experience before education. Only populated suggestions appear. Explicit section definitions preserve order, repeated and empty sections. An explicit empty array starts without sections. Direct `resume.create` and `resume.build` keep their original template defaults.
-- The reply includes `document`, `page_count`, `overflow_pages`, `svg`, `report`, `suggestions`, `candidates`, `basis_id` and `preview_id`. To refine the selection, repeat the initial inputs with the returned `basis_id` and the complete ordered `edits` array. Use `add_section` with an explicit ID before adding evidence to a new section. Give each `add_evidence` a unique `placement_id`. Reference the specific placement in `remove_placement` or `move_placement`. Section updates, moves and removals, `set_style` and `set_page_target` are supported. Edits run after initial packing and never trigger a second automatic selection.
+- The reply includes `document`, `page_count`, `overflow_pages`, `svg`, `document_map`, `edit_regions`, `report`, `suggestions`, `candidates`, `basis_id` and `preview_id`. To refine the selection, repeat the initial inputs with the returned `basis_id` and the complete ordered `edits` array. Use `add_section` with an explicit ID before adding evidence to a new section. Give each `add_evidence` a unique `placement_id`. Reference the specific placement in `remove_placement` or `move_placement`. Section updates, moves and removals, `set_style` and `set_page_target` are supported. Edits run after initial packing and never trigger a second automatic selection.
 - Repeat the reviewed request with `confirm: true` and its latest `preview_id` to save revision 1. Stale evidence or a changed proposal requires another review. `strict_fit: true` allows an overlong preview and rejects saving it. Strict fit requires a positive PDF target.
-- For flags use `ablebase resume assemble --mode automatic --label General --page-target 1`, then repeat with `--confirm --preview-id <id>`. Use `--params-file` for edits. Each confirmed invocation creates a separate résumé.
+- For flags use `ablebase resume assemble --mode automatic --label General --page-target 1`, then repeat with `--confirm --preview-id <id>`. Use `--params-file` for edits. Each confirmed invocation creates a separate résumé. Cancel by omitting the confirmation request. To edit wording, use [resume.edit](#editing-and-review-in-api-3) with the saved ID and revision. Use the occurrence ID from the reviewed document to distinguish repeated text.
 
 ### Templates and limits in API 3
 
-Use `template.list` and `template.sections` with empty params to discover templates and section choices. Use `template.get` with `template_id` for one design. Use `template.preview` with the same ID (CLI `template preview --template-id professional`) for a first-page `svg` and sample `document_map` rendered with fictional text. Both create and build accept an ordered `sections` override. An empty array removes all sections. A title can be changed independently of the source kinds. Set `linked_only: true` on a section accepting skills to require a link to evidence for automatic selection. It defaults to false.
+Use `template.list` and `template.sections` with empty params to discover templates and section choices. In Desktop, **Use this section order** copies the selected template’s `sections` into assembly. **Use this page target** applies `page_target` independently. Use `template.get` with `template_id` for one design. Use `template.preview` with the same ID (CLI `template preview --template-id professional`) for a first-page `svg` and sample `document_map` rendered with fictional text. Both create and build accept an ordered `sections` override. An empty array removes all sections. A title can be changed independently of the source kinds. Set `linked_only: true` on a section accepting skills to require a link to evidence for automatic selection. It defaults to false.
 
 ```jsonl
 {"schema_version":3,"command":"resume.build","params":{"page_target":0,"sections":[{"title":"Leadership","sources":["experience"],"tags":["lead"],"max_entries":2,"per_entry":3},{"title":"Other work","sources":["experience"],"max_bullets":4},{"title":"Skills","sources":["skill"],"skill_target":4,"max_entries":6,"max_skills_per_heading":3},{"title":"Coursework","sources":["class"],"min_course_number":300}]}}
@@ -217,7 +225,11 @@ Replace the entire v2 envelope. There is no compatibility mode. Store the return
 
 ### Library settings and site export
 
-`library open` validates the selected current database and returns `db_path` and `schema_version`. The CLI uses the requested path for that invocation. Desktop remembers successful explicit opens and creations. `library revisions` returns `items` with optional `target_id` and `limit` filters. Check `can_revert` for a supported action with a prior value. Call `library revert` with `id` first to preview field-level diffs, privacy flags, and conflicts (`preview_id`), then repeat with `confirm: true` and `preview_id` (plus optional `overwrite_conflicts: true` if newer edits overlap the reverted fields). Reversing a recorded entry or bullet revert uses the same comparison. Older entry and bullet updates without a recorded new value are flagged with `legacy_full_snapshot: true`. Newer revisions record `new_value` so unrelated subsequent edits (such as a later privacy exclusion) stay untouched. Reverting an entry edit leaves saved drafts intact. Reversing a deletion fails with `conflict` if the record or one of its children already exists, even with `overwrite_conflicts`.
+The CLI uses the requested path for that invocation. Desktop remembers successful explicit opens and creations. See [opening and reading evidence](#library-evidence-in-api-3) for the optional Library snapshot.
+
+`library revisions` returns up to 50 items by default. Supply `target_id` to filter or `limit` to change the count. [Change history](builder.md#review-shared-changes) uses each item's `id`, `action`, `target_id`, `target_kind`, `source`, `created_at` and `can_revert`. Only offer a revert when `can_revert` is true.
+
+Call `library revert` with `id` first to preview field-level diffs, privacy flags, and conflicts (`preview_id`), then repeat with `confirm: true` and `preview_id` (plus optional `overwrite_conflicts: true` if newer edits overlap the reverted fields). Reversing a recorded entry or bullet revert uses the same comparison. Older entry and bullet updates without a recorded new value are flagged with `legacy_full_snapshot: true`. Newer revisions record `new_value` so unrelated subsequent edits (such as a later privacy exclusion) stay untouched. Reverting an entry edit leaves saved drafts intact. Reversing a deletion fails with `conflict` if the record or one of its children already exists, even with `overwrite_conflicts`.
 
 For `replace_import`, the preview compares the current and incoming library, including résumé names, revisions and template and receipt counts. The preview ID covers the full backup state. Any intervening draft or Library change requires another preview. Applying the revert replaces saved documents and history and returns the path to a verified pre-revert ZIP in `backup`.
 

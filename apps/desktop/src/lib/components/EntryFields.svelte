@@ -6,7 +6,8 @@
     rows = $bindable(),
     kind,
     custom,
-  }: { rows: FieldRow[]; kind: string; custom: boolean } = $props();
+    parentHidden,
+  }: { rows: FieldRow[]; kind: string; custom: boolean; parentHidden: boolean } = $props();
   let adding = $state(false);
   let group: HTMLElement;
   async function add(type: FieldRow["kind"]) {
@@ -63,6 +64,9 @@
           changes.dirty = true;
         }}>Remove</button
       >
+      {#if parentHidden && !custom && ["portfolio", "both"].includes(row.destination)}
+        <small class="muted">Hidden from the portfolio while this entry is off.</small>
+      {/if}
     </div>
   {/each}
   <div class="row">
@@ -85,6 +89,9 @@
     grid-template-columns: 1fr 1.8fr 1fr auto;
     align-items: end;
     gap: 0.55rem;
+  }
+  .field-row small {
+    grid-column: 1 / -1;
   }
   @media (max-width: 680px) {
     .field-row {

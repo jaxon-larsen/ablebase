@@ -1,6 +1,6 @@
 # Ablebase Desktop design specification
 
-**Implemented for review in the working tree based on `a5f2fe8` (future layouts and favorites remain deferred).** This replaces the earlier workflow proposal. The [inventory](functionality-inventory.md) describes 0.3.2 at `a5f2fe8`. The [migration plan](migration-plan.md) maps current operations to delivery phases, compatibility work and acceptance checks. Follow the [product principles](principles.md).
+This specification records the 0.4 cutover and subsequent UI decisions. Use the [builder guide](builder.md) for the controls in the current checkout. The [simplification plan](desktop-simplification.md) separates remaining design work from implemented changes. The [0.3.2 inventory](functionality-inventory.md), [migration plan](migration-plan.md) and [principles](principles.md) explain the earlier constraints.
 
 [Saving](#ownership-and-saving) · [Visual system](#visual-system-and-shell) · [Library](#library) · [Creation](#résumés-and-creation) · [Editor](#résumé-editor) · [Settings](#settings-recovery-and-maintenance)
 
@@ -28,7 +28,8 @@ A Library **source** is a reusable fact. A **placement** is one occurrence on on
 | User action | Result | Recovery |
 | --- | --- | --- |
 | Edit in Library | Changes reusable evidence for future use. Existing documents retain their copies. | Supported Library history revert. |
-| Choose from Library | Copies selected facts with source identity into the chosen section or parent. | Draft Undo. |
+| Choose from Library | Copies selected facts with source identity into the chosen section or parent. | Before first save, change the selection or cancel. After saving, use draft Undo for subsequent edits. |
+| Save draft or confirm Save draft and edit | Saves the reviewed proposal as a new document at revision 1. | Canceling the prompt for a selected line leaves the proposal unsaved. After saving, delete the draft from Résumés if it is no longer needed. |
 | Create inline, **Just this résumé** | Saves an independent placement. Creates no Library record or link. | Draft Undo. It can be shared later. |
 | Create inline, **Add to Library** | Shows the proposed new or reused records. Confirmation saves the placement and its source association. | Undo affects the résumé only. Shared changes have separate history. |
 | Edit a sourced bullet, **Just this résumé** | Changes that occurrence. Other occurrences, documents and the Library keep their wording. | Draft Undo or compare and use the Library wording. |
@@ -40,7 +41,7 @@ Never silently save to the Library. A missing source is different from an intent
 
 ## Visual system and shell
 
-Use direction B throughout, with a narrow, useful index and a continuous reading surface. The primary destinations are **Library** and **Résumés**. Keep the active library name visible. Its menu reaches Open, New, Settings, backup, restore and shared history. Keep a route to résumé creation from the Library. In a draft, Résumés returns to the saved list. Keep previous query, scroll and selection scoped to that library.
+Use direction B throughout, with a narrow, useful index and a continuous reading surface. The primary destinations are **Library** and **Résumés**. Keep the active library name visible. Its menu reaches Open, New, Settings, backup, restore and shared history. Place **New résumé** beside **New entry** in the Library toolbar. Keep **Change history** directly accessible from the Library, the library menu and Settings. In a draft, Résumés returns to the saved list. Keep previous query, scroll and selection scoped to that library.
 
 ### Visual reference
 
@@ -73,7 +74,7 @@ Every form tracks pending changes, including skills, links, filters that replace
 - **Browse.** Group by type in a continuous list. Show title, organization, dates, bullets and linked skills. Compact skill rows expand to show connections. Type filters with counts include custom types. Label any jump links separately. Keep exclusions, unlinked entries and tags available as filters. Distinguish an empty library from zero results and offer Clear filters.
 - **Search.** Preserve title, organization, alias, keyword and bullet search. Extend it to linked skills and tags. Reveal the relevant match even in a collapsed group. Sort beside search by type, name, date or résumé preference. Browsing never changes the data used to rank evidence.
 - **Edit.** One visible Edit opens the typed form. Preserve save, cancel/reset and confirmed deletion. Clicking a bullet edits it directly. Put **Add bullet** immediately after the bullet list, before tags. Allow pasting multiple lines and reviewing them as separate bullets. Keep the saved parent fixed. Show what deletion affects, including links, children and wording alternatives. Saved drafts keep their snapshots.
-- **Connect.** Search Skills and Related separately. Present queued and saved links together. Resolve exact names and aliases, disambiguate by ID, confirm creation of unknown skills and remove links explicitly. An empty queue never unlinks existing skills. Navigate relationships both ways with a return path. Keep skill associations on the parent.
+- **Connect.** Show **Skills** and **Related entries** in the form. On skills, use **Used in** for supporting evidence. Search the Library index, including bullet text. Results wrap into separate rows. Support arrow keys, Enter and Escape. Only an explicit selection changes links. Keep skill creation separate from linking existing evidence.
 
 ### Fields and publication
 
@@ -94,7 +95,9 @@ Carry forward [every typed field](functionality-inventory.md#what-a-person-can-s
 
 New entries and bullets keep the existing portfolio default of inclusion. New fields still require a destination choice before publication. For new text fields selected for a résumé, print the label and value together, for example “Team size: 6”. Preserve the formatting of older text fields.
 
-**Résumé & portfolio** separates automatic generation eligibility, general résumé preference, portfolio visibility and public description. **Automatic** means no preference. **Prefer** and **Deprioritize** influence general ranking while both remain eligible. Keep explicit exclusion separate from manual use. Preserve legacy ordering until deliberately changed. Tags filter sections. Keywords aid matching. Child visibility respects the parent. Honor legacy portfolio fallback for absent flags. Show the actual printable subset, including fields intentionally omitted by the [snapshot builder](../crates/ablebase-build/src/generate/snapshot.rs).
+**Résumé preferences** separates automatic eligibility and general ranking from publication. **Automatic** means no preference. **Prefer** and **Deprioritize** keep entries eligible. Preserve existing numeric preferences until deliberately changed. **Preview résumé content** shows the printable subset. **Job matching** groups skill aliases, nearby words and case sensitivity. Use the [field mapping](scoring.md#skill-matching-controls) when reviewing labels.
+
+**Show this entry in portfolio** controls the entry, description, fields and bullets. **Show this bullet in portfolio** applies to one bullet. Parent exclusion overrides child choices without erasing them. Keep **Private notes** and **Portfolio description** independent and preserve the [legacy defaults](schema.md#identity-and-visibility).
 
 ## Résumés and creation
 
@@ -106,14 +109,14 @@ Open on a searchable list, most recently edited first. Offer name and creation-d
 
 Keep the name, style chooser, page target and **Require PDF to fit** in the same relative positions for both paths. Offer positive whole-page targets and Unlimited. Disable strict fit for Unlimited. Changing style never resets the page target, selections or ordering.
 
-1. **Build for me.** Without a posting, propose a general draft. With a posting, paste text, review skills and then propose content. Derive sections from available evidence, confirmed skills, eligibility rules and available space. Put eligible experience before education. Show the proposed selection before saving. If nothing qualifies, explain the cause where known and offer Library entry or manual composition.
-2. **Choose entries myself.** Group Library entries by type. Start with contact details and no selected evidence. Create sections as items are chosen. Allow starting empty to add the first item inline, including from an empty library. Use the empty outline and section tools in this path. Keep one editor for both starting points.
+1. **Build for me.** Without a posting, propose a general draft. With a posting, paste text, review skills and then propose content. Derive sections from available evidence, confirmed skills, eligibility rules and available space. Put eligible experience before education. Open the editor with the proposed sections in reading order. Open the picker on request. If nothing qualifies, explain the cause where known and offer Library entry or manual composition.
+2. **Choose entries myself.** **Start draft** opens the editor with available contact details. **Add from Library** opens the picker grouped by type. Create sections as items are chosen. Allow starting empty to add the first item inline, including from an empty library. Use the empty outline and section tools in this path. Keep one editor for both starting points.
 
-In either path, preview selected entries and bullets, resulting sections, order and measured page count. Preserve choices through Back, style preview and retries. A change that would replace explicit choices requires review. Only final confirmation creates a named document. Cancellation, invalid input or strict build overflow creates no draft. Save a separate document for each build. Reopening, duplicating and downloading never rebuild.
+In either path, preview selected entries and bullets, resulting sections, order and measured page count. Preserve choices through Back, style preview and retries. A change that would replace explicit choices requires review. Use **Fit page** or **Fit width** with a scrollable stack of full sheets. **Save draft** creates the named document. Selecting a line first offers **Save draft and edit**. On confirmation focus the selected occurrence. Carry expanded sections, the current page position and zoom across the first save. Before saving, Undo and Redo operate on in-memory edit groups. Start the saved document at revision 1. Cancellation, invalid input or strict build overflow creates no draft. Save a separate document for each build. Reopening, duplicating and downloading never rebuild.
 
 ### Matching and selection
 
-- **Review skills.** Show proposed and uncertain matches, actual matching terms, reason, required/preferred/mentioned status, support gaps, possible duplicates and unmatched terms. Search by name, category or alias. Keep name/relevance sorting, manual additions, individual toggles and Clear all. A possible duplicate remains distinct. Resolve ambiguity explicitly.
+- **Review skills.** Show proposed and uncertain matches, actual matching terms, reason, required/preferred/mentioned status, support gaps, possible duplicates and unmatched terms. Search by name, category or alias. Keep name/relevance sorting, manual additions, individual toggles and **Clear selection**. A possible duplicate remains distinct. Resolve ambiguity explicitly.
 - **Confirm.** Review alone persists nothing. Editing the posting invalidates confirmation. Distinguish no posting, unreviewed posting and a deliberately empty confirmed set. Never expand confirmation in order to fill space. Keep lexical fallback and visible warnings if optional reranking fails. Preserve [ranking behavior](scoring.md) and [packing rules](packer.md).
 - **Explain omissions.** Distinguish automatic exclusion, missing support, unconfirmed skill, section incompatibility, a limit and page fit when the engine knows the reason. Show corrective actions and the saved posting, build notes and warnings. Keep detailed scores and reports accessible to automation. Never infer why something was cut from absence alone.
 
@@ -126,7 +129,7 @@ In either path, preview selected entries and bullets, resulting sections, order 
 | Page target | The desired whole-page PDF budget or Unlimited | Text, appearance and selection |
 | Saved template | A reusable design and optional section and target recommendations | Draft content, job posting, history and receipts |
 
-Use one keyboard-accessible style gallery. Show fictional samples before there is content and the actual selection when previewing an edit. Handle loading, unavailable and blank states. Preserve the nine [existing starters and their definitions](functionality-inventory.md#templates-and-sections), five appearances, custom templates, IDs, library default and deletion fallback. Applying a saved setup is an explicit choice distinct from changing style. Preview structural changes. Never silently impose a starter’s sections.
+Use one keyboard-accessible style gallery. Show fictional samples before there is content and the actual selection when previewing an edit. Handle loading, unavailable and blank states. Preserve the nine [existing starters and their definitions](functionality-inventory.md#templates-and-sections), five appearances, custom templates, IDs, library default and deletion fallback. In **Start from a template**, show the proposed headings and page count. **Use this section order** and **Use this page target** act independently. **Customize sections** exposes order, names and selection rules.
 
 Allow adding, repeating, renaming, moving and removing sections. Preview populated removals and require confirmation. Separate headings from sources, including custom types, Other, profile summary and cross-parent achievements. Retain manual-only and hidden sections. Keep all 19 section choices, include-all and exclude-any tag rules, linked-only skills, course floor with unnumbered courses allowed, and automatic order by default, name, relevance or date. Keep caps for entries, bullets, bullets per entry and skills per heading, plus the skill target. An unset cap differs from zero. Changes to rules alone never trim an existing draft.
 
@@ -136,7 +139,7 @@ Allow adding, repeating, renaming, moving and removing sections. Preview populat
 
 ### Work on the document
 
-The header contains the résumé name, Undo, Redo, one **Download** menu and a secondary actions menu. Keep the outline narrow. Provide section navigation and order, adding content, Style, Layout, the posting if present and **Compare with Library**. Put less frequent actions such as saving a template, review details and receipt history in context. Show page count and actionable warnings without covering the page.
+The header contains the résumé name, Undo, Redo, one **Download** menu and a secondary actions menu. Keep the outline narrow. Show handles whenever two or more sections are visible. Support dragging, arrow keys and the section’s **More** menu. Return focus to the moved section and announce its position. Place **Add section** below the list. Keep Style, Layout, the posting if present and **Compare with Library** in the outline. Put less frequent actions such as saving a template, review details and receipt history in context. Show page count and actionable warnings without covering the page.
 
 | Select | What opens |
 | --- | --- |
@@ -183,8 +186,8 @@ Use context-specific **Add entry**, **Add bullet** or **Add skill** beside the r
 ## Settings, recovery and maintenance
 
 - Keep default templates, save-from-draft, deletion confirmation and fallback per library. Theme and local ranking preferences are separate from résumé styling. Preserve explicit model enable, disable, readiness, override and cache path display, preparation, repair and confirmed managed-cache deletion. Lexical ranking works offline by default.
-- Keep private ZIP backup, previewed merge and replacement, older-library conversion, recovery and the most recent 50 shared changes. Offer Revert only for supported changes with a prior value. Show what will be restored. A shared revert records a new change and leaves draft text alone.
-- Keep **Portfolio export** separate from backup and résumé download. Preview the exporter's actual supported public graph, descriptions, contacts, bullets and links. Explain omitted custom types and effective visibility. Private notes and alternate bullet wording stay out. No hosting or publishing.
+- Keep private ZIP backup, previewed merge and replacement, older-library conversion, recovery and a dedicated **Change history** page for the most recent 50 shared changes. Offer **Review revert** only for supported changes with a prior value. Show what will be restored. Reverting an entry or bullet leaves draft text alone. Reverting a whole-library replacement restores drafts and history too.
+- Keep **Portfolio preview** and JSON export separate from backup and résumé download. Preview the exporter's actual supported public graph, descriptions, contacts, bullets and links. Explain omitted custom types and effective visibility. Private notes and alternate bullet wording stay out. No hosting or publishing.
 - Keep version display, startup and manual update checks, unavailable/error/progress states, dismissal, download, install and restart. Preserve compatible CLI synchronization and independent CLI update options. Keep maintenance available without a working active library where supported.
 
 ## Decisions still requiring validation

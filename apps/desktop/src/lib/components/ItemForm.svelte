@@ -10,6 +10,7 @@
   } from "$lib/api";
   import { changes, ask } from "$lib/changes.svelte";
   import Share from "./Share.svelte";
+  import { eventDates } from "$lib/text";
 
   let {
     item,
@@ -46,7 +47,8 @@
     organization: "Organization",
     gpa: "GPA",
     project_type: "Project type",
-    dates: "Dates",
+    graduation: "Graduation date",
+    semester: "Semester",
     text: "Text",
     name: "Skill name",
   };
@@ -234,7 +236,9 @@
           >Edit in panel</button
         >{:else}<div class:contact={profile}>
           <label
-            >{titles[key] ?? key.replaceAll("_", " ")}
+            >{key === "dates"
+              ? kind === "role" ? "Start and end dates" : eventDates[source?.kind ?? ""] ?? "Dates"
+              : titles[key] ?? key.replaceAll("_", " ")}
             {#if key === "text" || key === "details"}
               <textarea
                 rows={short ? 5 : 3}

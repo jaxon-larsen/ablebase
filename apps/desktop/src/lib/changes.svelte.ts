@@ -1,13 +1,14 @@
 import { beforeNavigate, goto } from "$app/navigation";
 import { onDestroy } from "svelte";
 
-export const changes = $state({ dirty: false, busy: false, prompt: "" });
+export const changes = $state({ dirty: false, busy: false, prompt: "", confirmLabel: "" });
 let resolveChoice: ((accepted: boolean) => void) | undefined;
 
 // The desktop dialog plugin can supply an asynchronous window.confirm.
 // Use one explicit decision for navigation and destructive operations.
-export function ask(message: string): Promise<boolean> {
+export function ask(message: string, confirmLabel = ""): Promise<boolean> {
   if (resolveChoice) return Promise.resolve(false);
+  changes.confirmLabel = confirmLabel;
   changes.prompt = message;
   return new Promise((resolve) => {
     resolveChoice = resolve;

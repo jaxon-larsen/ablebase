@@ -6,11 +6,13 @@
     active,
     inline,
     typeText,
+    fitPage = false,
   }: {
     inline?: { text: string };
     typeText?: (v: string) => void;
     active?: string;
     preview: Preview;
+    fitPage?: boolean;
     edit?: (id: string) => void;
   } = $props();
   let labels = $derived(
@@ -24,7 +26,11 @@
     : []}
   {@const src =
     "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg.trim())}
-  <div class="sheet">
+  <div
+    class="sheet"
+    class:fit={fitPage}
+    style:--paper-ratio={preview.document.style.paper_size === "a4" ? 210 / 297 : 8.5 / 11}
+  >
     {#if inline && regions.length}
       {@const top = Math.min(...regions.map((a) => a.y))}
       {@const end = Math.max(...regions.map((a) => a.y + a.height))}
@@ -44,7 +50,7 @@
         <img alt="" {src} />
       </div>
     {:else}
-      <img alt={"Résumé page " + (i + 1)} {src} />
+      <img style:aspect-ratio="var(--paper-ratio)" alt={"Résumé page " + (i + 1)} {src} />
       {#if edit || active}
         {#each preview.edit_regions[i] ?? [] as area, j}
           <button
@@ -72,6 +78,11 @@
     background: white;
     border: 1px solid var(--line);
     overflow: hidden;
+    scroll-margin-top: 5rem;
+  }
+  .sheet.fit {
+    width: min(100%, calc((var(--page-height, 100dvh - 12rem) - 2px) * var(--paper-ratio)));
+    margin-inline: auto;
   }
   .slice {
     position: relative;

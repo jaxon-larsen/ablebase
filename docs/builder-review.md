@@ -10,7 +10,7 @@ There is still coordination cost. A new section option like `linked_only` needs 
 
 **The builder covers common paths and part of the flexibility goal.** The [nine starters](../crates/ablebase-core/src/builder.rs) include Blank and use five style presets. A user can pick a sample, set a page goal and start. They can reorder or repeat sections, mix manual and generated content, edit directly from a page and save a reusable template. Filters and limits stay collapsed. An optional link filter and advisory duplicate checks preserve manual control.
 
-The presets all flow down one column. A starter couples a section order with a design. Applying just the appearance of another starter to a populated draft still requires adjusting individual controls. Advanced source kinds require typing internal names. Specialized records often share a generic entry form. Those limitations matter more than the number of starter names.
+The presets all flow down one column. The [style gallery](builder.md#design-and-page-size) now previews appearances on a populated draft. Creation can copy a template’s sections and target independently. Both paths now use the same editor and outline. Advanced entry types still require typing internal names.
 
 ## What the example review tested
 
@@ -27,7 +27,7 @@ This comparison covers over 30 example contexts. It is a desk review of layouts 
 
 ## Recommended order
 
-1. **Separate appearance from content.** Show the five existing designs as samples in the design editor. Preview one on the current draft, preserve section IDs, content, visibility and page target, then allow Save or Discard. Verify Undo and both exports. Keep the starter selection as the single choice needed to begin.
+1. **Check how people understand the first save.** Watch someone select evidence, reorder it, start a wording edit and return to the same page. Ask which changes they expect to persist and which Undo should reverse. See the [remaining UI work](desktop-simplification.md#remaining-work).
 2. **Make advanced edits discoverable.** Use the shared section catalog for named source choices and retain a path for custom kinds. Move edit payload construction out of the editor into typed, independently tested functions. Check that a mixed manual and generated draft survives a section change and template round trip.
 3. **Test the common tasks before adding layout controls.** Observe a first-time applicant, career changer and researcher choosing a design, correcting a bullet and exporting. Record whether they need advanced controls, lose content or misunderstand PDF versus Word page breaks. Repeat with keyboard navigation and a narrow window.
 4. **Prototype a second layout only if a task needs it.** Start with a sidebar and a defined reading order. Require the same text, predictable PDF extraction, correct click targets, stable fitting and an understandable Word rendering before offering it as a preset.

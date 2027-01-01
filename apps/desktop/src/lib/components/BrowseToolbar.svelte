@@ -133,6 +133,15 @@
     .toolbar :global(.primary) {
       grid-area: 1/2;
     }
+    .toolbar:has(:global(.new-resume)) {
+      grid-template-columns: minmax(0, 1fr) auto auto;
+    }
+    .toolbar :global(.new-resume) {
+      grid-area: 1/3;
+    }
+    .toolbar:has(:global(.new-resume)) .search {
+      grid-column: 1/3;
+    }
     .search,
     .toolbar select {
       width: 100%;
@@ -140,6 +149,9 @@
     }
   }
   @media (max-width: 560px) {
+    .toolbar:has(:global(.new-resume)) h1 {
+      font-size: clamp(1.55rem, 7vw, 2.3rem);
+    }
     .toolbar select {
       width: 8rem;
     }
@@ -151,6 +163,19 @@
     }
     .toolbar :global(.primary) {
       padding-inline: 0.5rem;
+    }
+  }
+  @media (max-width: 365px) {
+    .toolbar:has(:global(.new-resume)) {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .toolbar:has(:global(.new-resume)) h1 {
+      grid-column: 1/-1;
+    }
+    .toolbar:has(:global(.new-resume)) .search,
+    .toolbar:has(:global(.new-resume)) :global(.primary),
+    .toolbar :global(.new-resume) {
+      grid-area: auto;
     }
   }
 </style>

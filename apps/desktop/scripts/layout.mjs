@@ -3,6 +3,107 @@ import { join } from "node:path";
 
 import { apiCaller, assertNoHorizontalOverflow } from "./smoke-helpers.mjs";
 
+// Use enough content to exercise scrolling without relying on exact pagination.
+export async function verifyPagePreview({ page, db, drafts, click, button, ready, capture }) {
+  const call = apiCaller(page, db);
+  const { resume_id } = await call("resume.create", { label: "A4 sample" });
+  await call("resume.edit", {
+    resume_id,
+    expected_revision: 1,
+    edits: [{ op: "set_style", style: { paper_size: "a4" } }],
+  });
+  await call("template.save", { name: "Paper A4", resume_id });
+  for (let i = 1; i <= 30; i++) {
+    await call("entry.create", {
+      kind: "experience",
+      title: "Data project " + i,
+      organization: "Example",
+      changes: {
+        bullets: [
+          { text: "Built a reporting dashboard for passenger counts by rail and bus route." },
+          { text: "Taught analysts how to read station reports and report availability changes." },
+        ],
+      },
+    });
+  }
+  await page.setViewportSize({ width: 1280, height: 760 });
+  await drafts();
+  await page.locator("#new-resume").click();
+  await click("Use Paper A4 template");
+  await page.getByRole("combobox", { name: "Page target", exact: true })
+    .selectOption({ label: "Unlimited" });
+  await click("Start draft");
+  await button("Save draft").waitFor();
+  await page.waitForFunction(() => {
+    const images = [...document.querySelectorAll(".sheets img")];
+    return images.length > 0 && images.every((img) => img.naturalWidth);
+  });
+  const sheets = page.locator(".sheets");
+  const count = await sheets.locator(".sheet").count();
+  assert.ok(count >= 3, "A4 fixture must fill at least three pages");
+  // Reuse the same selection so the tighter target cannot repack it to one page.
+  await click("Back to setup");
+  const target = page.getByRole("combobox", { name: "Page target", exact: true });
+  await target.selectOption("1");
+  await page.getByLabel("Require PDF to fit").check();
+  await click("Start draft");
+  await button("Save draft").waitFor();
+  await page.setViewportSize({ width: 390, height: 760 });
+  assert.ok(await button("Save draft").isDisabled());
+  assert.ok(await button("Change target").isVisible(), "Show why saving is blocked in the outline");
+  await click("Page preview");
+  await click("Change target");
+  await target.selectOption("0");
+  await click("Start draft");
+  await button("Save draft").waitFor();
+  assert.ok(await button("Save draft").isEnabled());
+  assert.equal(await sheets.locator(".sheet").count(), count);
+  for (const [width, height] of [[390, 760], [900, 600], [1280, 760]]) {
+    await page.setViewportSize({ width, height });
+    if (width === 390) await click("Page preview");
+    for (const mode of ["Fit page", "Fit width"]) {
+      await click(mode);
+      await assertNoHorizontalOverflow(page);
+      const metrics = await sheets.evaluate((container) => {
+        container.scrollTop = container.scrollHeight;
+        const bounds = container.getBoundingClientRect();
+        return {
+          bottom: container.lastElementChild.getBoundingClientRect().bottom - bounds.bottom,
+          height: container.clientHeight,
+          width: container.clientWidth,
+          pages: [...container.querySelectorAll(".sheet")].map((sheet) => {
+            const image = sheet.querySelector("img");
+            return {
+              width: image.clientWidth,
+              height: image.clientHeight,
+              clipped: sheet.scrollHeight - sheet.clientHeight,
+            };
+          }),
+        };
+      });
+      const context = width + "px " + mode;
+      assert.equal(metrics.pages.length, count);
+      assert.ok(metrics.bottom <= 1, context + " cannot reach the final margin");
+      for (const sheet of metrics.pages) {
+        assert.ok(sheet.width > 0 && sheet.clipped <= 1, context + " clips a page");
+        assert.ok(Math.abs(sheet.height / sheet.width - 297 / 210) < 0.01, context);
+        if (mode === "Fit page") assert.ok(sheet.height <= metrics.height, context);
+        else assert.ok(sheet.width >= metrics.width * 0.9, context);
+      }
+      await capture("a4-" + width + "-" + mode.replace(" ", "-"));
+    }
+  }
+  await click("Save draft");
+  await ready();
+  assert.equal(await button("Fit width").getAttribute("aria-pressed"), "true");
+  const saved = page.locator(".proof .sheet");
+  assert.equal(await saved.count(), count);
+  const last = await saved.last().boundingBox();
+  assert.ok(last && last.y < page.viewportSize().height && last.y + last.height > 0,
+    "Saving from the last page should keep it in view");
+  console.log("Passed multi-page A4 sizing, scrolling and first-save position");
+}
+
 export async function verifyLayout({
   dialogPaths,
   page,

@@ -36,4 +36,8 @@ The ordered field list supports legacy label/value records and [labeled links an
 
 SQLite 10 and ZIP 3 already store the full JSON array. Use a matching Desktop and CLI pair for new fields. Older clients cannot render their destinations or restore archives containing these fields. Custom entries use the storage preset `custom` and keep their user-defined type inside the data.
 
-`exclude` controls automatic generation. `exclude_from_portfolio` controls the portfolio view. Hiding a placement changes that draft alone.
+`exclude` controls automatic generation. `exclude_from_portfolio` controls portfolio visibility for each entry and bullet. Older records without a portfolio flag fall back to `exclude`. A hidden parent suppresses its bullets and fields while retaining their individual settings. Hiding a placement changes that résumé alone.
+
+The [Library form](builder.md#choose-what-goes-public) keeps private `data.notes` separate from the entry’s public `description`. In [portfolio JSON](../crates/ablebase-core/src/site_export.rs), an entry’s `notes` value comes from its public description. A private ZIP backup retains both values.
+
+Preview zoom, the active sheet and the selected line are temporary Desktop state. The first confirmed assembly creates a résumé at revision 1. Canceling the first-save prompt leaves no draft or undo record.

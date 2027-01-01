@@ -1,6 +1,7 @@
 import { createContext } from "svelte";
 import { primary, type Entry, type Library } from "./api";
 
+export const batchSize = 32;
 // Session state only. Each database has its own view. Never stash evidence or forms.
 export class LibraryView {
   resumes = $state({
@@ -15,14 +16,18 @@ export class LibraryView {
   scope = $state("");
   sort = $state("type");
   folded = $state<string[]>([]);
+  limit = $state(batchSize);
   scroll = 0;
   selected = "";
   clear() {
     this.query = this.type = this.tag = this.scope = "";
     this.folded = [];
+    this.limit = batchSize;
   }
 }
 export const [getView, provideView] = createContext<() => LibraryView>();
+export const [getInitialLibrary, provideInitialLibrary] =
+  createContext<() => Library | undefined>();
 
 const text = (v: unknown) => (typeof v === "string" ? v : "");
 const strings = (v: unknown): string[] =>
@@ -164,7 +169,7 @@ export function browseLibrary(
   index: ReturnType<typeof indexLibrary>,
   view: LibraryView,
 ) {
-  const terms = view.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const terms = searchTerms(view.query);
   const pool = index.rows.filter(
     (row) =>
       (!view.tag || row.tags.includes(view.tag)) &&
@@ -198,3 +203,6 @@ export function browseLibrary(
           .map((k) => ({ ...k, rows: buckets.get(k.key) ?? [] }));
   return { terms, kinds, groups, total: pool.length, count: selected.length };
 }
+
+export const searchTerms = (query: string) =>
+  query.trim().toLowerCase().split(/\s+/).filter(Boolean);

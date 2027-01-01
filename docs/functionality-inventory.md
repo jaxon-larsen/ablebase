@@ -1,6 +1,6 @@
 # Ablebase functionality inventory
 
-Baseline for the Desktop redesign at commit `a5f2fe8` (0.3.2, API 3, SQLite 10, ZIP 3). This is a snapshot of shipped behavior. See the [design specification](workflow-proposal.md) for the target behavior and the [migration plan](migration-plan.md) for compatibility work and verification.
+Baseline for the Desktop redesign at commit `a5f2fe8` (0.3.2, API 3, SQLite 10, ZIP 3). The tables describe that historical build, including issues subsequently fixed. Use the [current Desktop guide](builder.md) and [current CLI reference](cli.md) for today’s workflows. See the [design specification](workflow-proposal.md) for the target behavior and the [migration plan](migration-plan.md) for compatibility work and verification.
 
 A **library** holds reusable facts. A **draft** owns its wording, selection and design. A **file** captures one exported revision. The same source can appear more than once in a draft. Editing one occurrence, changing what gets selected in the future and changing the shared fact are different operations.
 

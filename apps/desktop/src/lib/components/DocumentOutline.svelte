@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import {
     type Section,
     type Placement,
@@ -10,6 +11,8 @@
   import { ask } from "$lib/changes.svelte";
   let {
     doc,
+    unsaved = false,
+    expanded = $bindable([]),
     choices,
     edit,
     author,
@@ -18,16 +21,16 @@
     removeSection,
     editSection,
     jump,
-    organize = false,
     sectionOnly,
     parentOnly,
   }: {
-    organize?: boolean;
     sectionOnly?: Section;
     parentOnly?: Placement;
     doc: Preview["document"];
+    unsaved?: boolean;
+    expanded?: string[];
     choices: Section[];
-    edit: (edit: Params) => void;
+    edit: (edit: Params) => Promise<void>;
     author: (kind: string, s: Section, p?: Placement, parent?: string) => void;
     pick: (section?: Section, within?: Placement) => void;
     share: (p: Placement) => void;
@@ -73,8 +76,17 @@
   function move(p: Placement, index: number) {
     edit({ op: "move_placement", placement_id: p.id, index });
   }
-  function moveSection(s: Section, index: number) {
-    edit({ op: "move_section", section_id: s.id, index });
+  let announcement = $state("");
+  async function moveSection(s: Section, index: number) {
+    await edit({ op: "move_section", section_id: s.id, index });
+    await tick();
+    if (doc.sections[index]?.id !== s.id) return;
+    const positions = visible(doc.sections);
+    announcement = s.title + " moved to position " +
+      (positions.indexOf(index) + 1) + " of " + positions.length;
+    document.querySelector<HTMLButtonElement>(
+      '[data-order="sections"][data-index="' + index + '"] > button',
+    )?.focus();
   }
   async function remove(p: Placement) {
     const text = p.children
@@ -195,22 +207,24 @@
               >
             {/if}
           {/if}
-          <button
-            onclick={() =>
-              edit({ op: "duplicate_placement", placement_id: p.id })}
-            >Duplicate</button
-          >
-          <button
-            onclick={() =>
-              edit({
-                op: "update_placement",
-                placement_id: p.id,
-                hidden: true,
-              })}>Hide</button
-          >
-          {#if p.kind !== "skill_group"}<button onclick={() => share(p)}
-              >Save to library</button
-            >{/if}
+          {#if !unsaved}
+            <button
+              onclick={() =>
+                edit({ op: "duplicate_placement", placement_id: p.id })}
+              >Duplicate</button
+            >
+            <button
+              onclick={() =>
+                edit({
+                  op: "update_placement",
+                  placement_id: p.id,
+                  hidden: true,
+                })}>Hide</button
+            >
+            {#if p.kind !== "skill_group"}<button onclick={() => share(p)}
+                >Save to library</button
+              >{/if}
+          {/if}
           <button class="danger" onclick={() => remove(p)}>Remove</button>
           {#if p.source_id}<details>
               <summary>Source</summary><small>{p.source_id}</small>
@@ -272,12 +286,13 @@
         sectionOnly,
       )}{:else}{@render included(sectionOnly)}{/if}
   {:else}
+    <div class="announcement" role="status">{announcement}</div>
     {#each doc.sections as s, i (s.id)}
       {#if !s.hidden}
         {@const positions = visible(doc.sections)}
         {@const at = positions.indexOf(i)}
         <div data-order="sections" data-index={i} class="group">
-          {#if organize && positions.length > 1}<OrderHandle
+          {#if positions.length > 1}<OrderHandle
               label={s.title}
               group="sections"
               index={i}
@@ -286,14 +301,15 @@
             />{/if}
           <details
             class="section"
+            open={expanded.includes(s.id)}
             ontoggle={(e) => {
-              if (e.currentTarget.open) jump(s.id);
+              const open = e.currentTarget.open;
+              if (open === expanded.includes(s.id)) return;
+              expanded = open ? [...expanded, s.id] : expanded.filter((id) => id !== s.id);
+              if (open) jump(s.id);
             }}
           >
-            <summary
-              >{s.title}{#if organize}
-                · {visible(s.placements).length}{/if}</summary
-            >
+            <summary>{s.title}</summary>
             <div class="body">
               <div class="row">
                 <button class="text" onclick={() => editSection(s)}
@@ -322,25 +338,22 @@
         </div>
       {/if}
     {/each}
-    {#if organize || !doc.sections.length}<details class="new-section" open>
-        <summary>Add section</summary>
-        <div class="row">
-          <select aria-label="Section type" bind:value={choice}
-            >{#each choices as c, i}<option value={i}>{c.title}</option
-              >{/each}</select
-          >
-          <button
-            disabled={!choices[choice]}
-            onclick={() =>
-              edit({
-                op: "add_section",
-                ...choices[choice],
-                id: crypto.randomUUID(),
-              })}>Add section</button
-          >
-        </div>
-      </details>
-    {/if}{#if hidden.length}
+    <div class="row new-section">
+      <select aria-label="Section type" bind:value={choice}
+        >{#each choices as c, i}<option value={i}>{c.title}</option
+          >{/each}</select
+      >
+      <button
+        disabled={!choices[choice]}
+        onclick={() =>
+          edit({
+            op: "add_section",
+            ...choices[choice],
+            id: crypto.randomUUID(),
+          })}>Add section</button
+      >
+    </div>
+    {#if hidden.length}
       <details>
         <summary>Hidden items ({hidden.length})</summary>
         {#each hidden as h}<div class="row">
@@ -368,6 +381,17 @@
     min-width: 0;
     overflow-wrap: anywhere;
   }
+  .announcement {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .new-section {
+    margin-top: 0.35rem;
+    padding: 0.55rem;
+  }
   .group {
     display: flex;
     gap: 0.15rem;
@@ -392,7 +416,7 @@
     background: var(--paper-2);
   }
   .section > summary::after {
-    content: "";
+    content: "+";
     float: right;
     color: var(--ink-muted);
   }

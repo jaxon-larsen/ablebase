@@ -28,7 +28,11 @@ async fn api(
 }
 
 #[tauri::command]
-async fn open_db(path: Option<PathBuf>, create: bool) -> Result<Response, String> {
+async fn open_db(
+    path: Option<PathBuf>,
+    create: bool,
+    include_entries: bool,
+) -> Result<Response, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let remember = path.is_some();
         let path = match path {
@@ -40,10 +44,11 @@ async fn open_db(path: Option<PathBuf>, create: bool) -> Result<Response, String
         } else {
             "library.open"
         };
-        let response = dispatch(
-            json!({"schema_version":SCHEMA_VERSION,"command":command}),
-            Some(path.clone()),
-        );
+        let mut request = json!({"schema_version":SCHEMA_VERSION,"command":command});
+        if !create && include_entries {
+            request["params"] = json!({"include_entries": true});
+        }
+        let response = dispatch(request, Some(path.clone()));
         if response.ok && remember {
             HostState::save_last_db_path(&path).map_err(|e| {
                 format!(

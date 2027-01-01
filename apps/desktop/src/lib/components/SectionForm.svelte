@@ -1,6 +1,19 @@
 <script lang="ts">
   import { type Section, split } from "$lib/api";
-  let { section = $bindable() }: { section: Section } = $props();
+  let { section = $bindable(), choices }: { section: Section; choices: Section[] } = $props();
+  const types = $derived(new Map(choices.flatMap((choice) =>
+    choice.sources.map((key) => [key, key === "bullet" ? "Individual bullets"
+      : key === "other" ? "All custom types" : choice.title] as const),
+  )));
+  function setSources(values: string[]) {
+    section.sources = [...new Set(values)];
+    if (!values.includes("skill")) {
+      section.linked_only = false;
+      section.skill_target = null;
+      section.max_skills_per_heading = null;
+    }
+    if (!values.includes("class")) section.min_course_number = null;
+  }
   const caps = [
     ["max_entries", "Max entries"],
     ["max_bullets", "Total bullets"],
@@ -15,7 +28,7 @@
   <div class="fields">
     <label>Section title<input required bind:value={section.title} /></label>
     <label>
-      Order<select bind:value={section.order}>
+      Order within section<select bind:value={section.order}>
         <option value="">Default</option><option value="name">
           Name
         </option><option value="rank">Relevance</option><option value="date">
@@ -32,30 +45,36 @@
     manually</label
   >
   <details>
-    <summary>Sources, filters and limits</summary>
+    <summary>Selection rules</summary>
+    <details>
+      <summary>Entry types · {section.sources.map((key) => types.get(key) ?? key).join(", ") || "None selected"}</summary>
+      <div class="types">
+        {#each types as [key, title]}
+          <label>
+            <input type="checkbox" checked={section.sources.includes(key)}
+              onchange={(e) => setSources(e.currentTarget.checked
+                ? [...section.sources, key]
+                : section.sources.filter((value) => value !== key))} />
+            {title}
+          </label>
+        {/each}
+      </div>
+      <label>Specific custom types
+        <input placeholder="Separate names with commas"
+          value={section.sources.filter((key) => !types.has(key)).join(", ")}
+          onchange={(e) => setSources([
+            ...section.sources.filter((key) => types.has(key)),
+            ...split(e.currentTarget.value),
+          ])} />
+      </label>
+    </details>
     <div class="fields">
-      {#each ["sources", "tags", "exclude_tags"] as key}
+      {#each ["tags", "exclude_tags"] as key}
         <label>
-          {key === "sources"
-            ? "Source kinds"
-            : key === "tags"
-              ? "Include tags"
-              : "Exclude tags"}
+          {key === "tags" ? "Include tags" : "Exclude tags"}
           <input
-            value={section[key as "sources" | "tags" | "exclude_tags"].join(
-              ", ",
-            )}
-            onchange={(e) => {
-              const values = split(e.currentTarget.value);
-              section[key as "sources" | "tags" | "exclude_tags"] = values;
-              if (key === "sources" && !values.includes("skill")) {
-                section.linked_only = false;
-                section.skill_target = null;
-                section.max_skills_per_heading = null;
-              }
-              if (key === "sources" && !values.includes("class"))
-                section.min_course_number = null;
-            }}
+            value={section[key as "tags" | "exclude_tags"].join(", ")}
+            onchange={(e) => (section[key as "tags" | "exclude_tags"] = split(e.currentTarget.value))}
           />
         </label>
       {/each}
@@ -86,3 +105,15 @@
     </div>
   </details>
 </div>
+
+<style>
+  .types {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+    gap: 0.45rem;
+    margin-block: 0.75rem;
+  }
+  summary {
+    overflow-wrap: anywhere;
+  }
+</style>
