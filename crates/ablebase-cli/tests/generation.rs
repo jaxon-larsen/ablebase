@@ -443,6 +443,419 @@ fn skill_review_and_opt_in_link_filter_agree() {
         .contains(&json!(b)));
 }
 
+const UNCONFIRMED: &str = "No skills were confirmed. Review matches or add skills to include them.";
+const INELIGIBLE: &str =
+    "No skills met the section rules. Check exclusions, tags, links and limits, or add skills by hand.";
+const TRIMMED: &str =
+    "Page fitting removed every selected skill. Raise the page target or set a skill target to keep some.";
+
+fn notes(result: &Value) -> Vec<&str> {
+    result["report"]["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w.as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn builds_explain_why_skills_are_missing() {
+    let lib = Library::new();
+    lib.entry(
+        "experience",
+        json!({"title":"Analyst","organization":"Example"}),
+    );
+    // An empty Library has nothing to explain.
+    assert!(notes(&lib.call("resume.build", json!({}), 0)).is_empty());
+    let skill = lib.entry("skill", json!({"name":"Rust"}));
+    assert!(notes(&lib.call("resume.build", json!({}), 0)).is_empty());
+
+    let posting = "Requirements: watercolor painting";
+    for mut params in [
+        json!({"accept_matches":true}),
+        json!({"confirmed_skills":[]}),
+    ] {
+        params["posting"] = json!(posting);
+        let build = lib.call("resume.build", params.clone(), 0);
+        assert_eq!(notes(&build), [UNCONFIRMED]);
+        // One explanation replaces the shortfall for the same empty section.
+        params["sections"] = json!([{"title":"Tools","sources":["skill"],"skill_target":2}]);
+        assert_eq!(
+            notes(&lib.call("resume.build", params.clone(), 0)),
+            [UNCONFIRMED]
+        );
+        for (key, value) in [
+            ("hidden", json!(true)),
+            ("manual_only", json!(true)),
+            ("max_entries", json!(0)),
+            ("max_skills_per_heading", json!(0)),
+        ] {
+            let mut section = json!({"title":"Tools","sources":["skill"]});
+            section[key] = value;
+            params["sections"] = json!([section]);
+            assert!(
+                notes(&lib.call("resume.build", params.clone(), 0)).is_empty(),
+                "{key}"
+            );
+        }
+    }
+    let confirmed = lib.call(
+        "resume.build",
+        json!({"posting":posting,"confirmed_skills":[skill]}),
+        0,
+    );
+    assert!(notes(&confirmed).is_empty());
+
+    let linked = json!([{"title":"Tools","sources":["skill"],"linked_only":true}]);
+    for params in [
+        json!({"sections":linked}),
+        json!({"sections":linked,"posting":posting,"confirmed_skills":[skill]}),
+    ] {
+        assert_eq!(notes(&lib.call("resume.build", params, 0)), [INELIGIBLE]);
+    }
+
+    // Refill keeps the saved empty confirmation.
+    let empty = lib.call(
+        "resume.build",
+        json!({"posting":posting,"confirmed_skills":[]}),
+        0,
+    );
+    let refill = lib.call(
+        "resume.refill",
+        json!({"resume_id":empty["resume_id"],"expected_revision":1}),
+        0,
+    );
+    assert!(!refill["printed"]["source_ids"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(skill)));
+
+    lib.entry(
+        "profile",
+        json!({"full_name":"Example","headline":"Line\n".repeat(120)}),
+    );
+    let trimmed = lib.call("resume.build", json!({"page_target":1}), 0);
+    assert!(notes(&trimmed).contains(&TRIMMED));
+}
+
+#[test]
+fn assembly_notes_follow_the_edited_selection() {
+    let lib = Library::new();
+    lib.entry(
+        "experience",
+        json!({"title":"Analyst","organization":"Example"}),
+    );
+    let a = lib.entry("skill", json!({"name":"Rust","aliases":["Ferris"]}));
+    let b = lib.entry("skill", json!({"name":"FERRIS"}));
+    let compound = lib.entry("skill", json!({"name":"Rust and Ferris tooling"}));
+    let mut input = json!({"label":"Target","mode":"automatic","page_target":0,
+        "posting":"Requirements: watercolor painting","confirmed_skills":[]});
+    let initial = lib.call("resume.assemble", input.clone(), 0);
+    assert_eq!(notes(&initial), [UNCONFIRMED]);
+
+    input["basis_id"] = initial["basis_id"].clone();
+    let add = |id: &str, name: &str| json!({"op":"add_evidence","section_id":"tools","source_id":id,"placement_id":name});
+    let section = json!({"op":"add_section","id":"tools","title":"Tools","sources":["skill"]});
+    input["edits"] = json!([section]);
+    assert_eq!(
+        notes(&lib.call("resume.assemble", input.clone(), 0)),
+        [UNCONFIRMED]
+    );
+    input["edits"] = json!([section, add(&a, "one"), add(&compound, "two")]);
+    assert!(notes(&lib.call("resume.assemble", input.clone(), 0)).is_empty());
+    input["edits"] = json!([
+        section,
+        add(&a, "one"),
+        add(&compound, "two"),
+        add(&b, "three")
+    ]);
+    let pair = lib.call("resume.assemble", input.clone(), 0);
+    let pair = notes(&pair);
+    assert_eq!(pair.len(), 1, "{pair:?}");
+    assert!(pair[0].starts_with("Check possible duplicate skills"));
+    assert!(pair[0].contains("Rust") && pair[0].contains("FERRIS"));
+    assert!(!pair[0].contains("tooling"));
+
+    // Removing skills by hand is a choice, not an omission to explain.
+    let mut general = json!({"label":"General","mode":"automatic","page_target":0});
+    let full = lib.call("resume.assemble", general.clone(), 0);
+    assert_eq!(notes(&full).len(), 1);
+    let group = full["document"]["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["title"] == "Skills")
+        .unwrap()["placements"][0]["id"]
+        .clone();
+    general["basis_id"] = full["basis_id"].clone();
+    general["edits"] = json!([{"op":"remove_placement","placement_id":group}]);
+    assert!(notes(&lib.call("resume.assemble", general, 0)).is_empty());
+}
+
+fn fields(doc: &Value, source: &str) -> Value {
+    doc["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|s| s["placements"].as_array().unwrap())
+        .find(|p| p["source_id"] == source)
+        .unwrap()["fields"]
+        .clone()
+}
+
+#[test]
+fn new_drafts_format_dates_and_statuses() {
+    let lib = Library::new();
+    let facts = json!({"title":"Analyst","organization":"Example","start_date":"2026-08","end_date":"present"});
+    let role = lib.entry("experience", facts.clone());
+    let before = lib.call("entry.get", json!({"entry_id":role}), 0)["data"].clone();
+    let open = lib.entry(
+        "experience",
+        json!({"title":"Lead","organization":"Example","start_date":"2024","end_date":""}),
+    );
+    let project = lib.entry(
+        "project",
+        json!({"name":"Survey","date":"2025-03","status":"Complete"}),
+    );
+    let mut schools = Vec::new();
+    for (graduation, status, expected, kept) in [
+        ("2027", "In progress", "Expected 2027", Value::Null),
+        ("2027-05", "in-progress", "Expected May 2027", Value::Null),
+        (
+            "Expected May 2027",
+            "In progress",
+            "Expected May 2027",
+            Value::Null,
+        ),
+        ("2024-05", "Complete", "May 2024", Value::Null),
+        ("2024-05", "On leave", "May 2024", json!("On leave")),
+        (
+            "Next spring",
+            "In progress",
+            "Next spring",
+            json!("In progress"),
+        ),
+    ] {
+        let id = lib.entry(
+            "education",
+            json!({"institution":"College","degree":"BA","graduation":graduation,"status":status}),
+        );
+        schools.push((id, json!(expected), kept));
+    }
+    let undated = lib.entry(
+        "education",
+        json!({"institution":"College","degree":"BA","status":"In progress"}),
+    );
+    let build = lib.call(
+        "resume.build",
+        json!({"template_id":"comprehensive","page_target":0}),
+        0,
+    );
+    let doc = lib.document(&build);
+    assert_eq!(fields(&doc, &role)["dates"], "Aug 2026 – Present");
+    assert_eq!(fields(&doc, &open)["dates"], "2024");
+    assert_eq!(fields(&doc, &project)["dates"], "Mar 2025");
+    assert!(fields(&doc, &project)["status"].is_null());
+    for (id, graduation, status) in &schools {
+        assert_eq!(&fields(&doc, id)["graduation"], graduation);
+        assert_eq!(&fields(&doc, id)["status"], status);
+    }
+    assert_eq!(fields(&doc, &undated)["status"], "In progress");
+    let review = lib.call("resume.review", json!({"resume_id":build["resume_id"]}), 0);
+    assert_eq!(review["differences"], json!([]));
+    assert_eq!(
+        lib.call("entry.get", json!({"entry_id":role}), 0)["data"],
+        before
+    );
+}
+
+#[test]
+fn applying_formatted_wording_keeps_the_library_fact() {
+    let lib = Library::new();
+    let school = lib.entry(
+        "education",
+        json!({"institution":"College","degree":"BA","graduation":"2027-05","status":"in-progress"}),
+    );
+    let build = lib.call("resume.build", json!({}), 0);
+    let placement = lib.document(&build)["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|s| s["placements"].as_array().unwrap())
+        .find(|p| p["source_id"] == school)
+        .unwrap()["id"]
+        .clone();
+    let mut params = json!({"resume_id":build["resume_id"],"expected_revision":1,"placement_id":placement,
+        "action":"update","fields":["degree","graduation"]});
+    let preview = lib.call("resume.save_evidence", params.clone(), 0);
+    assert_eq!(preview["patch"]["graduation"], "2027-05");
+    params["pending"] =
+        json!({"op":"update_placement","placement_id":placement,"fields":{"graduation":"2028"}});
+    let edited = lib.call("resume.save_evidence", params, 0);
+    assert_eq!(edited["patch"]["graduation"], "2028");
+}
+
+#[test]
+fn shared_graduations_are_stored_as_dates() {
+    let lib = Library::new();
+    let school = lib.entry(
+        "education",
+        json!({"institution":"College","degree":"BA","graduation":"2027-05","status":"in-progress"}),
+    );
+    let build = lib.call("resume.build", json!({}), 0);
+    let placement = lib.document(&build)["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|s| s["placements"].as_array().unwrap())
+        .find(|p| p["source_id"] == school)
+        .unwrap()["id"]
+        .clone();
+    let save = |action: &str, pending: Option<&str>| {
+        let mut params = json!({"resume_id":build["resume_id"],"expected_revision":1,
+            "placement_id":placement,"action":action,"kind":"education",
+            "fields":["title","degree","graduation"]});
+        if let Some(text) = pending {
+            params["pending"] = json!({"op":"update_placement","placement_id":placement,
+                "fields":{"graduation":text}});
+        }
+        lib.call("resume.save_evidence", params, 0)["patch"].clone()
+    };
+    // A new entry also needs the status that "Expected" stood for.
+    let created = save("create", None);
+    assert_eq!(created["graduation"], "2027-05");
+    assert_eq!(created["status"], "In progress");
+    for (text, stored) in [
+        ("Expected June 2027", "2027-06"),
+        ("expected Sept. 2027", "2027-09"),
+        ("Expected 2028", "2028"),
+        ("Dec 2027", "2027-12"),
+        ("Next spring", "Next spring"),
+        ("Expected next spring", "Expected next spring"),
+    ] {
+        let patch = save("update", Some(text));
+        assert_eq!(patch["graduation"], stored, "{text}");
+        assert!(patch["status"].is_null(), "{text}");
+    }
+    lib.call(
+        "entry.update",
+        json!({"entry_id":school,"graduation":"2028-05"}),
+        0,
+    );
+    assert_eq!(save("update", None)["graduation"], "2027-05");
+}
+
+#[test]
+fn added_project_status_compares_with_the_library_status() {
+    let lib = Library::new();
+    let project = lib.entry(
+        "project",
+        json!({"name":"Survey","date":"2025-03","status":"Complete"}),
+    );
+    let build = lib.call(
+        "resume.build",
+        json!({"template_id":"comprehensive","page_target":0}),
+        0,
+    );
+    let id = &build["resume_id"];
+    let placement = lib.document(&build)["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|s| s["placements"].as_array().unwrap())
+        .find(|p| p["source_id"] == project)
+        .unwrap()["id"]
+        .clone();
+    let set = |revision: u64, status: &str| {
+        lib.call(
+            "resume.edit",
+            json!({"resume_id":id,"expected_revision":revision,"edits":[
+                {"op":"update_placement","placement_id":placement,"fields":{"status":status}}]}),
+            0,
+        );
+        lib.call("resume.review", json!({"resume_id":id}), 0)["differences"].clone()
+    };
+    assert_eq!(set(1, "Complete"), json!([]));
+    let changed = set(2, "Paused");
+    assert_eq!(changed.as_array().unwrap().len(), 1);
+    assert_eq!(changed[0]["library"], "Complete");
+    lib.call(
+        "resume.edit",
+        json!({"resume_id":id,"expected_revision":3,"edits":[
+            {"op":"use_library","placement_id":placement,"field":"status",
+             "expected_issue_id":changed[0]["id"]}]}),
+        0,
+    );
+    assert_eq!(
+        fields(&lib.document(&build), &project)["status"],
+        "Complete"
+    );
+}
+
+#[test]
+fn older_drafts_keep_their_raw_dates_and_comparison() {
+    let lib = Library::new();
+    let role = lib.entry(
+        "experience",
+        json!({"title":"Analyst","organization":"Example","start_date":"2026-08","end_date":"present"}),
+    );
+    let build = lib.call(
+        "resume.build",
+        json!({"sections":[{"id":"work","title":"Work","sources":["experience"]}]}),
+        0,
+    );
+    let id = build["resume_id"].as_str().unwrap();
+    let mut old = lib.db.resume(id).unwrap().document;
+    old.presentation = 0;
+    old.sections[0].placements[0]
+        .fields
+        .insert("dates".into(), "2026-08 - present".into());
+    lib.db.save_resume(id, 1, &old).unwrap();
+    let review = lib.call("resume.review", json!({"resume_id":id}), 0);
+    assert_eq!(review["differences"], json!([]));
+    assert_eq!(
+        fields(&lib.document(&build), &role)["dates"],
+        "2026-08 - present"
+    );
+    let later = lib.entry(
+        "experience",
+        json!({"title":"Lead","organization":"Example","start_date":"2027-01","end_date":"present"}),
+    );
+    // Additions match the wording already on that draft.
+    lib.call(
+        "resume.refill",
+        json!({"resume_id":id,"expected_revision":2,"apply":true}),
+        0,
+    );
+    assert_eq!(
+        fields(&lib.document(&build), &later)["dates"],
+        "2027-01 - present"
+    );
+}
+
+#[test]
+fn default_review_and_export_never_contact_links() {
+    let lib = Library::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/missing", listener.local_addr().unwrap());
+    lib.entry(
+        "profile",
+        json!({"full_name":"Example","links":{"Site":url}}),
+    );
+    let id = lib.call("resume.build", json!({}), 0)["resume_id"].clone();
+    lib.call("resume.review", json!({"resume_id":id}), 0);
+    lib.call(
+        "resume.export",
+        json!({"resume_id":id,"format":"pdf","path":lib.path.with_extension("pdf")}),
+        0,
+    );
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
 #[test]
 fn template_sample_uses_shared_layout_without_reading_private_content() {
     let lib = Library::new();

@@ -665,9 +665,8 @@ fn revert_preserves_subsequent_privacy_changes_and_blocks_conflicts() {
         .unwrap()
         .to_owned();
     call("entry.update", json!({"entry_id":id,"name":"Renamed"}), 0);
-    let title_rev = call("library.revisions", json!({"target_id":id}), 0)["result"]["items"][0]
-        ["id"]
-        .clone();
+    let title_rev =
+        call("library.revisions", json!({"target_id":id}), 0)["result"]["items"][0]["id"].clone();
     // Subsequent unrelated privacy exclusion.
     call(
         "entry.update",

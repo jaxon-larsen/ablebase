@@ -187,6 +187,7 @@ impl Save {
             }
             parent = owner.source_id.clone();
         }
+        let presentation = r.document.presentation;
         let p = placement_mut(&mut r.document, &self.placement_id)?;
         let source = p.source_id.as_deref();
         let before = if self.action == Action::Create {
@@ -244,7 +245,18 @@ impl Save {
             }
             children.push(json!({"placement_id":id,"text":child.fields["text"]}));
         }
+        // Unedited résumé wording must not replace the fact it was formatted from.
+        let displayed = match source {
+            Some(id)
+                if self.action == Action::Update && matches!(p.kind.as_str(), "role" | "entry") =>
+            {
+                crate::generate::snapshot::entry(&db.record(id)?, &Default::default(), presentation)
+                    .fields
+            }
+            _ => Default::default(),
+        };
         let mut data = Map::new();
+        let mut expected = false;
         for key in &self.fields {
             let value = p
                 .fields
@@ -263,7 +275,19 @@ impl Save {
                 ) => key,
                 _ => return Err(invalid(format!("no shared field mapping for {key}"))),
             };
-            data.insert(dest.into(), json!(value));
+            let unchanged = displayed.get(key) == Some(value) && before["data"][dest].is_string();
+            let value = if unchanged {
+                before["data"][dest].clone()
+            } else if let Some((date, marked)) = (kind == "education" && key == "graduation")
+                .then(|| crate::generate::display::stored_graduation(value))
+                .flatten()
+            {
+                expected = marked;
+                json!(date)
+            } else {
+                json!(value)
+            };
+            data.insert(dest.into(), value);
         }
         for (key, value) in &self.mapped_fields {
             let allowed = ablebase_core::EntityKind::parse(kind)
@@ -274,6 +298,13 @@ impl Save {
             {
                 return Err(invalid(format!("Cannot map this value to {key}")));
             }
+        }
+        // The stored date drops "Expected", so keep that fact as the status.
+        let has_status = before["data"]["status"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty());
+        if expected && !has_status && !data.contains_key("status") {
+            data.insert("status".into(), json!("In progress"));
         }
         let mut fields = before["fields"].as_array().cloned().unwrap_or_default();
         let mut shared_links = Map::new();

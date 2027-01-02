@@ -13,6 +13,9 @@
         <p role="status">
           Saved revision {download.receipt.revision} to {download.receipt.path}
         </p>
+        {#if download.receipt.format === "docx"}
+          <p>Page breaks in Word can differ from the PDF. Check them before sharing.</p>
+        {/if}
       {/if}
       {#if download.error}<p role="alert" class="err">{download.error}</p>{/if}
       <div class="row">

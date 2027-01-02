@@ -94,6 +94,7 @@ pub(crate) fn candidates(db: &Db, doc: &Document, section: Option<&str>) -> Resu
 
 pub(crate) fn select(
     catalog: &Catalog,
+    presentation: u32,
     section: &mut Section,
     mut ids: Vec<String>,
     parent_id: Option<String>,
@@ -127,7 +128,7 @@ pub(crate) fn select(
     ids.sort_by_key(|id| catalog.parents.contains_key(id));
     for id in ids {
         let mut p = catalog
-            .source(&id, None)
+            .source(&id, None, presentation)
             .ok_or_else(|| Error::InvalidParams(format!("unknown source_id: {id}")))?;
         p.id = placement_id
             .take()
@@ -204,6 +205,7 @@ fn refill(db: &Db, doc: &mut Document) -> Result<(Included, Vec<String>)> {
         Some(doc),
     )?;
     let mut additions = crate::manual::empty_document(outline.clone(), doc.page_target)?;
+    additions.presentation = doc.presentation;
     snapshot::populate(&mut additions, &outline, &records, &rules, &mut warnings)?;
     for (dest, added) in doc.sections.iter_mut().zip(additions.sections) {
         for p in added.placements {
@@ -319,7 +321,8 @@ impl Adjust {
                     }
                 }
             }
-            changes = json!({"added":added,"removed":removed,"fit_warnings":warnings,"preview_id":token});
+            changes =
+                json!({"added":added,"removed":removed,"fit_warnings":warnings,"preview_id":token});
             *doc = fitted;
             Ok(())
         };

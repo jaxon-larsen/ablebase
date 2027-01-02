@@ -1,6 +1,6 @@
 # Product proposals
 
-These ideas need evaluation. For current capabilities, use the [builder guide](builder.md) and [CLI reference](cli.md). Build and release timing work is recorded in the [release and CI plan](release-ci-plan.md).
+These ideas need evaluation. For current capabilities, use the [builder guide](builder.md) and [CLI reference](cli.md).
 
 ## Import and Onboarding
 
@@ -30,9 +30,15 @@ The [schema](schema.md) and desktop Library already cover skills, projects, cour
 - **Improve library search and cleanup.** Extend search with combined filters for tags, skills, dates and linked evidence. Surface likely duplicate skills and aliases for review. Let users resolve duplicates without losing links or saved draft references.
 - **Compare a library to a role.** Offer suggested skill groups for a target role and use the evidence already recorded to highlight areas worth reviewing. Let users accept taxonomy terms as aliases or create a skill when they have evidence for it. [O*NET skills](https://www.onetonline.org/skills/soft/)
 
+- **Mark favorites.** Help people find records again. A favorite would not affect ranking or selection.
+
 ## Layout, Export, and Sharing
 
 The [builder](builder.md) supports starter layouts, custom sections, reordering and PDF and editable Word exports. [Portfolio preview](builder.md#preview-a-portfolio) shows the public JSON before export.
+
+- **Add a date column.** Align role dates consistently. Test missing, long and wrapped dates beside long organization names.
+- **Add a two-column design with a skills rail.** Try it only if a task needs it. Define the reading order for group headings, standalone skills, repeated sections and continuation pages, and keep the saved order in both exports. Keep single-column output as the default. Check A4 and Letter, multipage breaks, links, click targets, PDF text order and Word editing.
+- **Support academic CVs better.** Test structured citations and control over page breaks.
 
 - **Evaluate locale-aware formatting.** Test date conventions, page sizes and section labels for different application markets. Preserve the original library values when formatting them for a draft.
 
@@ -52,6 +58,20 @@ Keep these ideas outside Ablebase. Companion tools can use the [application work
 - **Extend automation where the CLI shows friction.** Add an MCP wrapper if the existing [JSON API](cli.md) proves awkward for agents. A separate application-workflow client could also use the CLI for library and resume actions.
 - **Evaluate a stronger packer if measured cases warrant it.** Compare a HiGHS-based approach with the current greedy fitter using cases where page fill or evidence selection repeatedly falls short. Measure layout quality, latency, and handling of pinned evidence. [Current packer](packer.md)
 - **Improve installation and release coverage.** Add code signing and evaluate store distribution. Exercise installer startup, native save and restore dialogs, and Microsoft Word rendering as part of desktop release checks.
+
+## Usability checks
+
+Watch people try these tasks without naming the controls. Note wrong turns and wrong predictions about what gets saved or published.
+
+- **First save.** Reorder a selection, start a wording edit and return to the same page. Ask which changes persist, what Undo reverses and whether the separate shared-save confirmation makes sense.
+- **Section rules.** Give two Experience sections different limits, save a template and reopen it. Check that limits are distinct from manual selection.
+- **Publication.** Predict where a private note, a public description, an excluded bullet and a private field will appear, then compare with the exports and portfolio.
+- **Common tasks.** Have a first-time applicant, a career changer and a researcher choose a design, fix a bullet and export.
+
+## Speed
+
+- **Load large libraries faster.** Returning to a 1,014-entry Library took about 660 ms in a Windows debug build, against a 150 ms goal. Opening a 14-entry Library also got slower. Measure packaged builds, cold launch and time to first search with the [loading benchmark](releases.md#windows-desktop-smoke-test) before setting a release threshold.
+- **Check release time.** The goal is a warm three-platform release in under 15 minutes. It has not been measured.
 
 ## Folder-backed libraries
 

@@ -1,5 +1,7 @@
 //! API 3 generation never persists a job, selection or intermediate draft.
 pub(crate) mod assembly;
+pub(crate) mod display;
+mod notes;
 pub(crate) mod snapshot;
 
 use ablebase_core::document::Document;
@@ -8,6 +10,7 @@ use ablebase_core::{
 };
 use ablebase_optimize::{PageMetrics, PageOracle};
 use ablebase_render::ResolvedDocument;
+use notes::Notes;
 
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
@@ -178,12 +181,14 @@ impl Build {
         let db = Db::open_documents(path)?;
         db.with_immediate_tx(|| {
             let label = self.label.take().unwrap_or_else(|| "Resume".into());
-            let (document, report) = self.propose(&db, text)?;
+            let (document, mut report, notes) = self.propose(&db, text)?;
+            let pages = report["page_count"].as_u64().map(|n| n as usize);
+            report["warnings"] = json!(notes.finish(&document, &RuleContext::load(&db)?, pages));
             let saved = db.create_resume(label, document)?;
             Ok(json!({"resume_id":saved.resume_id,"revision":saved.revision,"report":report}))
         })
     }
-    fn propose(self, db: &Db, text: Option<String>) -> Result<(Document, Value)> {
+    fn propose(self, db: &Db, text: Option<String>) -> Result<(Document, Value, Notes)> {
         let (mut outline, pages) =
             crate::manual::outline(db, self.template_id, self.sections, self.page_target)?;
         let pdf = self.format == ResumeFileKind::Pdf;
@@ -207,7 +212,7 @@ impl Build {
         let records = db.records()?;
 
         let rules = RuleContext::load(db)?;
-        let mut warnings = scores.warnings.clone();
+        let mut notes = Notes::new(scores.warnings.clone());
         let mut report = json!({"engine":scores.engine,"fit_summary":scores.fit_summary,
                 "low_fit_fallback":scores.low_fit_fallback,"required_skills":scores.required_skills,
                 "confirmed_skills":document.confirmed_skills});
@@ -219,11 +224,20 @@ impl Build {
             &rules,
             None,
         )?;
-        snapshot::populate(&mut document, &outline, &records, &rules, &mut warnings)?;
+        snapshot::populate(
+            &mut document,
+            &outline,
+            &records,
+            &rules,
+            &mut notes.warnings,
+        )?;
+        notes.selected(&document, &rules);
         if pdf {
+            let had_skills = notes::has_skills(&document);
             let (fitted, metrics, trimmed) =
                 ablebase_optimize::fit_document(document, &ranked, &DocumentOracle)?;
             document = fitted;
+            notes.fitted(had_skills, &document);
             report["page_count"] = json!(metrics.page_count);
             report["fill_ratio"] = json!(metrics.fill_ratio);
             report["trimmed"] = json!(trimmed);
@@ -232,53 +246,18 @@ impl Build {
             } else {
                 metrics.page_count.saturating_sub(pages as usize)
             });
-            if pages > 0 && metrics.page_count > pages as usize {
-                if self.strict_fit {
-                    return Err(Error::Overflow {
-                        pages: metrics.page_count,
-                        target: pages as usize,
-                        protected: vec!["profile".into()],
-                    });
-                }
-                warnings.push(format!("PDF exceeds the {pages} page target"));
-            }
-        }
-        for section in document.sections.iter().filter(|s| !s.hidden) {
-            if let Some(target) = section.skill_target {
-                let count: usize = section
-                    .placements
-                    .iter()
-                    .filter(|p| p.kind == "skill_group")
-                    .map(|p| p.children.len())
-                    .sum();
-                if count < target {
-                    warnings.push(format!("{}: selected {count} of {target} requested skills after confirmation, eligibility and fitting",section.title));
-                }
+            if self.strict_fit && metrics.page_count > pages as usize {
+                return Err(Error::Overflow {
+                    pages: metrics.page_count,
+                    target: pages as usize,
+                    protected: vec!["profile".into()],
+                });
             }
         }
         let view = ResolvedDocument::resolve(&document)?;
         report["omitted_required_skills"] = json!(view.omitted_skills(&document.required_skills));
         report["printed"] = view.printed();
-        let printed: std::collections::HashSet<_> = document
-            .visible()
-            .filter(|p| p.kind == "skill")
-            .filter_map(|p| p.source_id.as_deref())
-            .collect();
-        for (id, others) in rules.possible_duplicates() {
-            if printed.contains(id) {
-                for other in others
-                    .into_iter()
-                    .filter(|other| id < *other && printed.contains(other))
-                {
-                    warnings.push(format!(
-                        "Check possible duplicate skills {} and {}",
-                        rules.skill_details[id].name, rules.skill_details[other].name
-                    ));
-                }
-            }
-        }
-        report["warnings"] = json!(warnings);
-        Ok((document, report))
+        Ok((document, report, notes))
     }
 }
 

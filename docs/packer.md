@@ -28,4 +28,4 @@ The [greedy ranker](../crates/ablebase-optimize/src/lib.rs) scores bullet utilit
 
 ## Reading a build report
 
-Use `report` on [resume.build](cli.md#generation-in-api-3) to inspect warnings, omitted required skills, selected evidence and page measurements. A strict PDF overflow fails before saving. Word pagination depends on the reader. Use `resume.preview` for a PDF measurement of a saved draft and `resume.review` for current differences.
+Use `report` on [resume.build](cli.md#generation-in-api-3) to inspect warnings, omitted required skills, selected evidence and page measurements. When automatic selection leaves out every skill, one warning says whether none were confirmed, none met the section rules or page fitting removed them. Hidden, manual-only and zero-cap Skills sections stay quiet. A strict PDF overflow fails before saving. Word pagination depends on the reader. Use `resume.preview` for a PDF measurement of a saved draft and `resume.review` for current differences.

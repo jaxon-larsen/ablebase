@@ -29,6 +29,14 @@ impl TextRun {
         }
     }
 
+    /// Dates follow the tab. A short one must not break across lines, while
+    /// long custom wording still wraps normally.
+    pub(crate) fn short_date(&self) -> Option<(&str, &str)> {
+        self.text
+            .rsplit_once('\t')
+            .filter(|(_, date)| date.chars().count() <= 40 && !date.contains(['\r', '\n']))
+    }
+
     pub(crate) fn link(label: &str, url: &str) -> Self {
         let url = url.trim();
         let href = url.split_once(':').and_then(|(scheme, _)| {
@@ -50,4 +58,9 @@ impl TextRun {
 pub struct Paragraph {
     pub kind: ParagraphKind,
     pub runs: Vec<TextRun>,
+}
+
+/// Built from the printed name only, never a private draft label.
+pub(crate) fn document_title(name: Option<&str>) -> String {
+    name.map_or_else(|| "Résumé".into(), |name| format!("{name} – Résumé"))
 }

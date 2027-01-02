@@ -20,12 +20,21 @@ pub struct Resume {
     pub document: Document,
 }
 
+/// Current wording of dates and statuses copied from the Library. Zero is raw text.
+pub const PRESENTATION: u32 = 1;
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Document {
     #[serde(default)]
     pub contact_baseline: Option<Contact>,
     pub version: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub presentation: u32,
     #[serde(deserialize_with = "crate::template::deserialize_pages")]
     pub page_target: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -92,6 +101,7 @@ impl Document {
             ));
         }
         if self.version != 1
+            || self.presentation > PRESENTATION
             || self.posting.as_ref().is_some_and(|s| s.trim().is_empty())
             || self.posting.is_some() != self.confirmed_skills.is_some()
         {
@@ -389,6 +399,7 @@ mod tests {
             contact_baseline: None,
             hidden_contact: vec![],
             version: 1,
+            presentation: 0,
             page_target: 1,
             strict_fit: false,
             style: Style::default(),

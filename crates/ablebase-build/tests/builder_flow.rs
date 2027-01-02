@@ -25,6 +25,10 @@ fn manual_and_generated_sections_keep_print_order_and_attribution() {
         map.iter().find(|b| b["id"] == "detail").unwrap()["parent_id"],
         "school"
     );
-    assert!(view.pdf().unwrap().bytes.starts_with(b"%PDF"));
+    assert!(view
+        .pdf("2027-01-01T00:00:00Z")
+        .unwrap()
+        .bytes
+        .starts_with(b"%PDF"));
     assert!(view.docx().unwrap().starts_with(b"PK"));
 }

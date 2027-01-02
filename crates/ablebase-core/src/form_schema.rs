@@ -99,7 +99,10 @@ fn is_printable(kind: EntityKind, name: &str) -> bool {
 fn is_shareable(kind: EntityKind, name: &str) -> bool {
     kind.has_bullets()
         && !(kind == EntityKind::Education && name == "institution")
-        && !matches!(name, "title" | "name" | "notes" | "url" | "github" | "coauthors")
+        && !matches!(
+            name,
+            "title" | "name" | "notes" | "url" | "github" | "coauthors"
+        )
 }
 
 impl EntityKind {

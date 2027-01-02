@@ -15,23 +15,14 @@ Start with the [installation and demo](../README.md) or go straight to the guide
 | Understand stored data, backups, and migrations | [Storage and interchange](schema.md) |
 | Understand a match, score, or ranking fallback | [Matching and scoring](scoring.md) |
 | Understand page estimates, fit, and refill | [Packing and page budgets](packer.md) |
-| Review current architecture or run release checks | [Architecture and settings](architecture.md) and [release checklist](releases.md) |
 | Test, publish, or troubleshoot a release | [Release checklist](releases.md) |
 
-Run `node scripts/check-docs.mjs` from the repository root to check local inline Markdown links, headings and explicit HTML anchors. CI runs the same check.
+Run `node scripts/check-docs.mjs` from the repository root to check local inline Markdown links, headings, explicit HTML anchors and that the [CLI reference](cli.md) mentions every API command. CI runs the same check.
 
-## Decisions and plans
+## Principles and plans
 
-- [Résumé output investigation and fix plan](resume-output-plan.md) records v0.4.1 reproduction results, priorities and acceptance tests for conversion, selection and export.
-- [Desktop simplification plan](desktop-simplification.md) records the unified workspace and remaining usability checks and records separate Library measurements.
 - [Product and engineering principles](principles.md) guide design decisions across Desktop and CLI.
-- [Functionality inventory](functionality-inventory.md) records the 0.3.2 baseline used to design the 0.4 cutover. For current controls use the [builder guide](builder.md).
-- [Desktop design specification](workflow-proposal.md) records the decisions behind the cutover and later changes to creation, sharing and recovery.
-- [Desktop redesign migration plan](migration-plan.md) maps existing workflows, commands and edits to implementation phases, compatibility decisions, acceptance checks and rollback.
-- [Architecture cutover record](architecture-cutover.md) documents the completed 0.3 cutover decisions, historical measurements, and API command table checked by `scripts/check-docs.mjs`. For current behavior and future work, use the guides above and [builder review](builder-review.md).
-- [Release and CI improvement plan](release-ci-plan.md) records timing evidence, implemented workflow changes, and remaining release verification.
-- [Builder assessment and next steps](builder-review.md) compares the cutover with the original design goals and outlines remaining work.
-- [Product proposals](upgrades.md) collect ideas to evaluate, including import/onboarding, folder-backed storage, and ranking experiments.
-- [Quality audit](quality-audit.md) records the pre-0.3.0 audit used to guide reliability checks during the cutover.
+- [Résumé output investigation and fix plan](resume-output-plan.md) records v0.4.1 reproduction results, priorities and acceptance tests for selection and export.
+- [Product proposals](upgrades.md) collect unbuilt ideas to evaluate, including import, layouts, usability checks, speed and ranking experiments.
 
-Keep project plans in this directory and link them here. When work ships, update the relevant guide and remove the completed proposal. Keep personal data, local measurements containing private evidence, and temporary test output in the ignored `dogfood/` directory.
+Keep project plans in this directory and link them here. Check each proposal against the [principles](principles.md) before adding it, especially [principle 13](principles.md#13-remove-obsolete-behavior). When work ships, update the relevant guide and remove the completed proposal. Before removing a plan, move its unbuilt ideas to [product proposals](upgrades.md). Keep personal data, local measurements containing private evidence, and temporary test output in the ignored `dogfood/` directory.

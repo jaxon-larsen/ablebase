@@ -32,7 +32,7 @@ Each edit batch saves once and returns the updated document with assigned IDs. U
 
 - `set_profile` and `update_placement` merge supplied string fields and replace the links map when supplied. Use `placement_id` to target an item and `hidden` to hide or restore it and its children. An optional `hidden_contact` array on `set_profile` replaces the hidden keys, for example `["phone","links.Work"]`. Omit it to preserve existing visibility or send `[]` to show all. Hidden values remain in the document. All field values are printable. Keep private information out of these fields.
 - `add_section` takes a title and optional ID. `add_placement` takes a section ID and a placement. A role or entry requires a title and accepts bullet children with text. A skill group (`skill_group`) requires a title and accepts skill children with a name. Standalone skills, bullets and paragraphs are also supported. Paragraphs require text. Use `add_child` with `parent_id` and `placement` to append a child.
-- Preview returns SVG, page counts, the ordered `document_map` and `printed` IDs. Export returns the same map and IDs with the saved revision, receipt ID, path and SHA-256. Use `docx` with a `.docx` path for Word. Only PDF reports pagination.
+- Preview returns SVG, page counts, the ordered `document_map` and `printed` IDs. Export returns the same map and IDs with the saved revision, receipt ID, path and SHA-256. Use `docx` with a `.docx` path for Word. Only PDF reports pagination. PDF export returns `pdf_standards`, normally `["PDF/A-2a","PDF/UA-1"]`. Text those profiles cannot represent, such as a character no available font covers, still exports as an ordinary tagged PDF with an empty list and the reason in `pdf_standards_issue`. File metadata uses only the printed name, never the draft label.
 
 Run `ablebase json --help` for the current command list. An unrecognized command returns `unknown_command`. A recognized command with an unsupported format or edit operation returns `invalid_params`. Both exit with code 2 before opening SQLite. If a request ID cannot be read, the JSON error carries a null ID.
 
@@ -85,7 +85,7 @@ Match and score are read-only. Build returns a new `resume_id`, revision 1 and a
 
 ### Review a draft before saving
 
-Use `resume.assemble` for the same selection workflow as Desktop. The first call reads the current Library and renders a proposal in memory. A manual proposal starts with available contact details. An automatic one uses the existing scoring and packing engine. A posting requires an explicit `confirmed_skills` array, which can be empty. Keep the initial inputs fixed when sending edits. A different posting, Library or set of generation rules needs a new proposal.
+Use `resume.assemble` for the same selection workflow as Desktop. The first call reads the current Library and renders a proposal in memory. A manual proposal starts with available contact details. An automatic one uses the existing scoring and packing engine. A posting requires an explicit `confirmed_skills` array, which can be empty. Keep the initial inputs fixed when sending edits. A different posting, Library or set of generation rules needs a new proposal. `report.warnings` describes the selection after the submitted edits, so adding a skill clears an earlier missing-skills warning.
 
 ```json
 {"schema_version":3,"command":"resume.assemble","params":{"mode":"automatic","label":"General","template_id":"professional","page_target":1}}
@@ -132,6 +132,8 @@ For a new generated draft, replace the placeholders below with the returned IDs.
 | `use_library`, `select_variant` | Copy a current `field` into one placement, including `links.url` or a profile field on `profile` (pass optional `expected_issue_id` from `resume.review` to reject changed Library wording). Select alternative bullet wording with `placement_id` and `variant_id`. Null selects primary wording. |
 
 **Preview.** The saved `resume.preview` reply includes `can_undo` and `can_redo`. Each page has a corresponding array in `edit_regions`. Rectangles carry the document map `id` and page-relative `x`, `y`, `width` and `height` from the top left, as fractions of the page. A wrapped line can have multiple rectangles.
+
+**Dates and statuses.** New drafts store display wording such as `Aug 2026 – Present` and `Expected 2027`, and leave out project status. Set it with `update_placement` and `"fields":{"status":"Complete"}`. Unrecognized dates stay verbatim. `resume.save_evidence` keeps the original Library value when that wording was not edited. It stores a recognized graduation such as `Expected June 2027` as `2027-06`, and sets a blank status to `In progress`.
 
 **Draft design.** For `set_style`, take `document.style` from `resume.get` and send the complete object with your changes. `paper_size` accepts `us-letter` (default) or `a4`. `show_gpa` defaults to true and `show_project_type` to false. Both control display of the saved fields across preview, PDF and Word. `name` labels the design. Sizes, margins, spacing and indent use points. Save a template to reuse the design. Each draft keeps its own fields and visibility choices.
 
@@ -193,6 +195,10 @@ ablebase --db sample.db resume match --posting "Requirements: Python"
 ablebase --db sample.db resume build --posting "Requirements: Python" --accept-matches
 ```
 
+Restore a backup with `library restore --path archive.zip --mode merge` (or `--mode replace`). Upgrade an older library with `library upgrade --destination new.db`. Both only preview at first. Repeat with `--preview-id <id> --confirm` to apply.
+
+Match, score and build read a posting from `--posting` or `--posting-file`. Score and build confirm skills with `--skills ID,ID`, `--skills=` for none or `--accept-matches`. Preview an edit with `resume edit --dry-run`, check links with `resume review --check-links` and save a refill or refit with `--apply`.
+
 ## Envelope and error codes
 
 An optional string `id` identifies the request. Read `schema_version`, `id` and `ok` before consuming `result`. Failures include `error.code`, `error.message` and details where available. Programmatic clients should use `json` for structured errors on stdout. Invalid shell syntax and unknown flag groups use the command-line parser's stderr. The independent `ablebase update --check` checks the host installation without opening SQLite.
@@ -204,26 +210,7 @@ An optional string `id` identifies the request. Read `schema_version`, `id` and 
 | 2 | Malformed input, unsupported schema, unknown command, invalid parameters or ambiguous placement. |
 | 3 | Requested record was not found. |
 
-## v3 command migration
-
-Replace the entire v2 envelope. There is no compatibility mode. Store the returned IDs, revisions and paths. Keep any external mapping to older drafts separately.
-
-| Previous interface | Current operation and flags | Result or change |
-| --- | --- | --- |
-| `job.load`, `job.upsert`, `job.list`, `job.get`, queue ingestion | Pass `--posting` or `--posting-file` directly. Use `resume get --resume-id ID` to reopen. | The saved document owns the posting. No job ID is created. |
-| Skill forms, `entity.*`, `link.*` | `entry create --kind KIND`, `entry update/get/delete --entry-id ID`, `entry list`, `entry link/unlink --params-file FILE` | Creates and updates return `entry_id`. List returns `entries`, `kinds` and `links`. Use `--parent-id` and `--text` for a bullet. |
-| `preset.*`, `settings.*` | `template list/get/sections/save/delete` and `library settings` | Resolve a `template_id`. Save with `--resume-id ID --name NAME`. Only the default template is a library preference. |
-| `match`, `job.match`, `score` | `resume match` and `resume score` | Inspect `matched` and `unresolved`. For tailored scoring and building, supply `--skills ID,ID`, `--skills=` or `--accept-matches`. |
-| `pack` or `resume.build` with job or selection ID | `resume build --template-id professional --page-target 1`, optionally `--strict-fit`. Use `resume create` for manual work. | Each success returns a new `resume_id` and `revision`. Build adds a `report`. |
-| `selection.get/evidence/patch/apply_evidence` | `resume get/evidence/edit` with `--resume-id ID`, optional evidence `--section-id` and edit `--expected-revision N --params-file FILE` | Read the document, candidates and selected IDs. Save changes atomically. |
-| Draft overrides, placement and shared edits | `resume edit`, `resume save-evidence`, `template save` | Preview edits with `--dry-run`. Shared changes require `preview_id` and confirmation. |
-| Remeasure, `--refill`, old refit, `--fresh` | `resume preview/refill/refit` or start another `resume build` | Review proposed additions and removals. Repeat refill or refit with `--apply` to save. |
-| `review.get`, `validate`, link checks | `resume review`, optionally `--check-links`, then `resume acknowledge` | Inspect `warnings` and `differences`. Send eligible `issue_ids` with the current revision. |
-| `history.undo/redo/exports`, `render` | `resume undo/redo/exports`, `resume export --resume-id ID --format pdf --path draft.pdf` | Undo and redo advance the revision. Verify the receipt's `revision` and `sha256` against the published file. |
-| `site.export` and attachments | `portfolio export --path portfolio.json` and separate `resume export` calls | Returns `path`, `entity_count` and `has_profile`. |
-| Library import, restore and upgrade | `library backup --path archive.zip`, `library upgrade [--destination new.db]`, `library restore --path archive.zip --mode merge\|replace` | Preview first, then repeat with `--preview-id ID --confirm`. Replacement saves a verified backup before overwriting. Side-by-side upgrade leaves the original untouched. |
-
-### Library settings and site export
+## Library settings and site export
 
 The CLI uses the requested path for that invocation. Desktop remembers successful explicit opens and creations. See [opening and reading evidence](#library-evidence-in-api-3) for the optional Library snapshot.
 

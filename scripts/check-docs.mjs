@@ -136,17 +136,17 @@ const helpBlock = cliSrc.match(/long_about = r#"Example:[^\n]*\n\n([^"]+)"#/)?.[
 const helpCommands = new Set(helpBlock.trim().split(/\s+/).filter(Boolean));
 compareCommands('CLI json help', helpCommands, dispatcherCommands);
 
-const contractSrc = readFileSync('docs/architecture-cutover.md', 'utf8');
-const contractSection = contractSrc.match(/### CLI and JSON contract[\s\S]*?(\| Command group \|[\s\S]*?)\r?\n\r?\n/)?.[1] ?? '';
-const docCommands = new Set();
-for (const line of contractSection.split(/\r?\n/).slice(2)) {
-  const cols = line.split('|').map(s => s.trim());
-  if (cols.length < 3) continue;
-  const group = cols[1].replaceAll('`', '');
-  const ops = [...cols[2].matchAll(/`([^`]+)`/g)].map(m => m[1]);
-  for (const op of ops) docCommands.add(`${group}.${op}`);
+// The CLI reference may use either spelling: resume.save_evidence or resume save-evidence.
+const cliDoc = readFileSync('docs/cli.md', 'utf8');
+const undocumented = [...dispatcherCommands].filter(command => {
+  const [group, op] = command.split('.');
+  const flagForm = new RegExp(`\\b${group} (?:[a-z-]+/)*${op.replaceAll('_', '-')}(?![\\w-])`);
+  return !cliDoc.includes(command) && !flagForm.test(cliDoc);
+});
+if (undocumented.length) {
+  console.error(`docs/cli.md does not mention: ${undocumented.join(', ')}`);
+  process.exitCode = 1;
 }
-compareCommands('docs/architecture-cutover.md command table', docCommands, dispatcherCommands);
 
 // Check Desktop TypeScript API Replies parity (allowlist host-wrapped or CLI-only commands).
 const apiSrc = readFileSync('apps/desktop/src/lib/api.ts', 'utf8');
@@ -160,7 +160,7 @@ for (const rec of apiSrc.matchAll(/Record<\s*([\s\S]*?),/g)) {
 const apiAllowlist = new Set(['library.create', 'library.open', 'resume.score', 'template.get']);
 const expectedApiCommands = new Set([...dispatcherCommands].filter(c => !apiAllowlist.has(c)));
 compareCommands('apps/desktop/src/lib/api.ts Replies', apiCommands, expectedApiCommands);
-console.log(`Checked ${dispatcherCommands.size} API commands across dispatcher, CLI help, contract table, and Desktop api.ts`);
+console.log(`Checked ${dispatcherCommands.size} API commands across dispatcher, CLI help, CLI reference, and Desktop api.ts`);
 
 if (start) {
   const end = head();

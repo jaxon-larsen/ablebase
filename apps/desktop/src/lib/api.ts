@@ -115,6 +115,7 @@ export type Preview = Summary &
       profile: Fields;
       profile_links: Fields;
       hidden_contact?: string[];
+      presentation?: number;
       strict_fit?: boolean;
       contact_baseline?: { fields: Fields; links: Fields } | null;
       posting: string | null;

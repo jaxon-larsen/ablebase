@@ -18,7 +18,12 @@ pub(crate) fn item(kind: &str, source: Option<&str>, key: &str, value: &str) -> 
     }
 }
 
-pub(crate) fn entry(record: &Record, skills: &HashMap<String, String>) -> Placement {
+/// presentation is the document's version, so older drafts compare with the text they copied.
+pub(crate) fn entry(
+    record: &Record,
+    skills: &HashMap<String, String>,
+    presentation: u32,
+) -> Placement {
     let data = &record.data;
     let kind = if record.preset == "experience" {
         "role"
@@ -51,6 +56,9 @@ pub(crate) fn entry(record: &Record, skills: &HashMap<String, String>) -> Placem
         .join(" - ");
     if !dates.is_empty() {
         result.fields.insert("dates".into(), dates);
+    }
+    if presentation > 0 {
+        super::display::apply(record, &mut result.fields);
     }
     let extra = record.resume_field_text(skills);
     if !extra.trim().is_empty() {
@@ -136,7 +144,7 @@ pub(crate) fn populate(
                     &record.primary(),
                 ));
             } else {
-                let mut parent = entry(record, &skills);
+                let mut parent = entry(record, &skills, document.presentation);
                 parent.children = pick
                     .bullets
                     .iter()

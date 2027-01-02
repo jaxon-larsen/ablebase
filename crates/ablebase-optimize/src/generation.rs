@@ -24,7 +24,10 @@ pub fn select_document(
             .sections
             .iter()
             .filter(|s| {
-                !s.manual_only && s.accepts(record) && s.max_entries != Some(0) && s.allowed(record, rules)
+                !s.manual_only
+                    && s.accepts(record)
+                    && s.max_entries != Some(0)
+                    && s.allowed(record, rules)
             })
             .peekable();
         if sections.peek().is_some() {

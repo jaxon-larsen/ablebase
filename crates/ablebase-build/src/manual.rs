@@ -56,6 +56,7 @@ pub(crate) fn empty_document(outline: builder::Outline, pages: u32) -> Result<Do
         contact_baseline: None,
         hidden_contact: vec![],
         version: 1,
+        presentation: ablebase_core::document::PRESENTATION,
         page_target: pages,
         strict_fit: false,
         style: outline.style,
@@ -471,6 +472,7 @@ impl Batch {
                     placement_id,
                     variant_id,
                 } => {
+                    let presentation = doc.presentation;
                     let p = placement_mut(doc, &placement_id)?;
                     let source = p
                         .source_id
@@ -479,7 +481,7 @@ impl Batch {
                         .ok_or_else(|| Error::InvalidParams("expected a sourced bullet".into()))?;
                     let mut current = sources
                         .get()?
-                        .source(source, variant_id.as_deref())
+                        .source(source, variant_id.as_deref(), presentation)
                         .ok_or_else(|| Error::InvalidParams("unknown bullet or variant".into()))?;
                     let text = current
                         .fields
@@ -494,6 +496,7 @@ impl Batch {
                     source_ids,
                 } => crate::adjust::select(
                     sources.get()?,
+                    doc.presentation,
                     outline::section_mut(doc, &section_id)?,
                     source_ids,
                     None,
@@ -507,6 +510,7 @@ impl Batch {
                     parent_id,
                 } => crate::adjust::select(
                     sources.get()?,
+                    doc.presentation,
                     outline::section_mut(doc, &section_id)?,
                     vec![source_id],
                     parent_id,
@@ -638,7 +642,7 @@ pub(crate) fn export(
         json!(view.omitted_skills(&resume.document.required_skills));
     let bytes = match kind {
         ResumeFileKind::Pdf => {
-            let pdf = view.pdf()?;
+            let pdf = view.pdf(&resume.updated_at)?;
             if resume.document.strict_fit && pdf.overflow_pages > 0 {
                 return Err(Error::Overflow {
                     pages: pdf.page_count,
@@ -648,6 +652,13 @@ pub(crate) fn export(
             }
             result["page_count"] = json!(pdf.page_count);
             result["overflow_pages"] = json!(pdf.overflow_pages);
+            result["pdf_standards"] = match &pdf.standards_issue {
+                None => json!(["PDF/A-2a", "PDF/UA-1"]),
+                Some(reason) => {
+                    result["pdf_standards_issue"] = json!(reason);
+                    json!([])
+                }
+            };
             pdf.bytes
         }
         ResumeFileKind::Docx => view.docx()?,

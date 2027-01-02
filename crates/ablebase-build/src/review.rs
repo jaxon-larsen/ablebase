@@ -2,7 +2,7 @@
 use crate::generate::snapshot::{contact, entry, item};
 use ablebase_core::{
     builder::Record,
-    document::{Placement, Resume},
+    document::{Placement, Resume, PRESENTATION},
     links::{self, LinkRef, LinkStatus},
     Db, Error, Result,
 };
@@ -78,7 +78,7 @@ impl Catalog {
                     p.links = data.links;
                     p
                 }
-                _ => entry(&r, &names),
+                _ => entry(&r, &names, PRESENTATION),
             };
             items.insert(r.id.clone(), value);
             for b in &r.bullets {
@@ -99,8 +99,11 @@ impl Catalog {
             skills: names,
         })
     }
-    pub fn source(&self, id: &str, variant: Option<&str>) -> Option<Placement> {
+    pub fn source(&self, id: &str, variant: Option<&str>, presentation: u32) -> Option<Placement> {
         let mut p = self.items.get(id)?.clone();
+        if presentation != PRESENTATION && matches!(p.kind.as_str(), "role" | "entry") {
+            p = entry(self.records.get(id)?, &self.skills, presentation);
+        }
         if let Some(key) = variant {
             let text = self.variants.get(id)?.get(key)?.clone();
             p.fields.insert("text".into(), text);
@@ -111,6 +114,24 @@ impl Catalog {
             p.links.clear();
         }
         Some(p)
+    }
+
+    /// What the Library now offers this placement. Formatted drafts leave out a
+    /// project's status, but one added by hand still compares with the real value.
+    pub fn current(&self, p: &Placement, presentation: u32) -> Option<Placement> {
+        let id = p.source_id.as_deref()?;
+        let mut now = self.source(id, p.variant_id.as_deref(), presentation)?;
+        if presentation > 0 && p.fields.contains_key("status") {
+            if let Some(record) = self.records.get(id).filter(|r| r.preset == "project") {
+                if let Some(status) = record.data["status"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    now.fields.insert("status".into(), status.into());
+                }
+            }
+        }
+        Some(now)
     }
 }
 
@@ -293,7 +314,7 @@ impl Review {
                 self.unavailable(r, p, "excluded_source");
                 continue;
             }
-            if let Some(now) = catalog.source(id, p.variant_id.as_deref()) {
+            if let Some(now) = catalog.current(p, r.document.presentation) {
                 self.compare(r, p, &now, false, leaked);
             } else {
                 self.unavailable(r, p, "missing_source");

@@ -652,7 +652,7 @@
             <a href="/build">Cancel</a>
           </div>
           {#if draft.proposal.report.low_fit_fallback}
-            <p class="warn">Few matches. Ablebase used general priorities with your confirmed skills.</p>
+            <p class="warn">Few matches. Ablebase used general priorities{doc.confirmed_skills?.length ? " with your confirmed skills" : ""}.</p>
           {/if}
           {#each view.warnings.filter((w) => w.code !== "page_overflow") as w}
             <p class="warn">{warningLabel(w.code)} {draft.proposal.candidates.find((c) => c.source_id === w.source_id)?.title ?? w.field}</p>

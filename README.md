@@ -66,4 +66,4 @@ Ranking starts in `off` (lexical + BM25) mode. Select **Lightweight** under **Se
 
 ## Documentation and plans
 
-[All guides](docs/README.md) · [Design principles](docs/principles.md) · [Release checklist](docs/releases.md) · [Release and CI plan](docs/release-ci-plan.md) · [Product proposals](docs/upgrades.md)
+[All guides](docs/README.md) · [Design principles](docs/principles.md) · [Release checklist](docs/releases.md) · [Product proposals](docs/upgrades.md)

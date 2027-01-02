@@ -164,13 +164,14 @@ pub(super) fn use_library(
             copy_field(&p.fields, &mut base.fields, field);
         }
     } else {
+        let presentation = doc.presentation;
         let p = placement_mut(doc, id)?;
         let source = p
             .source_id
             .as_deref()
             .ok_or_else(|| Error::InvalidParams("no source".into()))?;
         let current = catalog
-            .source(source, p.variant_id.as_deref())
+            .current(p, presentation)
             .ok_or_else(|| Error::NotFound(source.into()))?;
         if let Some(key) = link {
             copy_field(&current.links, &mut p.links, key);

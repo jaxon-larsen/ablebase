@@ -1,9 +1,10 @@
 //! Rebuild a reviewed proposal under the write lock. No draft is used as scratch space.
-use super::{posting, present, Build, Posting};
+use super::{notes::Notes, posting, present, Build, Posting};
 use crate::{manual, review::Sources};
 use ablebase_core::{
     builder::{self, Record, Section},
     document::Resume,
+    validate::RuleContext,
     Db, Error, Result, ResumeFileKind,
 };
 use serde::{Deserialize, Serialize};
@@ -155,7 +156,7 @@ impl Assembly {
             strict_fit: false,
             format: ResumeFileKind::Pdf,
         };
-        let (mut document, mut report) = match self.mode {
+        let (mut document, mut report, mut notes) = match self.mode {
             Mode::Automatic => build.propose(db, posting)?,
             Mode::Manual => {
                 if posting.is_some() || build.confirmed_skills.is_some() {
@@ -172,9 +173,10 @@ impl Assembly {
                     doc.profile_links = contact.links.clone();
                     doc.contact_baseline = Some(contact);
                 }
-                (doc, json!({"warnings":[],"trimmed":[]}))
+                (doc, json!({"trimmed":[]}), Notes::default())
             }
         };
+        notes.inferred = infer;
         if infer {
             document.sections.retain(|s| !s.placements.is_empty());
         }
@@ -226,6 +228,8 @@ impl Assembly {
             pages
         ]));
         report["page_count"] = json!(pages);
+        report["warnings"] =
+            json!(notes.finish(&proposal.document, &RuleContext::load(db)?, Some(pages)));
         report["overflow_pages"] = result["overflow_pages"].clone();
         report["printed"] = result["printed"].clone();
         report["omitted_required_skills"] = result["omitted_required_skills"].clone();

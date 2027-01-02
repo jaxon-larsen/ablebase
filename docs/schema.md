@@ -4,7 +4,7 @@ A library is a SQLite file. Edit it through the [CLI and JSON API](cli.md). Dire
 
 ## Schema 10 and upgrades
 
-Ablebase creates SQLite schema 10 libraries, accepts [JSON API 3](cli.md#quick-start-api-3) and writes backup format 3 ZIPs. Desktop reports an older database and opens a one-click side-by-side upgrade confirmation while keeping Open and New available. The CLI inspects schemas 5–9 read-only (`library.info`) and copies validated evidence into a new file (`library.upgrade`) after reserving SQLite write exclusion and snapshotting committed WAL data, leaving the original untouched. Profile and placement links are stored as label-to-target maps. Export receipts identify the saved revision and hash the published bytes.
+Ablebase creates SQLite schema 10 libraries, accepts [JSON API 3](cli.md#quick-start-api-3) and writes backup format 3 ZIPs. Desktop reports an older database and opens a one-click side-by-side upgrade confirmation while keeping Open and New available. The CLI inspects schemas 5–9 read-only (`library.info`) and copies validated evidence into a new file (`library.upgrade`) after reserving SQLite write exclusion and snapshotting committed WAL data, leaving the original untouched. Old drafts, postings, presets, settings and history stay in the original. Profile and placement links are stored as label-to-target maps. Export receipts identify the saved revision and hash the published bytes.
 
 ## Tables
 
@@ -16,6 +16,8 @@ The optional document flag `strict_fit` requires a positive PDF target. False is
 
 The document may contain `hidden_contact`, an array of field keys and `links.<label>` keys omitted from rendered pages, PDF and Word. Missing or empty means show all. The values remain in saved snapshots and backups. This adds no SQLite columns. Older clients that reject unknown document fields may fail to open a draft or history snapshot containing this property. Keep Desktop and CLI on matching versions.
 
+The optional `presentation` records how Library dates and statuses become draft wording. Absent or 0 keeps the original text and 1 formats it. Additions, refills and Library comparisons follow the draft's own value, so older drafts show no false differences. Older clients reject the field.
+
 The optional `contact_baseline` captures the profile fields and links copied at generation. Earlier drafts without this baseline cannot identify later contact changes. Acknowledgments are scoped to a draft, placement, source, variant, reason, field and compared values. A duplicate starts with independent history and no acknowledgments. A library deletion snapshot includes the affected bullet variants and their original IDs. Reverting a deletion restores them with the parent evidence, including custom entries. Older snapshots without variant data cannot recover those alternatives.
 
 [Undo and redo](../crates/ablebase-core/src/history.rs) move one saved document and label between stacks, advancing the revision even when the restored wording matches a prior revision. A draft undo after a shared save leaves the shared evidence and its library revision intact. Use `resume.exports` to inspect receipts for earlier revisions.
@@ -26,7 +28,7 @@ In Core, replacing a library from a full v3 archive activates the incoming revis
 
 ## Versions
 
-SQLite schema 10, the API 3 request envelope and the ZIP 3 manifest have independent version checks. A successful `library.info` inspection of an older file does not activate it. See the [upgrade plan](architecture-cutover.md#upgrade-and-recovery) before switching clients.
+SQLite schema 10, the API 3 request envelope and the ZIP 3 manifest have independent version checks. A successful `library.info` inspection of an older file does not activate it.
 
 ## Identity and visibility
 

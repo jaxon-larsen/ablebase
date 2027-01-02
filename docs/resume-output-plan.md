@@ -1,8 +1,8 @@
 # Résumé output investigation and fix plan
 
-**Based on v0.4.1. Phase 1 is implemented but not released. Phases 2–6 are proposals.** Fix hidden field disclosure first. Check existing drafts separately because they own copies of the text. Preserve [explicit skill confirmation and saved wording](principles.md). No ranking overhaul, library cleanup or release is required for these fixes.
+**Based on v0.4.1. Phases 1, 2 and 4–6 are implemented but not released. Phase 3 was dropped.** Fix hidden field disclosure first. Check existing drafts separately because they own copies of the text. Preserve [explicit skill confirmation and saved wording](principles.md). No ranking overhaul, library cleanup or release is required for these fixes.
 
-**Recommended order.** Treat phase 1 as an urgent privacy fix. Follow with the missing-skills diagnostic in phase 2, then the upgrade and display work in phases 3–4. The PDF structure fix in phase 5 can proceed independently. Measure Word layout in phase 6 after printable content stabilizes. Keep conformance claims and optional CLI work outside the privacy fix.
+**Recommended order.** Treat phase 1 as an urgent privacy fix. Follow with the missing-skills diagnostic in phase 2, then the display work in phase 4. The PDF structure fix in phase 5 can proceed independently. Measure Word layout in phase 6 after printable content stabilizes. Keep conformance claims and optional CLI work outside the privacy fix.
 
 ## Progress
 
@@ -11,11 +11,11 @@ As of 2027-01-01. Phase 1 builds on `debb7e7`.
 | Phase | Status |
 | --- | --- |
 | 1. Hidden field disclosure | Implemented. Release outstanding. |
-| 2. Explain selection | Not started |
-| 3. Recover conversion preferences | Not started |
-| 4. Dates and statuses | Not started |
-| 5. PDF structure and accessibility | Not started |
-| 6. Word pagination | Not started |
+| 2. Explain selection | Implemented. Release outstanding. |
+| 3. Recover conversion preferences | Dropped under [principle 13](principles.md#13-remove-obsolete-behavior). Old upgrade settings are not rebuilt. |
+| 4. Dates and statuses | Implemented. Release outstanding. |
+| 5. PDF structure and accessibility | Implemented. Linux CI run, screen reader check and release outstanding. |
+| 6. Word pagination | Implemented. Release outstanding. |
 
 **Implemented in phase 1**
 
@@ -43,6 +43,44 @@ As of 2027-01-01. Phase 1 builds on `debb7e7`.
 - A partly trimmed private value can go undetected.
 - A very short private value, such as a single word, can raise a false warning on an edited draft.
 
+**Implemented in phase 2**
+
+- Build and assembly reports explain a missing Skills section with one warning: none confirmed, none met the section rules, or all removed by page fitting. Desktop shows it under **Build notes**.
+- Hidden, manual-only and zero-cap sections stay quiet, as do skills removed by hand and a Library with no skills when nothing awaits confirmation.
+- Assembly recomputes omission, skill target, duplicate and page target warnings after edits. Previously these described the selection before edits.
+- Desktop no longer mentions confirmed skills in the low-match notice when none were confirmed.
+- Link probing needed no change. Unit tests already covered a 404 and a 405 followed by GET. A new test confirms default review and export make no connection.
+
+**Implemented in phase 4**
+
+- New drafts format recognized dates and expected graduations, and leave out project status. A document field, `presentation`, keeps older drafts on their original wording and comparison baseline.
+- **Apply to Library** would have replaced a stored `2027-05` with “Expected May 2027”. Unedited wording now keeps the stored fact, and edited or newly saved graduations are stored as dates so ranking can sort them.
+- A short date moves to the next line whole when the header leaves no room. Long custom text still wraps.
+
+**Implemented in phase 5**
+
+- Edit links exist only in the preview. Each remaining link tag has its annotation, and page count, fill and text positions match the previous PDF.
+- The name is tagged as the title and sections as headings. PDF and Word metadata use the printed name only.
+- Exports meet PDF/A-2a and PDF/UA-1 in veraPDF 1.30.4 for linked, unlinked, multilingual, A4 and multi-page samples. Unsupported characters fall back to an ordinary tagged PDF and the result says why. CI runs both profiles on three samples.
+- Older Poppler still prints “Suspects object is wrong type” for these files.
+
+**Implemented in phase 6**
+
+Spacing was the cause. Word keeps the larger of two adjoining paragraph gaps and LibreOffice adds them. All spacing now sits above each paragraph and follows the PDF's gaps. Counts are PDF / Word 16.0.17932 / LibreOffice.
+
+| Synthetic draft | Before | After |
+| --- | ---: | ---: |
+| 11 projects | 1 / 1 / 1 | 1 / 1 / 1 |
+| 12 projects | 1 / 1 / 2 | 1 / 1 / 1 |
+| 14 projects | 1 / 2 / 2 | 1 / 1 / 1 |
+| 30 long entries, Letter | 2 / 2 / 3 | 2 / 2 / 2 |
+| 30 long entries, A4 | 2 / 2 / 2 | 2 / 2 / 2 |
+
+- Changing list indents or removing keep rules had no effect on these counts, so both stay.
+- Requesting the PDF's serif font made the drafts longer because neither reader had it installed. Georgia and Arial stay. The matched font was not tested installed, and embedding was not tried.
+- Word ran a header that was too long for its date off the page. The file now declares Word's current layout mode, which wraps it. The original investigation missed this.
+- Desktop reminds you to check page breaks after a Word download.
+
 ## Evidence and scope
 
 I used the Windows CLI from [CI run 52788244833](https://github.com/jaxon-larsen/ablebase/actions/runs/52788244833), verified its COMMIT against v0.4.1 (`0bb3677`), and compared the Rust paths with `debb7e7`. The intervening Library read changes leave the relevant generation, conversion and export logic intact. Desktop observations below come from source inspection.
@@ -52,8 +90,8 @@ I ran the [demo](../README.md#build-a-demo-pdf-in-powershell), synthetic API 3 c
 | Report | Result | Decision |
 | --- | --- | --- |
 | 1. Hidden URLs | Reproduced seven hidden values in one role in the preview map, extracted PDF text and Word XML. A visible legacy value and published text survived alongside them. Portfolio-only text stayed out. | **P0** Fix the source-to-draft copy and review earlier drafts. |
-| 2. Changed default | Schema 9 open returned a conflict. Upgrade reported the listed resets, wrote `professional` and produced zero custom templates. | Documented [cutover behavior](architecture-cutover.md#upgrade-and-recovery). Make the layout choice visible during conversion. |
-| 3. Flat Skills | The older sample had configured headings, a nonempty category map and per-skill overrides. No skill in the converted copy had a heading. | Recover explicit grouping preferences with a reviewed conversion option. |
+| 2. Changed default | Schema 9 open returned a conflict. Upgrade reported the listed resets, wrote `professional` and produced zero custom templates. | Documented [upgrade behavior](schema.md#schema-10-and-upgrades). No change. |
+| 3. Flat Skills | The older sample had configured headings, a nonempty category map and per-skill overrides. No skill in the converted copy had a heading. | No change. Set headings in each skill's **Résumé heading** field. |
 | 4. Missing Skills | A no-match posting with either accept-all or an explicit empty list gave low fit, zero printed skills and no build warnings. Automatic assembly with an empty list also dropped Skills. Confirming one eligible ID printed one. | Keep the constraint and explain the omission. |
 | 5. Dates and statuses | Both writers printed raw year-month ranges, lowercase `present`, a bare graduation year with “In progress” and “Complete” beside a project name. | Restore conservative display formatting for new drafts. |
 | 6. Word reflow | Reproduced in LibreOffice with Georgia installed. Word kept the same files on one page. | Measure reader differences after P0. Keep the page guarantee PDF-only. |
@@ -89,6 +127,8 @@ Use the returned résumé ID with [get, preview and export](cli.md#manual-draft-
 
 ## 2. Explain selection before changing it
 
+Implemented; see [progress](#progress). The analysis below describes v0.4.1.
+
 [Confirmation](../crates/ablebase-build/src/generate.rs) distinguishes a general build from a tailored empty set. [Ranking](../crates/ablebase-optimize/src/lib.rs) intersects eligible skill IDs with that set even under fallback. [Snapshot grouping](../crates/ablebase-build/src/generate/snapshot.rs) creates groups only for selected skills. Empty sections disappear during resolution. A specified skill target can already warn. Desktop's generic low-fit notice does not explain the missing section.
 
 - Add a shared diagnostic to direct build and [assembly](../crates/ablebase-build/src/generate/assembly.rs). Capture whether automatic skills were requested before inferred empty sections disappear. Evaluate against final visible placements after edits. For an empty confirmation say “No skills were confirmed. Review matches or add skills to include them.” Distinguish zero eligible candidates and all candidates trimmed by fitting. Suppress redundant target warnings and intentional omissions such as a hidden, manual-only or zero-cap section. Surface the reason in Desktop and the CLI report.
@@ -96,18 +136,6 @@ Use the returned résumé ID with [get, preview and export](cli.md#manual-draft-
 - Keep [literal text escaping](../crates/ablebase-render/src/typst.rs). Use existing draft wording edits to remove unwanted markers without changing evidence. Defer Markdown parsing. Keep [link checks](../crates/ablebase-core/src/links.rs) opt-in. HEAD 404/410 is classified as broken without a GET retry. Cover a local 404, a 405 followed by GET success and offline default export. Never remove a URL automatically.
 
 **Pass when** [generation tests](../crates/ablebase-cli/tests/generation.rs) cover general, no-match, deliberate empty, hand-added, filtered and trimmed cases. Refill never expands confirmation. An assembly edit that restores a skill clears the stale omission warning. Exact alias pairs warn once and a compound label alone stays selectable.
-
-## 3. Recover preferences during conversion
-
-[Direct build and create](../crates/ablebase-build/src/manual.rs) use the library default unless overridden. The one-page [starters](../crates/ablebase-core/src/builder.rs) match the report. Professional omits projects. Student starts with education and Technical with skills. Assembly without explicit sections infers populated kinds, even when a template supplies style and page target. An entry's classification is independent of the default.
-
-The old [original layout](https://github.com/jaxon-larsen/ablebase/blob/v0.2.2/crates/ablebase-core/src/builder.rs) resolved presentation settings. I found no equivalent persistent default template ID to copy. The old [heading resolver](https://github.com/jaxon-larsen/ablebase/blob/v0.2.2/crates/ablebase-core/src/presentation.rs) used overrides and category mappings. Today's [RuleContext](../crates/ablebase-core/src/validate.rs) uses a trimmed per-skill heading or “Skills”. A group matching its section title loses its redundant label.
-
-1. Extend [upgrade preview](../apps/desktop/src/lib/Upgrade.svelte) and CLI output with the proposed template, order, page target, omitted populated kinds and recoverable heading counts. Keep Professional as the disclosed default. Allow choosing any valid starter or a reviewed custom template translated from supported section order, titles, visibility and whole page target. Report unsupported settings, ambiguous mappings and fractional targets. Never pick a starter by occupation or copy arbitrary preset state.
-2. Offer to materialize unambiguous library-level preferences into destination skill headings. Preserve an existing heading first, then resolve an explicit per-ID override through identity mapping, a case-insensitive category map, then an exact configured heading match. Validate targets, report conflicts and leave unmapped skills neutral. Keep selection-specific overrides local to old drafts. Report any loss of heading order. Share translation with [legacy ZIP restore](../crates/ablebase-core/src/upgrade/restore.rs) while preserving current-format backups and merge choices.
-3. Bind all choices and translation version into the preview token. Apply only to the verified destination. For already converted libraries, offer a separate preview of missing headings and a new optional template from a supplied original copy. Preserve later edits, drafts and defaults. Re-running upgrade on an activated source can return `already_activated`.
-
-**Pass when** synthetic neutral, nontechnical, renamed-ID, conflicting and malformed settings produce predictable reports. Test preview cancellation, changed choices, stale source rejection, source hash, reopened output, explicit template precedence and a restore round trip. Keep the [documented reset](architecture-cutover.md#upgrade-and-recovery) for unrelated state.
 
 ## 4. Format dates and statuses once
 

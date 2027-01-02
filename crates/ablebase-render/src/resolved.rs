@@ -307,8 +307,13 @@ impl ResolvedDocument {
         paragraphs
     }
 
+    fn name(&self) -> Option<String> {
+        let header = self.document_map.iter().find(|b| b.kind == "header")?;
+        Some(header.text.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
+
     pub fn docx(&self) -> Result<Vec<u8>> {
-        docx::docx_bytes(&self.paragraphs(), &self.style)
+        docx::docx_bytes(&self.paragraphs(), &self.style, self.name().as_deref())
     }
 
     pub fn measure(&self) -> Result<(usize, Option<f32>)> {
@@ -317,7 +322,12 @@ impl ResolvedDocument {
     }
 
     fn compile(&self, emit: typst::Output) -> Result<typst::CompiledDoc> {
-        let source = typst::emit_paragraphs(&self.paragraphs(), &self.style);
+        let source = typst::emit_paragraphs(
+            &self.paragraphs(),
+            &self.style,
+            self.name().as_deref(),
+            matches!(emit, typst::Output::Preview),
+        );
         typst::compile_doc(
             &source,
             self.page_target as usize,
@@ -338,10 +348,12 @@ impl ResolvedDocument {
             overflow_pages: self.overflow(compiled.page_count),
         })
     }
-    pub fn pdf(&self) -> Result<Pdf> {
-        let compiled = self.compile(typst::Output::Pdf)?;
+    /// `saved_at` is the draft's RFC 3339 save time.
+    pub fn pdf(&self, saved_at: &str) -> Result<Pdf> {
+        let compiled = self.compile(typst::Output::Pdf(typst::parse_saved(saved_at)))?;
         Ok(Pdf {
             bytes: compiled.pdf,
+            standards_issue: compiled.standards_issue,
             page_count: compiled.page_count,
             overflow_pages: self.overflow(compiled.page_count),
         })
@@ -357,6 +369,8 @@ impl ResolvedDocument {
 
 pub struct Pdf {
     pub bytes: Vec<u8>,
+    /// Why the file is an ordinary tagged PDF instead of PDF/A-2a and PDF/UA-1.
+    pub standards_issue: Option<String>,
     pub page_count: usize,
     pub overflow_pages: usize,
 }
@@ -377,6 +391,7 @@ mod tests {
         let mut doc = Document {
             contact_baseline: None,
             version: 1,
+            presentation: 0,
             page_target: 1,
             strict_fit: false,
             style: Style::default(),
