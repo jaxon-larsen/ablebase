@@ -34,6 +34,7 @@ const WARNING_LABELS: Record<string, string> = {
   contact_changed: "Contact detail changed",
   library_difference: "Differs from Library",
   link_check_failed: "Link check failed",
+  hidden_fields: "Private Library fields",
 };
 
 export const warningLabel = (code: string) =>

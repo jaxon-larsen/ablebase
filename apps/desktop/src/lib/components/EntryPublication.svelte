@@ -21,7 +21,11 @@
       : ["title"];
     const lines = keys.map((k) => v[k]).filter(Boolean);
     for (const r of draft.rows) {
-      if (!["resume", "both"].includes(r.destination)) continue;
+      if (
+        (r.original?.hidden && r.destination === "library") ||
+        !["resume", "both"].includes(r.destination)
+      )
+        continue;
       if (r.original?.role === "skills") {
         for (const id of split(r.value)) {
           const skill = entries.find(
@@ -99,7 +103,7 @@
       <details class="sample" open={draft.kind === "profile"}>
         <summary>Preview résumé content</summary>
         <p>{printable.join(" · ")}</p>
-        {#each draft.bullets.filter((b) => !b.exclude && b.text.trim()) as b}<p>
+        {#each draft.bullets.filter((b) => !b.exclude && b.text.trim()) as b (b.id ?? b)}<p>
             • {b.text}
           </p>{/each}
       </details>

@@ -2,6 +2,33 @@ import assert from "node:assert/strict";
 
 import { apiCaller } from "./smoke-helpers.mjs";
 
+// At 390px the saved preview may wrap Download and its menu as a pair.
+export async function checkNarrowToolbar(page, button, { saved, preview }) {
+  const zoom = ["Fit page", "Fit width"];
+  const actions = saved ? ["Download", "Résumé actions"] : ["Save draft"];
+  const editing = [...(preview ? zoom : []), "Undo", "Redo"];
+  const { width, height } = page.viewportSize();
+  const context = [width, saved ? "saved" : "draft", preview ? "preview" : "outline"].join(" ");
+  if (!preview) {
+    for (const name of zoom)
+      assert.ok(await button(name).isHidden(), context + " shows " + name);
+  }
+  const rows = saved && preview ? [editing, actions] : [[...editing, ...actions]];
+  for (const row of rows) {
+    let center;
+    for (const name of row) {
+      const control = button(name);
+      const box = await control.boundingBox();
+      assert.ok(await control.isVisible() && box && box.x >= 0 && box.y >= 0 &&
+        box.x + box.width <= width && box.y + box.height <= height,
+        context + " clips " + name);
+      const y = box.y + box.height / 2;
+      center ??= y;
+      assert.ok(Math.abs(y - center) < 2, context + " wraps " + name + " away from " + row[0]);
+    }
+  }
+}
+
 export async function verifyEditor({
   page,
   db,
@@ -230,6 +257,10 @@ export async function verifyEditor({
   await open();
   await capture("editor");
   await page.setViewportSize({ width: 390, height: 760 });
+  await checkNarrowToolbar(page, button, { saved: true, preview: false });
+  await click("Page preview");
+  await checkNarrowToolbar(page, button, { saved: true, preview: true });
+  await click("Outline");
   await experience();
   assert.ok(
     await page.evaluate(

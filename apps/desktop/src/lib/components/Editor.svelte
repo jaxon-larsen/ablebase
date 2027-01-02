@@ -291,19 +291,22 @@
       <PageScale bind:fitPage />
     </div>
     {#if !session.mode}
-      <button
-        aria-keyshortcuts="Control+Z Meta+Z"
-        disabled={changes.busy || !canUndo}
-        onclick={() => session.mutate("resume.undo")}
-      >
-        Undo
-      </button><button
-        aria-keyshortcuts="Control+Shift+Z Control+Y Meta+Shift+Z Meta+Y"
-        disabled={changes.busy || !canRedo}
-        onclick={() => session.mutate("resume.redo")}
-      >
-        Redo
-      </button>
+      <div class="undo-redo">
+        <button
+          aria-keyshortcuts="Control+Z Meta+Z"
+          disabled={changes.busy || !canUndo}
+          onclick={() => session.mutate("resume.undo")}
+        >
+          Undo
+        </button>
+        <button
+          aria-keyshortcuts="Control+Shift+Z Control+Y Meta+Shift+Z Meta+Y"
+          disabled={changes.busy || !canRedo}
+          onclick={() => session.mutate("resume.redo")}
+        >
+          Redo
+        </button>
+      </div>
       {#if draft}
         <button class="primary" disabled={changes.busy || blocked}
           onclick={() => saveDraft()}>Save draft</button
@@ -796,11 +799,15 @@
     margin-right: 0.3rem;
     font-size: 0.9rem;
   }
-  .toolbar > button:not(.primary) {
+  .undo-redo {
+    display: flex;
+    gap: inherit;
+  }
+  .toolbar button:not(.primary) {
     background: none;
     border-color: transparent;
   }
-  .toolbar > button:not(.primary):enabled:hover {
+  .toolbar button:not(.primary):enabled:hover {
     background: var(--paper-2);
   }
   .mobile-switch {
@@ -950,7 +957,7 @@
       margin-bottom: 0.8rem;
       padding-bottom: 0.65rem;
     }
-    .toolbar > button {
+    .toolbar button {
       padding-inline: 0.45rem;
     }
     .toolbar h1 {

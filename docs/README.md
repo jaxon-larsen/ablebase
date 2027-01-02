@@ -22,6 +22,7 @@ Run `node scripts/check-docs.mjs` from the repository root to check local inline
 
 ## Decisions and plans
 
+- [Résumé output investigation and fix plan](resume-output-plan.md) records v0.4.1 reproduction results, priorities and acceptance tests for conversion, selection and export.
 - [Desktop simplification plan](desktop-simplification.md) records the unified workspace and remaining usability checks and records separate Library measurements.
 - [Product and engineering principles](principles.md) guide design decisions across Desktop and CLI.
 - [Functionality inventory](functionality-inventory.md) records the 0.3.2 baseline used to design the 0.4 cutover. For current controls use the [builder guide](builder.md).

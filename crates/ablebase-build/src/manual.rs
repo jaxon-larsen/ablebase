@@ -664,6 +664,15 @@ pub(crate) fn export(
         check_links,
         &mut result,
     )?;
+    if result["warnings"]
+        .as_array()
+        .is_some_and(|warnings| warnings.iter().any(|w| w["code"] == "hidden_fields"))
+    {
+        return Err(Error::Conflict(
+            "This résumé still includes private Library fields. Review the draft before exporting."
+                .into(),
+        ));
+    }
     let hash = ablebase_render::sha256_hex(&bytes);
     let receipt = db.with_immediate_tx(|| {
         let receipt = db.record_receipt(&resume, format, dest, &hash)?;

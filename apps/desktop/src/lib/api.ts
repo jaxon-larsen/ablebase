@@ -163,6 +163,7 @@ export type LibraryField = {
   label: string;
   value?: string;
   role?: string;
+  hidden?: boolean;
   id?: string;
   content?: string;
   kind?: "link" | "text";

@@ -44,8 +44,12 @@ Use Windows with WebView2, Node 22 and the Tauri build prerequisites. Ensure por
 ```powershell
 Get-PSDrive C
 cargo build --locked -p ablebase-desktop -p ablebase-cli
+npm --prefix apps/desktop run check
+npm --prefix apps/desktop run build
 npm --prefix apps/desktop run smoke:windows
 ```
+
+Keep `check` and `build` out of the smoke run. Both can regenerate files that make Vite reload the WebView mid-click. If a timeout follows a Vite page reload, let the other commands finish and rerun the affected workflow alone. If it fails again, inspect the failure screenshot and error log. Run the full suite before release.
 
 To rerun one workflow, append `editor`, `layout`, `recovery`, `portfolio` or `preview` to the smoke command. For example, `npm --prefix apps/desktop run smoke:windows recovery` starts with a fresh demo database. Run one at a time. The command without a name runs the full suite and is the release check.
 

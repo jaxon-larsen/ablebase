@@ -8,7 +8,7 @@ import {
 } from "./smoke-helpers.mjs";
 import { verifyPortfolio } from "./portfolio.mjs";
 import { verifyLayout, verifyPagePreview } from "./layout.mjs";
-import { verifyEditor, verifyRecovery } from "./editor.mjs";
+import { checkNarrowToolbar, verifyEditor, verifyRecovery } from "./editor.mjs";
 import { verifySelection } from "./selection.mjs";
 import { measureLibrary } from "./library-loading.mjs";
 import { seed } from "../../../scripts/demo.mjs";
@@ -464,9 +464,9 @@ async function exercise(page) {
   await checkSheets();
   await click("Use dark theme");
   await page.setViewportSize({ width: 390, height: 800 });
-  assert.equal(await button("Fit page").count(), 0);
+  await checkNarrowToolbar(page, button, { saved: false, preview: false });
   await click("Page preview");
-  assert.ok(await button("Fit page").isVisible());
+  await checkNarrowToolbar(page, button, { saved: false, preview: true });
   await checkSheets();
   await capture("selection-narrow");
   assert.ok(

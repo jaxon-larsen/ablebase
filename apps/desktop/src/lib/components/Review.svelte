@@ -30,6 +30,7 @@
     library_unavailable: "Library unavailable",
     link_check_failed: "Link unavailable",
     omitted_required_skill: "Required skill omitted",
+    hidden_fields: "Private Library fields",
   };
   function display(value: unknown): string {
     if (value == null || value === "") return "Empty";
@@ -55,7 +56,7 @@
 </script>
 
 {#snippet items(issues: Issue[])}
-  {#each issues as issue}
+  {#each issues as issue (issue.id)}
     {@const id = issue.placement_id}
     {@const item = rows.find((p) => p.id === id)}
     <article class="stack">
@@ -63,7 +64,7 @@
         >{titles[issue.code] ??
           item?.fields.title ??
           item?.fields.name ??
-          "Wording"}{#if !["source", "text", "page_target", "skills"].includes(issue.field)}
+          "Wording"}{#if issue.code !== "hidden_fields" && !["source", "text", "page_target", "skills"].includes(issue.field)}
           · {fieldLabel(issue.field)}{/if}</strong
       >
       {#if issue.code === "page_overflow"}<p>
@@ -75,6 +76,10 @@
       {:else if issue.code === "link_check_failed"}<p>
           {display(issue.draft)} · {display(issue.library)}
         </p>
+      {:else if issue.code === "hidden_fields"}<p>
+          {display(issue.draft)}
+        </p>
+        <p>{display(issue.library)}</p>
       {:else if issue.field === "source"}<p>{display(issue.draft)}</p>
       {:else}<div>
           <small>Résumé</small>
@@ -107,7 +112,10 @@
             onclick={() => remove(id)}>Remove from résumé</button
           >{/if}
         {#if id && issue.allowed_actions.includes("edit")}<button
-            onclick={() => open(id)}>Edit link</button
+            onclick={() => open(id)}
+            >{issue.field !== "links" && !issue.field.startsWith("links.")
+              ? "Edit"
+              : "Edit link"}</button
           >{/if}
       </div>
     </article>

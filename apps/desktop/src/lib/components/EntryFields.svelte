@@ -44,8 +44,8 @@
         >Show in
         <select
           bind:value={row.destination}
-          disabled={!!row.original?.role}
-          title={row.original?.role
+          disabled={!!row.original?.role && !row.original?.hidden}
+          title={row.original?.role && !row.original?.hidden
             ? "Linked to the existing " + row.original.role + " field"
             : undefined}
         >
@@ -64,6 +64,9 @@
           changes.dirty = true;
         }}>Remove</button
       >
+      {#if row.original?.hidden}
+        <small class="muted">Private. Change Show in to include this field.</small>
+      {/if}
       {#if parentHidden && !custom && ["portfolio", "both"].includes(row.destination)}
         <small class="muted">Hidden from the portfolio while this entry is off.</small>
       {/if}

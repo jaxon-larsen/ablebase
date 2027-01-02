@@ -1,5 +1,6 @@
 //! Labeled fields share the existing ordered JSON array. Never put private
 //! content under "value": earlier clients print every legacy value.
+//! Résumé snapshots skip legacy `hidden: true` rows; scoring still reads them.
 use crate::{
     builder::{required, Record},
     Error, Result,

@@ -82,7 +82,7 @@ function fieldRows(e?: Entry) {
       value: f.content ?? f.value ?? "",
       kind: f.kind ?? (f.role === "url" ? "link" : "text"),
       destination: legacy
-        ? ["profile", "skill"].includes(e.preset)
+        ? f.hidden || ["profile", "skill"].includes(e.preset)
           ? "library"
           : "resume"
         : (f.destination ?? "library"),
@@ -155,6 +155,12 @@ function patchFields(data: Params, rows: FieldRow[], entry?: Entry) {
         continue;
       }
       links.set(key, value);
+    } else if (f?.content === undefined && f?.hidden && destination === "library") {
+      if (row.label === f.label && row.value === f.value) {
+        fields.push(f);
+        continue;
+      }
+      fields.push({ ...f, label, value, hidden: true });
     } else if (
       f?.content === undefined &&
       f &&
@@ -164,11 +170,13 @@ function patchFields(data: Params, rows: FieldRow[], entry?: Entry) {
             ? "library"
             : "resume"))
     ) {
-      if (row.label === f.label && row.value === f.value) {
+      if (row.label === f.label && row.value === f.value && !f.hidden) {
         fields.push(f);
         continue;
       }
-      fields.push({ ...f, label, value });
+      const published = { ...f, label, value };
+      delete published.hidden;
+      fields.push(published);
     } else {
       if (
         f &&

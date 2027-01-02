@@ -22,5 +22,6 @@ clap = { workspace = true }
 [dev-dependencies]
 ablebase-optimize = { workspace = true }
 ablebase-render = { workspace = true }
+rusqlite = { workspace = true }
 tempfile = "3"
 zip = { workspace = true }

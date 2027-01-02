@@ -375,31 +375,55 @@ impl Record {
             .unwrap_or("")
     }
     pub fn field_text(&self, skills: &HashMap<String, String>) -> String {
+        self.joined_field_text(skills, false)
+    }
+    /// Résumé snapshots omit legacy `hidden: true` values. Scoring keeps `field_text`.
+    pub fn resume_field_text(&self, skills: &HashMap<String, String>) -> String {
+        self.joined_field_text(skills, true)
+    }
+    pub fn hidden_resume_tokens(&self, skills: &HashMap<String, String>) -> Vec<String> {
         self.fields
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|f| {
-                if crate::publication::destination(f, "resume") && f["kind"] == "text" {
-                    return Some(format!(
-                        "{}: {}",
-                        f["label"].as_str()?,
-                        f["content"].as_str()?
-                    ));
-                }
-                let v = f["value"].as_str()?;
-                Some(if f["role"] == "skills" {
-                    v.split(',')
-                        .filter_map(|k| skills.get(k.trim()).cloned())
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                } else {
-                    v.to_owned()
-                })
-            })
+            .filter(|f| legacy_hidden(f))
+            .filter_map(|f| field_piece(f, skills))
+            .filter(|s| !s.trim().is_empty())
+            .collect()
+    }
+    fn joined_field_text(&self, skills: &HashMap<String, String>, skip_hidden: bool) -> String {
+        self.fields
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|f| !(skip_hidden && legacy_hidden(f)))
+            .filter_map(|f| field_piece(f, skills))
             .collect::<Vec<_>>()
             .join(" ")
     }
+}
+
+fn legacy_hidden(f: &serde_json::Value) -> bool {
+    f.get("content").is_none() && f["hidden"] == true
+}
+
+fn field_piece(f: &serde_json::Value, skills: &HashMap<String, String>) -> Option<String> {
+    if crate::publication::destination(f, "resume") && f["kind"] == "text" {
+        return Some(format!(
+            "{}: {}",
+            f["label"].as_str()?,
+            f["content"].as_str()?
+        ));
+    }
+    let v = f["value"].as_str()?;
+    Some(if f["role"] == "skills" {
+        v.split(',')
+            .filter_map(|k| skills.get(k.trim()).cloned())
+            .collect::<Vec<_>>()
+            .join(" ")
+    } else {
+        v.to_owned()
+    })
 }
 impl Db {
     /// Keep entries, their bullets and both ends of links on the same SQLite snapshot.

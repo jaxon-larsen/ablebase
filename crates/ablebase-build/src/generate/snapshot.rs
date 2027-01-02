@@ -52,7 +52,7 @@ pub(crate) fn entry(record: &Record, skills: &HashMap<String, String>) -> Placem
     if !dates.is_empty() {
         result.fields.insert("dates".into(), dates);
     }
-    let extra = record.field_text(skills);
+    let extra = record.resume_field_text(skills);
     if !extra.trim().is_empty() {
         result.fields.insert("details".into(), extra);
     }
@@ -93,10 +93,11 @@ pub(crate) fn populate(
     }
     for (section, selected) in document.sections.iter_mut().zip(&outline.sections) {
         if let Some(min) = section.min_course_number {
-            for r in records
-                .iter()
-                .filter(|r| !selected.manual_only && selected.accepts(r) && !selected.course_allowed(&r.id, rules))
-            {
+            for r in records.iter().filter(|r| {
+                !selected.manual_only
+                    && selected.accepts(r)
+                    && !selected.course_allowed(&r.id, rules)
+            }) {
                 warnings.push(format!(
                     "{}: {} below course number {min}",
                     section.title, r.id

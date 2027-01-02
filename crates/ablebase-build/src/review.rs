@@ -1,6 +1,7 @@
 //! Live comparisons never substitute library values in the submitted document.
 use crate::generate::snapshot::{contact, entry, item};
 use ablebase_core::{
+    builder::Record,
     document::{Placement, Resume},
     links::{self, LinkRef, LinkStatus},
     Db, Error, Result,
@@ -44,6 +45,8 @@ pub(crate) struct Catalog {
     pub items: HashMap<String, Placement>,
     pub excluded: HashSet<String>,
     pub parents: HashMap<String, String>,
+    records: HashMap<String, Record>,
+    skills: HashMap<String, String>,
 }
 impl Catalog {
     pub fn load(db: &Db) -> Result<Self> {
@@ -56,6 +59,7 @@ impl Catalog {
         let mut items = HashMap::new();
         let mut excluded = HashSet::new();
         let mut parents = HashMap::new();
+        let mut by_id = HashMap::new();
         for r in records {
             if r.excluded() {
                 excluded.insert(r.id.clone());
@@ -77,19 +81,22 @@ impl Catalog {
                 _ => entry(&r, &names),
             };
             items.insert(r.id.clone(), value);
-            for b in r.bullets {
+            for b in &r.bullets {
                 if b.exclude || excluded.contains(&r.id) {
                     excluded.insert(b.id.clone());
                 }
                 parents.insert(b.id.clone(), r.id.clone());
                 items.insert(b.id.clone(), item("bullet", Some(&b.id), "text", &b.text));
             }
+            by_id.insert(r.id.clone(), r);
         }
         Ok(Self {
             variants: variants(db)?,
             items,
             excluded,
             parents,
+            records: by_id,
+            skills: names,
         })
     }
     pub fn source(&self, id: &str, variant: Option<&str>) -> Option<Placement> {
@@ -176,12 +183,55 @@ impl Review {
         );
     }
 
-    fn compare(&mut self, r: &Resume, p: &Placement, source: &Placement, is_contact: bool) {
+    fn hidden_copy(
+        &mut self,
+        r: &Resume,
+        p: &Placement,
+        record: &Record,
+        skills: &HashMap<String, String>,
+    ) -> bool {
+        let details = p.fields.get("details").map(String::as_str).unwrap_or("");
+        if !leaks_hidden(details, record, skills) {
+            return false;
+        }
+        let filtered = record.resume_field_text(skills);
+        let exact = details == record.field_text(skills);
+        self.add(
+            r,
+            Issue {
+                id: String::new(),
+                code: "hidden_fields",
+                placement_id: Some(p.id.clone()),
+                source_id: p.source_id.clone(),
+                field: "details".into(),
+                draft: json!("Private Library fields are still in this draft"),
+                library: json!(filtered),
+                allowed_actions: if exact {
+                    vec!["use_library", "edit"]
+                } else {
+                    vec!["edit"]
+                },
+            },
+            p.variant_id.as_deref(),
+        );
+        true
+    }
+    fn compare(
+        &mut self,
+        r: &Resume,
+        p: &Placement,
+        source: &Placement,
+        is_contact: bool,
+        skip_details: bool,
+    ) {
         for (prefix, a, b) in [
             ("", &p.fields, &source.fields),
             ("links.", &p.links, &source.links),
         ] {
             for key in a.keys().chain(b.keys()).collect::<BTreeSet<_>>() {
+                if skip_details && prefix.is_empty() && key == "details" {
+                    continue;
+                }
                 if a.get(key) == b.get(key) {
                     continue;
                 }
@@ -225,7 +275,7 @@ impl Review {
             };
             if let Some(mut now) = catalog.items.get("profile").cloned() {
                 now.fields.remove("text");
-                self.compare(r, &saved, &now, true);
+                self.compare(r, &saved, &now, true, false);
             } else {
                 self.unavailable(r, &saved, "missing_source");
             }
@@ -234,12 +284,17 @@ impl Review {
             let Some(id) = p.source_id.as_deref() else {
                 continue;
             };
+            // Exclusion only affects automatic selection, so check private text first.
+            let leaked = catalog
+                .records
+                .get(id)
+                .is_some_and(|record| self.hidden_copy(r, p, record, &catalog.skills));
             if catalog.excluded.contains(id) {
                 self.unavailable(r, p, "excluded_source");
                 continue;
             }
             if let Some(now) = catalog.source(id, p.variant_id.as_deref()) {
-                self.compare(r, p, &now, false);
+                self.compare(r, p, &now, false, leaked);
             } else {
                 self.unavailable(r, p, "missing_source");
             }
@@ -333,6 +388,14 @@ fn inspect(
         }
     }
     Ok(review)
+}
+
+fn leaks_hidden(details: &str, record: &Record, skills: &HashMap<String, String>) -> bool {
+    let filtered = record.resume_field_text(skills);
+    record
+        .hidden_resume_tokens(skills)
+        .iter()
+        .any(|token| details.contains(token) && !filtered.contains(token))
 }
 
 pub(crate) fn attach(

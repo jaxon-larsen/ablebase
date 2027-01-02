@@ -45,7 +45,7 @@ On a skill, open **Job matching**. These choices affect how Ablebase recognizes 
 
 New entries and bullets default to portfolio inclusion. Clear **Show this entry in portfolio** to hide the entire entry, including its description, fields and bullets. Turning it back on restores the individual choices. The portfolio JSON key `notes` contains the public description. Your private notes stay out of this export. You can keep a private note and a public description on the same entry.
 
-Portfolio export skips custom types. The profile includes email and omits phone. Skill fields and extra profile text cannot be placed on résumés. Profile links can. Older structured fields retain their original behavior.
+Portfolio export skips custom types. The profile includes email and omits phone. Skill fields and extra profile text cannot be placed on résumés. Profile links can. Older structured fields stay in the Library. A legacy field marked hidden is private: it stays out of new résumés until you change **Show in**. Saving other entry details leaves that private field unchanged.
 
 ## Review shared changes
 
@@ -150,6 +150,6 @@ A confirmed shared edit saves the résumé and Library together. Other drafts ke
 
 ## Before sharing
 
-Open **Compare with Library** to see warnings and differences separately. Choose **Use Library**, **Keep résumé** or removal where available. You can keep eligible values in a batch. Changed values reopen comparisons. **Check links** contacts external sites only on request. Resolve overflow, missing required skills and failing links directly. Save or discard pending edits before choosing **Download** and selecting **PDF** or **Word**. After exporting Word, choose **Open in default app** to inspect the saved DOCX in your word processor. The on-screen page breaks are for PDF. If you have since edited the DOCX, open it directly. Export receipts identify the saved revision, path and file hash.
+Open **Compare with Library** to see warnings and differences separately. Choose **Use Library**, **Keep résumé** or removal where available. You can keep eligible values in a batch. Changed values reopen comparisons. **Check links** contacts external sites only on request. Resolve overflow, missing required skills and failing links directly. If a saved draft still contains private Library fields, review replaces or asks you to edit that wording and blocks PDF and Word export until the private text is gone. Opening a draft does not rewrite it. If the Library source is gone, check the saved wording yourself. Previously exported files stay on disk; replace any that still contain private fields. Save or discard pending edits before choosing **Download** and selecting **PDF** or **Word**. After exporting Word, choose **Open in default app** to inspect the saved DOCX in your word processor. The on-screen page breaks are for PDF. If you have since edited the DOCX, open it directly. Export receipts identify the saved revision, path and file hash.
 
 For programmatic use, see [CLI and JSON API](cli.md) and the [automation walkthrough](bot-cli.md).
