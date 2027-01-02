@@ -167,7 +167,7 @@ async function exercise(page) {
     }
     return id;
   };
-  await find(".db").waitFor({ state: "attached" });
+  await find(".db[title]").waitFor({ state: "attached" });
   assert.equal(
     await find(".db").getAttribute("title"),
     db,
